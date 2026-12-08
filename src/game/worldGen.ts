@@ -787,8 +787,8 @@ export function generateCityCell(cx: number, cy: number): CityCell {
     });
   }
 
-  // ── BUSTLING CROWDED SIDEWALKS, CROSSWALK WALKERS, DOGS, CATS & PIGEON FLOCKS (10–14 per block!) ──
-  const livingCount = isSpawnZone ? 14 : 18 + Math.floor(cellHash(cx, cy, 60) * 9); // crowded streets
+  // ── BUSTLING CROWDED SIDEWALKS, CROSSWALK WALKERS, DOGS, CATS & PIGEON FLOCKS (30–50 per block!) ──
+  const livingCount = isSpawnZone ? 18 : 28 + Math.floor(cellHash(cx, cy, 60) * 12); // packed streets
   for (let i = 0; i < livingCount; i++) {
     const side = i % 5; // 4 sidewalks + crosswalks!
     const t = 0.1 + cellHash(cx, cy, 61 + i * 3) * 0.8;
@@ -849,7 +849,7 @@ export function generateCityCell(cx: number, cy: number): CityCell {
 
   // ── Crowds: groups of people chatting on the pavement / waiting at the corner to cross
   const busy = district === 'bazaar' || district === 'downtown' || district === 'neonstrip';
-  const crowdCount = isSpawnZone ? 1 : (busy ? 2 : 1) + (cellHash(cx, cy, 300) < 0.5 ? 1 : 0);
+  const crowdCount = isSpawnZone ? 2 : (busy ? 3 : 2) + (cellHash(cx, cy, 300) < 0.5 ? 1 : 0);
   const human = (id: string, x: number, y: number, salt: number, extra: Partial<LivingSpawn>): LivingSpawn => ({
     id,
     x,
@@ -872,7 +872,7 @@ export function generateCityCell(cx: number, cy: number): CityCell {
       spot === 0 || spot === 3 ? sidewalkMinX + 5 : spot === 1 || spot === 2 ? sidewalkMaxX - 5 : spot === 4 || spot === 5 ? sidewalkMinX + 30 + t * (sidewalkMaxX - sidewalkMinX - 60) : spot === 6 ? sidewalkMinX + 4 : sidewalkMaxX - 4;
     const ay =
       spot === 0 || spot === 1 ? sidewalkMinY + 5 : spot === 2 || spot === 3 ? sidewalkMaxY - 5 : spot === 4 ? sidewalkMinY + 4 : spot === 5 ? sidewalkMaxY - 4 : sidewalkMinY + 30 + t * (sidewalkMaxY - sidewalkMinY - 60);
-    const n = 4 + Math.floor(cellHash(cx, cy, 330 + g) * (busy ? 5 : 3));
+    const n = 5 + Math.floor(cellHash(cx, cy, 330 + g) * (busy ? 6 : 4));
     for (let k = 0; k < n; k++) {
       const a = (k / n) * Math.PI * 2 + cellHash(cx, cy, 340 + g * 10 + k) * 0.6;
       const r = 4.5 + cellHash(cx, cy, 360 + g * 10 + k) * 3.5;

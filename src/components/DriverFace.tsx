@@ -3,7 +3,7 @@ import type { FaceEvent, FaceKind } from '../game/engine';
 import type { ViolenceLevel } from '../game/settings';
 
 /**
- * The driver's face in the HUD: a grotesque, detailed pixel portrait drawn on a 48×56 canvas that
+ * The driver's face in the HUD: a grotesque, detailed, lit pixel portrait drawn on a 64×76 canvas that
  * reacts to what happens in the run (kills, crashes, explosions, police, drifts, jumps, low health)
  * and keeps the marks: blood, soot, a broken nose, knocked-out teeth and bruises.
  */
@@ -40,8 +40,8 @@ interface Expr {
   label: string;
 }
 
-const W = 48;
-const H = 56;
+const W = 64;
+const H = 76;
 
 /** How long each reaction holds the face (s). */
 const DURATION: Record<FaceKind, number> = {
@@ -68,9 +68,41 @@ const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map((v) => 
 const dither = (x: number, y: number) => BAYER[(y & 3) * 4 + (x & 3)];
 
 type RGB = [number, number, number];
-const hex = (h: string): RGB => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+const HEX_CACHE = new Map<string, RGB>();
+const hex = (h: string): RGB => {
+  let c = HEX_CACHE.get(h);
+  if (!c) {
+    c = [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+    HEX_CACHE.set(h, c);
+  }
+  return c;
+};
+/** Stable per-pixel noise 0..1. */
+const noise = (x: number, y: number) => (((Math.imul(x | 0, 73856093) ^ Math.imul(y | 0, 19349663)) >>> 0) % 1000) / 1000;
+/** Smooth value noise 0..1 (bilinear, cell size s px) for soft blotches instead of per-pixel speckle. */
+const snoise = (x: number, y: number, s: number) => {
+  const gx = x / s;
+  const gy = y / s;
+  const ix = Math.floor(gx);
+  const iy = Math.floor(gy);
+  let fx = gx - ix;
+  let fy = gy - iy;
+  fx = fx * fx * (3 - 2 * fx);
+  fy = fy * fy * (3 - 2 * fy);
+  const a = noise(ix, iy) + (noise(ix + 1, iy) - noise(ix, iy)) * fx;
+  const b = noise(ix, iy + 1) + (noise(ix + 1, iy + 1) - noise(ix, iy + 1)) * fx;
+  return a + (b - a) * fy;
+};
 const mix = (a: RGB, b: RGB, t: number): RGB => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-const css = (c: RGB) => `rgb(${c[0] | 0},${c[1] | 0},${c[2] | 0})`;
+const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
+const gauss = (x: number, y: number, cx: number, cy: number, sx: number, sy: number) => Math.exp(-(((x - cx) / sx) ** 2) - ((y - cy) / sy) ** 2);
+/** Distance from a point to a segment. */
+function segD(x: number, y: number, ax: number, ay: number, bx: number, by: number) {
+  const vx = bx - ax;
+  const vy = by - ay;
+  const t = clamp01(((x - ax) * vx + (y - ay) * vy) / (vx * vx + vy * vy || 1));
+  return Math.hypot(x - (ax + vx * t), y - (ay + vy * t));
+}
 
 function rng(seed: number) {
   let a = seed >>> 0;
@@ -83,20 +115,51 @@ function rng(seed: number) {
   };
 }
 
-// Fixed "dna" of the face so pores, veins and splatters stay put between frames.
+// Fixed "dna" of the face so pores, veins, teeth and splatters stay put between frames.
 const R = rng(1313);
-const PORES = Array.from({ length: 70 }, () => [Math.floor(R() * W), Math.floor(R() * H)] as const);
-const SPLATS = Array.from({ length: 46 }, () => {
+const PORES = Array.from({ length: 170 }, () => [Math.floor(R() * W), Math.floor(R() * H)] as const);
+const SPLATS = Array.from({ length: 64 }, () => {
   const a = R() * Math.PI * 2;
-  const d = Math.pow(R(), 0.7) * 17;
-  return { x: 24 + Math.cos(a) * d * 1.05, y: 27 + Math.sin(a) * d * 1.15, r: R() < 0.22 ? 2 : R() < 0.55 ? 1 : 0, drip: R() < 0.3 ? 1 + Math.floor(R() * 4) : 0, shade: R() };
+  const d = Math.pow(R(), 0.7) * 23;
+  return { x: 32 + Math.cos(a) * d, y: 38 + Math.sin(a) * d * 1.12, r: R() < 0.2 ? 2 : R() < 0.55 ? 1 : 0, drip: R() < 0.3 ? 1 + Math.floor(R() * 5) : 0, shade: R() };
 });
-const VEINS = Array.from({ length: 10 }, () => ({ side: R() < 0.5 ? -1 : 1, row: Math.floor(R() * 3) - 1, len: 1 + Math.floor(R() * 3) }));
+const VEINS = Array.from({ length: 12 }, () => ({ side: R() < 0.5 ? -1 : 1, dy: Math.floor(R() * 3) - 1, len: 1 + Math.floor(R() * 3), kink: R() < 0.5 ? -1 : 1 }));
+const CAPILLARIES = Array.from({ length: 14 }, () => {
+  const onNose = R() < 0.45;
+  return onNose
+    ? { x: 29 + R() * 7, y: 40 + R() * 5, dx: R() < 0.5 ? 1 : -1, dy: R() < 0.5 ? 1 : 0 }
+    : { x: (R() < 0.5 ? 18 : 41) + R() * 6, y: 40 + R() * 6, dx: R() < 0.5 ? 1 : -1, dy: R() < 0.5 ? 1 : -1 };
+});
+const TOOTH_COLS = ['#e8d891', '#dcc677', '#cbb05c', '#a8883f', '#6b4a20'].map(hex);
+const TEETH = Array.from({ length: 20 }, (_, i) => (i === 6 ? -1 : R() < 0.12 ? 4 : R() < 0.25 ? 3 : Math.floor(R() * 3)));
 
-// Skin tones: healthy-ish (still sickly), dying, dead.
-const SKIN_OK = ['#e3cf8f', '#c2a865', '#987d45', '#634e29'].map(hex);
-const SKIN_SICK = ['#c4c995', '#9aa56c', '#6f7a48', '#454c2c'].map(hex);
-const SKIN_DEAD = ['#b4bcb0', '#8f988c', '#6a7068', '#434842'].map(hex);
+// Albedo (surface colour before lighting).
+const ALB_OK = hex('#b7966a');
+const ALB_SICK = hex('#8e9966');
+const ALB_DEAD = hex('#8d948a');
+const ALB_RED = hex('#a64e3f');
+const ALB_BAG = hex('#7a566a');
+const ALB_STUBBLE = hex('#67614a');
+const ALB_SCALP = hex('#c6a47a');
+const ALB_VEST = hex('#c4bc9a');
+const AMBIENT: RGB = [0.21, 0.17, 0.21];
+const KEY: RGB = [0.95, 0.86, 0.72];
+const RIM: RGB = [0.75, 0.16, 0.12];
+const LK = (() => {
+  const v = [-0.5, -0.62, 0.6];
+  const n = Math.hypot(v[0], v[1], v[2]);
+  return v.map((c) => c / n);
+})();
+const LR = (() => {
+  const v = [0.92, -0.15, 0.3];
+  const n = Math.hypot(v[0], v[1], v[2]);
+  return v.map((c) => c / n);
+})();
+const HV = (() => {
+  const v = [LK[0], LK[1], LK[2] + 1];
+  const n = Math.hypot(v[0], v[1], v[2]);
+  return v.map((c) => c / n);
+})();
 
 interface Live {
   t: number;
@@ -205,537 +268,855 @@ function pickExpr(p: DriverFaceProps, L: Live): Expr {
   return e;
 }
 
+interface Geo {
+  open: number;
+  wide: number;
+  smile: number;
+  smileR: number;
+  jaw: number;
+  cheek: number;
+  bL: [number, number];
+  bR: [number, number];
+  noseX: number;
+}
+
+const MOUTH_GEO: Record<Mouth, [number, number, number, number]> = {
+  // open, wide, smile, extra lift on the right corner
+  sneer: [0.14, 0.15, 0, 0.8],
+  smirk: [0, 0, 0.1, 1],
+  grin: [0.42, 1, 1, 0],
+  laugh: [0.85, 0.9, 0.85, 0],
+  tongue: [0.6, 0.85, 0.75, 0],
+  scream: [1, 0.55, -0.45, 0],
+  o: [0.62, 0.12, -0.1, 0],
+  grit: [0.32, 0.95, -0.25, 0],
+  lick: [0.06, 0.2, 0.25, 0],
+  slack: [0.5, 0.35, -0.6, 0],
+  dead: [0.58, 0.35, -0.7, 0],
+};
+const BROW_GEO: Record<Brow, [[number, number], [number, number]]> = {
+  flat: [
+    [0, 0],
+    [0, 0],
+  ],
+  angry: [
+    [2.2, -1],
+    [2.2, -1],
+  ],
+  up: [
+    [-2.2, 0],
+    [-2.2, 0],
+  ],
+  mad: [
+    [2.2, -1],
+    [-2.4, 0.5],
+  ],
+};
+
+function geoOf(ex: Expr, L: Live): Geo {
+  const [open, wide, smile, smileR] = MOUTH_GEO[ex.mouth];
+  const [bL, bR] = BROW_GEO[ex.brow];
+  return { open, wide, smile, smileR, jaw: open * 3.6, cheek: Math.max(0, smile), bL, bR, noseX: 32 + (L.teethOut.length >= 2 ? 1 : 0) };
+}
+
+/** Height of the face surface (0 = silhouette edge), or NaN outside the head. */
+function headH(x: number, y: number, G: Geo): number {
+  const e1 = 1 - ((x - 32) / 19.5) ** 2 - ((y - 31) / 22.5) ** 2;
+  const jy = 50 + G.jaw * 0.5;
+  const jr = 12.5 + G.jaw * 0.5;
+  const e2 = 1 - ((x - 32) / 17.5) ** 2 - ((y - jy) / jr) ** 2;
+  if (e1 <= 0 && e2 <= 0) return NaN;
+  let h = Math.max(e1 > 0 ? Math.sqrt(e1) : 0, e2 > 0 ? Math.sqrt(e2) * 0.93 : 0);
+  // brow ridge, deep sockets, cheekbones
+  h += 0.2 * gauss(x, y, 25, 28 + G.bL[0] * 0.45, 5, 1.7) + 0.2 * gauss(x, y, 39, 28 + G.bR[0] * 0.45, 5, 1.7) + 0.1 * gauss(x, y, 32, 28.8, 2.4, 1.6);
+  h -= 0.28 * gauss(x, y, 25, 32.6, 4.3, 2.8) + 0.28 * gauss(x, y, 39, 32.6, 4.3, 2.8);
+  h += 0.16 * gauss(x, y, 20, 40 - G.cheek * 2, 4.2, 3.5) + 0.16 * gauss(x, y, 44, 40 - G.cheek * 2, 4.2, 3.5);
+  h += 0.13 * G.cheek * (gauss(x, y, 23, 44.5, 3.6, 2.6) + gauss(x, y, 41, 44.5, 3.6, 2.6));
+  // the nose: bridge, bulb, wings
+  h += 0.26 * gauss(x, y, 32, 36, 1.8, 5.5);
+  h += 0.5 * gauss(x, y, G.noseX, 42.4, 3.6, 2.9);
+  h += 0.2 * (gauss(x, y, G.noseX - 3.7, 44, 1.9, 1.6) + gauss(x, y, G.noseX + 3.7, 44, 1.9, 1.6));
+  // folds from the nose to the mouth corners deepen with a grin
+  const fold = 0.11 + 0.11 * G.cheek;
+  const fy = 53 + G.jaw * 0.3 - G.cheek * 1.5;
+  h -= fold * Math.exp(-(segD(x, y, 28, 45, 23.6 - G.wide * 1.5, fy) ** 2));
+  h -= fold * Math.exp(-(segD(x, y, 36, 45, 40.4 + G.wide * 1.5, fy) ** 2));
+  // lips, chin, sagging jowls
+  h += 0.1 * gauss(x, y, 32, 50, 6 + G.wide * 3, 1.2);
+  h += 0.14 * gauss(x, y, 32, 54.2 + G.jaw, 5 + G.wide * 2, 1.5);
+  h += 0.18 * gauss(x, y, 32, 60 + G.jaw, 4.5, 2.8) - 0.05 * gauss(x, y, 32, 60.5 + G.jaw, 0.8, 0.8);
+  h += 0.15 * (gauss(x, y, 18, 53, 5, 5) + gauss(x, y, 46, 53, 5, 5));
+  // lumpy skull and a scar groove
+  h += 0.05 * gauss(x, y, 26, 16, 3, 2.5) + 0.06 * gauss(x, y, 40, 19, 2.5, 2);
+  h -= 0.07 * Math.exp(-((segD(x, y, 37, 11, 45, 23) / 0.8) ** 2));
+  return h;
+}
+
+/** Ears, neck, shoulders. Region: 2 ear, 3 body skin, 4 vest. */
+function bodyH(x: number, y: number): [number, number] {
+  for (const ecx of [12.3, 51.7]) {
+    const e = 1 - ((x - ecx) / 3.7) ** 2 - ((y - 37) / 6.6) ** 2;
+    if (e > 0) return [Math.sqrt(e) * 0.45, 2];
+  }
+  if (y >= 55) {
+    const neckW = 10.5 + Math.max(0, y - 64) * 2.7;
+    const hw = Math.min(31, neckW);
+    const dx = (x - 32) / hw;
+    if (Math.abs(dx) < 1) {
+      let h = Math.sqrt(1 - dx * dx) * (y < 64 ? 0.6 : 0.5);
+      h += 0.14 * gauss(x, y, 32, 63, 1.8, 1.6); // adam's apple
+      h += 0.09 * Math.exp(-(segD(x, y, 27, 56, 30, 66) ** 2)) + 0.09 * Math.exp(-(segD(x, y, 37, 56, 34, 66) ** 2)); // tendons
+      const vest = y >= 67 && Math.abs(x - 32) < 8 + (y - 67) * 0.9;
+      const strap = y >= 64 && (segD(x, y, 21, 64, 24, 76) < 1.3 || segD(x, y, 43, 64, 40, 76) < 1.3);
+      return [h, vest || strap ? 4 : 3];
+    }
+  }
+  return [NaN, 0];
+}
+
 function draw(ctx: CanvasRenderingContext2D, p: DriverFaceProps, L: Live, ex: Expr) {
   const t = L.t;
   const gore = p.violence === 'clean' ? 0 : p.violence === 'arcade' ? 0.5 : 1;
-  const hpK = Math.max(0, Math.min(1, p.hp / Math.max(1, p.maxHp)));
+  const hpK = clamp01(p.hp / Math.max(1, p.maxHp));
   const dead = ex.eyes === 'x';
-  const sickK = dead ? 0 : Math.max(0, Math.min(1, (0.65 - hpK) / 0.55));
-  const skin = SKIN_OK.map((c, i) => (dead ? SKIN_DEAD[i] : mix(c, SKIN_SICK[i], sickK)));
-  const bruise = Math.max(0, Math.min(1, (0.75 - hpK) / 0.6)) + L.cut * 0.2;
+  const sickK = dead ? 0 : clamp01((0.65 - hpK) / 0.55);
+  const baseAlb = dead ? ALB_DEAD : mix(ALB_OK, ALB_SICK, sickK);
+  const bruise = clamp01((0.75 - hpK) / 0.6) + L.cut * 0.2;
+  const sweat = ex.sweat || hpK < 0.3 ? 1 : 0;
+  const G = geoOf(ex, L);
 
-  // ── background ──
-  for (let y = 0; y < H; y++) {
-    const k = y / H;
-    const pulse = hpK < 0.3 && !dead ? 0.5 + 0.5 * Math.sin(t * 6) : 0;
-    ctx.fillStyle = css(mix(mix(hex('#2a0707'), hex('#060404'), k), hex('#5a0a0a'), pulse * 0.35));
-    ctx.fillRect(0, y, W, 1);
-  }
+  const img = ctx.createImageData(W, H);
+  const buf = img.data;
+  const set = (x: number, y: number, c: RGB, a = 1) => {
+    if (x < 0 || y < 0 || x >= W || y >= H) return;
+    const i = (y * W + x) * 4;
+    if (a >= 1) {
+      buf[i] = c[0];
+      buf[i + 1] = c[1];
+      buf[i + 2] = c[2];
+    } else {
+      buf[i] += (c[0] - buf[i]) * a;
+      buf[i + 1] += (c[1] - buf[i + 1]) * a;
+      buf[i + 2] += (c[2] - buf[i + 2]) * a;
+    }
+    buf[i + 3] = 255;
+  };
 
-  const sx = ex.shake > 0 ? Math.round(Math.sin(t * 57) * ex.shake * 1.4) : 0;
-  const sy = ex.shake > 0 ? Math.round(Math.cos(t * 43) * ex.shake * 0.8) : 0;
+  // ── background: dark blood-red vignette, pulsing when he is dying ──
+  const pulse = hpK < 0.3 && !dead ? 0.5 + 0.5 * Math.sin(t * 6) : 0;
+  for (let y = 0; y < H; y++)
+    for (let x = 0; x < W; x++) {
+      const r = Math.hypot((x - 32) / 40, (y - 30) / 48);
+      const c = mix(mix(hex('#3a0b0b'), hex('#070404'), clamp01(r * 1.2)), hex('#6a0c0c'), pulse * 0.35 * (1 - r));
+      set(x, y, c);
+    }
+
+  const sx = ex.shake > 0 ? Math.round(Math.sin(t * 57) * ex.shake * 1.6) : 0;
+  const sy = ex.shake > 0 ? Math.round(Math.cos(t * 43) * ex.shake) : 0;
   const ox = sx;
   const oy = sy + ex.bob;
-  const P = (x: number, y: number, c: string) => {
+
+  // ── height field → normals → light ──
+  const hf = new Float32Array(W * H).fill(NaN);
+  const reg = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++)
+    for (let x = 0; x < W; x++) {
+      const fx = x - ox;
+      const fy = y - oy;
+      const h = headH(fx, fy, G);
+      const i = y * W + x;
+      if (!Number.isNaN(h)) {
+        hf[i] = h;
+        reg[i] = 1;
+        continue;
+      }
+      const [bh, br] = bodyH(fx, fy);
+      if (br) {
+        hf[i] = bh;
+        reg[i] = br;
+      }
+    }
+  const hAt = (x: number, y: number, fallback: number) => {
+    if (x < 0 || y < 0 || x >= W || y >= H) return fallback - 0.3;
+    const v = hf[y * W + x];
+    return Number.isNaN(v) ? fallback - 0.3 : v;
+  };
+  for (let y = 0; y < H; y++)
+    for (let x = 0; x < W; x++) {
+      const i = y * W + x;
+      const h = hf[i];
+      if (Number.isNaN(h)) continue;
+      const r = reg[i];
+      const fx = x - ox;
+      const fy = y - oy;
+      const gx = (hAt(x + 1, y, h) - hAt(x - 1, y, h)) * 0.5;
+      const gy = (hAt(x, y + 1, h) - hAt(x, y - 1, h)) * 0.5;
+      let nx = -gx * 9;
+      let ny = -gy * 9;
+      let nz = 1;
+      const nl = Math.hypot(nx, ny, nz);
+      nx /= nl;
+      ny /= nl;
+      nz /= nl;
+      const diff = clamp01((nx * LK[0] + ny * LK[1] + nz * LK[2] + 0.15) / 1.15);
+      const rim = Math.pow(clamp01(nx * LR[0] + ny * LR[1] + nz * LR[2]), 2.5);
+      const hb = (hAt(x + 2, y, h) + hAt(x - 2, y, h) + hAt(x, y + 2, h) + hAt(x, y - 2, h)) * 0.25;
+      const cavity = Math.min(0.45, Math.max(0, (hb - h) * 5));
+
+      // surface colour
+      let a: RGB;
+      let stubble = 0;
+      if (r === 4) {
+        a = (x + (y >> 1)) % 2 ? ALB_VEST : mix(ALB_VEST, hex('#a59c7a'), 0.4);
+        if ((x * 7 + y * 13) % 17 === 0 || (fx > 33 && fy > 71 && (x + y) % 3 === 0)) a = hex('#9c8a4a'); // stains
+      } else {
+        a = baseAlb;
+        if (r === 1) {
+          const wr = 0.8 * gauss(fx, fy, G.noseX, 42.4, 4, 3.3) + 0.42 * (gauss(fx, fy, 21, 44, 4, 3) + gauss(fx, fy, 43, 44, 4, 3));
+          a = mix(a, ALB_RED, Math.min(0.85, wr));
+          a = mix(a, ALB_BAG, Math.min(0.7, 0.6 * (gauss(fx, fy, 25, 36, 4.2, 1.3) + gauss(fx, fy, 39, 36, 4.2, 1.3))));
+          if (fy < 21) a = mix(a, ALB_SCALP, clamp01((21 - fy) / 12) * 0.35);
+          const lipZone = Math.abs(fx - 32) < 6.5 + G.wide * 4 && fy > 48 && fy < 56 + G.jaw;
+          if (!lipZone) stubble = clamp01((fy - 45) / 5) * 0.4 + (fy > 46 && fy < 49 && Math.abs(fx - 32) < 6 ? 0.3 : 0);
+          a = mix(a, ALB_STUBBLE, stubble);
+        } else if (r === 2) a = mix(a, ALB_RED, 0.25);
+      }
+      const spec = r === 4 ? 0 : Math.pow(clamp01(nx * HV[0] + ny * HV[1] + nz * HV[2]), 16) * (0.14 + sweat * 0.3) * (1 - stubble);
+      const k = 1 - cavity;
+      let cr = (a[0] * (AMBIENT[0] + KEY[0] * diff * 0.85) * k + 255 * RIM[0] * rim * 0.55 + 255 * spec) | 0;
+      let cg = (a[1] * (AMBIENT[1] + KEY[1] * diff * 0.85) * k + 255 * RIM[1] * rim * 0.55 + 255 * spec * 0.95) | 0;
+      let cb = (a[2] * (AMBIENT[2] + KEY[2] * diff * 0.85) * k + 255 * RIM[2] * rim * 0.55 + 255 * spec * 0.8) | 0;
+      // pixel-art finish: light ordered dither, then posterize
+      // skin mottling breaks up the smooth gradient, then a light ordered dither + posterize
+      const mott = r === 4 ? 1 : 0.94 + snoise(x + 3, y + 1, 3.5) * 0.1;
+      const d = r === 4 ? (dither(x, y) - 0.5) * 6 : (dither(x, y) - 0.5) * 2.5;
+      cr = Math.round((cr * mott + d) / 6) * 6;
+      cg = Math.round((cg * mott + d) / 6) * 6;
+      cb = Math.round((cb * mott + d) / 6) * 6;
+      set(x, y, [cr, cg, cb]);
+    }
+
+  // From here on, features are drawn in face coordinates; P applies the shake offset.
+  const P = (x: number, y: number, c: RGB | string, a = 1) => set(Math.round(x + ox), Math.round(y + oy), typeof c === 'string' ? hex(c) : c, a);
+  const line = (x0: number, y0: number, x1: number, y1: number, c: RGB | string, a = 1) => {
+    const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1);
+    for (let i = 0; i <= n; i++) P(x0 + ((x1 - x0) * i) / n, y0 + ((y1 - y0) * i) / n, c, a);
+  };
+  const inHead = (x: number, y: number) => {
     const px = Math.round(x + ox);
     const py = Math.round(y + oy);
-    if (px < 0 || py < 0 || px >= W || py >= H) return;
-    ctx.fillStyle = c;
-    ctx.fillRect(px, py, 1, 1);
-  };
-  const box = (x0: number, y0: number, x1: number, y1: number, c: string) => {
-    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) P(x, y, c);
-  };
-  const line = (x0: number, y0: number, x1: number, y1: number, c: string) => {
-    const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1);
-    for (let i = 0; i <= n; i++) P(x0 + ((x1 - x0) * i) / n, y0 + ((y1 - y0) * i) / n, c);
+    return px >= 0 && py >= 0 && px < W && py < H && reg[py * W + px] === 1;
   };
 
-  // Face silhouette: cranium + heavy jowls.
-  const inHead = (x: number, y: number) => {
-    const a = ((x - 24) / 15) ** 2 + ((y - 24) / 18.5) ** 2 < 1;
-    const b = ((x - 24) / 14.5) ** 2 + ((y - 36) / 9.5) ** 2 < 1;
-    return a || b;
+  // ── hand-drawn form: the same crisp creases, rims and highlights as around the eyes, everywhere ──
+  const shade = (x: number, y: number, f: number, a = 1) => {
+    const px = Math.round(x + ox);
+    const py = Math.round(y + oy);
+    if (px < 0 || py < 0 || px >= W || py >= H || !reg[py * W + px]) return;
+    const i = (py * W + px) * 4;
+    const k = 1 + (f - 1) * a;
+    buf[i] = Math.min(255, buf[i] * k);
+    buf[i + 1] = Math.min(255, buf[i + 1] * k);
+    buf[i + 2] = Math.min(255, buf[i + 2] * k * (f < 1 ? 1.04 : 1)); // shadows lean cool, lights warm
   };
-  const shadeAt = (x: number, y: number) => {
-    const nx = (x - 24) / 15;
-    const ny = (y - 26) / 20;
-    let l = 0.62 - 0.42 * nx - 0.3 * ny - 0.45 * (nx * nx + ny * ny);
-    if (y > 33 && Math.abs(x - 24) > 9) l -= 0.15; // jowl fold
-    return l;
-  };
-  const tone = (l: number, x: number, y: number) => {
-    const v = l * 3 + (dither(x, y) - 0.5) * 0.55;
-    const i = v > 2.4 ? 0 : v > 1.5 ? 1 : v > 0.6 ? 2 : 3;
-    return skin[i];
-  };
-
-  // ── shoulders, stained vest, neck ──
-  for (let y = 46; y < H; y++) {
-    const hw = 10 + (y - 46) * 2.4;
-    for (let x = Math.floor(24 - hw); x <= 24 + hw; x++) {
-      const vest = Math.abs(x - 24) < 9 + (y - 46) * 0.6 && y > 48;
-      if (vest) {
-        const stain = ((x * 7 + y * 13) % 11 === 0 || (x > 26 && y > 52 && (x + y) % 3 === 0)) ? '#8a7a3a' : y > 53 ? '#bfb48e' : '#d7cfac';
-        P(x, y, stain);
-      } else P(x, y, css(tone(0.55 - Math.abs(x - 24) * 0.02, x, y)));
-    }
-  }
-  // vest straps + chest hair
-  line(15, 47, 18, 55, '#cfc6a0');
-  line(33, 47, 30, 55, '#cfc6a0');
-  for (const [hx, hy] of [[21, 48], [24, 47], [27, 48], [23, 49], [26, 49]]) P(hx, hy, '#2d2416');
-  for (let y = 38; y < 50; y++)
-    for (let x = 17; x <= 31; x++) {
-      if (inHead(x, y)) continue;
-      P(x, y, css(tone(0.3 - Math.abs(x - 24) * 0.03, x, y)));
-    }
-  // throbbing neck veins
-  const vein = '#55603a';
-  line(19, 42, 18, 49, vein);
-  line(29, 43, 31, 49, vein);
-  P(24, 45, css(skin[1]));
-  P(24, 46, css(skin[2]));
-
-  // ── ears (left with a ring, right torn) ──
-  for (const [cx, torn] of [[9, false], [39, true]] as const) {
-    for (let y = 22; y <= 33; y++)
-      for (let x = cx - 3; x <= cx + 3; x++) {
-        if (((x - cx) / 3) ** 2 + ((y - 27.5) / 5.5) ** 2 > 1) continue;
-        if (torn && y >= 24 && y <= 25 && x >= cx + 1) continue;
-        P(x, y, css(tone(0.35 + (cx < 24 ? 0.15 : -0.1), x, y)));
+  /** A skin fold: dark valley line with a lit lip on the side facing away from the light. */
+  const crease = (pts: [number, number][], dark: number, hi: number, hx: number, hy: number, a = 1) => {
+    for (let s2 = 0; s2 < pts.length - 1; s2++) {
+      const [x0, y0] = pts[s2];
+      const [x1, y1] = pts[s2 + 1];
+      const n = Math.max(1, Math.ceil(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0))));
+      for (let i = 0; i <= n; i++) {
+        const x = x0 + ((x1 - x0) * i) / n;
+        const y = y0 + ((y1 - y0) * i) / n;
+        shade(x, y, dark, a);
+        shade(x + hx, y + hy, hi, a);
       }
-    P(cx, 26, css(skin[3]));
-    P(cx, 27, css(skin[3]));
-    P(cx + (cx < 24 ? 1 : -1), 29, css(skin[3]));
-  }
-  P(8, 33, '#f2c14e');
-  P(9, 34, '#b8862b');
-  if (gore) {
-    P(41, 24, '#7d0a10');
-    P(41, 25, '#a3121a');
-  }
-
-  // ── head ──
-  for (let y = 4; y < 47; y++)
-    for (let x = 6; x < 42; x++) {
-      if (!inHead(x, y)) continue;
-      P(x, y, css(tone(shadeAt(x, y), x, y)));
     }
-  // pores and blotches
-  for (const [x, y] of PORES) if (inHead(x, y) && y > 10) P(x, y, css(skin[3]));
-  for (const [cx, cy] of [[14, 33], [34, 33]]) {
-    for (let y = cy - 2; y <= cy + 2; y++)
-      for (let x = cx - 3; x <= cx + 3; x++) if (dither(x, y) < 0.45) P(x, y, '#b5604a');
+  };
+  const mwF = 6.5 + G.wide * 4.5;
+  const myF = 51.6 + G.jaw * 0.35;
+  const strain = ex.brow === 'up' ? 1 : ex.brow === 'angry' || ex.brow === 'mad' ? 0.7 : 0.45;
+  const squeeze = ex.eyes === 'squint' || ex.eyes === 'closed' || ex.mouth === 'grin' || ex.mouth === 'laugh' ? 1 : 0.5;
+
+  // head silhouette: dark contour, and the jaw casts a hard shadow down the neck
+  for (let y = 1; y < H - 1; y++)
+    for (let x = 1; x < W - 1; x++) {
+      const i = y * W + x;
+      const r = reg[i];
+      if (r === 1 || r === 2) {
+        const edge = !reg[i - 1] || !reg[i + 1] || !reg[i - W] || !reg[i + W];
+        if (edge) shade(x - ox, y - oy, x > 34 ? 0.78 : 0.55);
+      } else if (r === 3 || r === 4) {
+        for (let k = 1; k <= 4; k++)
+          if (y - k >= 0 && reg[i - k * W] === 1) {
+            shade(x - ox, y - oy, 0.48 + k * 0.11);
+            break;
+          }
+      }
+    }
+  // forehead wrinkles (deeper when the brows go up) and frown furrows
+  for (let w = 0; w < 3; w++) {
+    const y0 = 19.5 + w * 2.6 - (ex.brow === 'up' ? 1 : 0);
+    const pts: [number, number][] = [];
+    for (let x = 22 + w; x <= 42 - w; x += 2) pts.push([x, y0 + Math.sin(x * 0.45 + w) * 0.6]);
+    crease(pts, 0.74, 1.12, 0, 1, strain);
   }
-  // greasy comb-over strands on a bald, lumpy scalp
-  for (let i = 0; i < 6; i++) line(12 + i * 3, 9 - (i % 2), 22 + i * 3, 7 + (i % 3), '#2b2213');
-  P(14, 12, css(skin[0]));
-  P(15, 12, css(skin[0]));
-  // stitched scalp scar
-  line(28, 8, 35, 17, '#a8665c');
-  for (let i = 0; i < 4; i++) {
-    const x = 29 + i * 1.8;
-    const y = 9 + i * 2.2;
-    P(x - 1, y + 1, '#2a1a12');
-    P(x + 1, y - 1, '#2a1a12');
+  if (ex.brow === 'angry' || ex.brow === 'mad' || ex.mouth === 'grit' || ex.mouth === 'scream') {
+    crease([[30.5, 26], [30, 31]], 0.6, 1.15, 1, 0);
+    crease([[33.5, 26], [34, 31]], 0.6, 1.15, 1, 0);
+    crease([[31, 25.5], [33, 25.5]], 0.75, 1.1, 0, 1);
   }
-  // warts with hairs
-  for (const [wx, wy] of [[12, 21], [35, 37]]) {
+  // crow's feet and the bags under the eyes
+  for (const side of [-1, 1]) {
+    const ox2 = 32 + side * 13.2;
+    for (let k = -1; k <= 1; k++) crease([[ox2, 33 + k * 0.8], [ox2 + side * 2.6, 32.5 + k * 1.9]], 0.72, 1.1, 0, 1, squeeze);
+    const ecx = 32 + side * 7;
+    crease([[ecx - 4, 36.4], [ecx - 1.5, 37.4], [ecx + 1.5, 37.4], [ecx + 4, 36.4]], 0.7, 1.15, 0, 1);
+    crease([[ecx - 3, 38.6], [ecx + 3, 38.6]], 0.85, 1.08, 0, 1);
+  }
+  // cheekbone highlights
+  for (const [hx2, hy2, f] of [[19, 39, 1.22], [20, 39, 1.2], [20, 40, 1.12], [44, 38.5, 1.1], [45, 39, 1.08]] as const) shade(hx2, hy2 - G.cheek * 2, f);
+  // the nose: lit bridge, shadowed side, nostril-wing creases, hard cast shadow on the lip, glossy tip
+  const nXs = G.noseX;
+  crease([[nXs - 1.2, 31], [nXs - 1.4, 38.5]], 1.2, 1.1, -1, 0);
+  crease([[nXs + 1.6, 32], [nXs + 2, 38.5]], 0.78, 0.9, 1, 0);
+  crease([[nXs - 3.4, 41], [nXs - 4.8, 43.4], [nXs - 4.2, 45.4]], 0.55, 1.15, -1, 0);
+  crease([[nXs + 3.4, 41], [nXs + 4.8, 43.4], [nXs + 4.2, 45.4]], 0.6, 1.08, 1, 0);
+  for (let x = nXs - 4; x <= nXs + 4; x++) {
+    shade(x, 46.2, 0.55);
+    shade(x, 47.2, 0.72);
+    if (Math.abs(x - nXs) < 2.5) shade(x, 48.2, 0.86);
+  }
+  for (const [tx, ty, f] of [[nXs - 1, 40.6, 1.45], [nXs, 40.6, 1.35], [nXs - 1, 41.6, 1.25], [nXs - 2, 39.6, 1.15]] as const) shade(tx, ty, f);
+  for (let i = 0; i < 9; i++) shade(nXs - 3 + noise(i, 7) * 6, 41 + noise(i, 13) * 4, 0.8);
+  // folds from nose to mouth, and marionette lines down from the corners
+  for (const side of [-1, 1]) {
+    const fx0 = 32 + side * 4.5;
+    const fx1 = 32 + side * (mwF + 1.8);
+    const fy1 = myF + 1.5 - G.cheek * 1.5;
+    crease([[fx0, 45.5], [32 + side * (5.5 + G.wide), 48.5], [fx1, fy1]], 0.58, 1.18, -side, 0);
+    crease([[32 + side * (mwF + 0.6), myF + 1.5], [32 + side * (mwF - 0.4), myF + 6.5]], 0.75, 1.1, -side, 0, 0.8);
+  }
+  // philtrum, the shadow under the lower lip and the chin dimple
+  crease([[31, 47.5], [31, 49.2]], 0.82, 1.1, 1, 0);
+  crease([[33, 47.5], [33, 49.2]], 0.86, 1.06, -1, 0);
+  const lowerLipY = myF + 0.6 + G.open * 7 + 3.3;
+  crease([[32 - mwF * 0.55, lowerLipY], [32, lowerLipY + 0.6], [32 + mwF * 0.55, lowerLipY]], 0.62, 1.12, 0, 1);
+  crease([[30.5, 60.5 + G.jaw], [32, 61.2 + G.jaw], [33.5, 60.5 + G.jaw]], 0.75, 1.15, 0, 1);
+  // ears: rolled rim, deep bowl, lit edge
+  for (const ecx of [12.3, 51.7]) {
+    const s2 = ecx < 32 ? -1 : 1;
+    for (let a = -1.2; a <= 1.4; a += 0.12) shade(ecx + Math.sin(a) * 2.4 * s2, 37 - Math.cos(a) * 5.4, 0.62);
+    for (let y = 34; y <= 39; y++) shade(ecx - s2 * 0.2, y, 0.6);
+    shade(ecx + s2 * 0.8, 36, 0.55);
+    for (let a = -1.0; a <= 0.4; a += 0.2) shade(ecx + Math.sin(a) * 3.2 * s2, 37 - Math.cos(a) * 6.1, s2 < 0 ? 1.25 : 1.1);
+  }
+  // neck: sagging folds under the chin, tendons, adam's apple; collarbones; ribbed vest edge
+  crease([[25, 61 + G.jaw * 0.5], [32, 62.5 + G.jaw * 0.5], [39, 61 + G.jaw * 0.5]], 0.7, 1.1, 0, 1);
+  crease([[27, 56], [30, 66]], 1.18, 0.75, 1, 0);
+  crease([[37, 56], [34, 66]], 1.08, 0.72, 1, 0);
+  shade(31.5, 62, 1.25);
+  shade(32.5, 62, 1.18);
+  shade(32, 64, 0.72);
+  crease([[24, 68.5], [17, 70.5], [12, 71]], 1.15, 0.7, 0, 1);
+  crease([[40, 68.5], [47, 70.5], [52, 71]], 1.08, 0.72, 0, 1);
+  for (let y = 64; y < H; y++)
+    for (let x = 14; x < 50; x++) {
+      const i = y * W + x;
+      if (reg[i] === 4 && (reg[i - W] === 3 || reg[i - 1] === 3 || reg[i + 1] === 3)) shade(x - ox, y - oy, 0.55);
+    }
+
+  // ── skin texture: pores, broken capillaries, moles, pustules, warts ──
+  // pores only where real skin shows them: nose, cheeks; paired with a tiny highlight so they read as dents
+  for (const [x, y] of PORES) {
+    if (!inHead(x, y) || y < 36 || y > 48) continue;
+    P(x, y, '#3a2a18', 0.22);
+    P(x + 1, y - 1, '#e8c79a', 0.1);
+  }
+  for (const c of CAPILLARIES) {
+    P(c.x, c.y, '#a8342e', 0.7);
+    P(c.x + c.dx, c.y + c.dy, '#a8342e', 0.55);
+    P(c.x + c.dx * 2, c.y, '#a8342e', 0.4);
+  }
+  for (const [mx, my] of [[20, 48], [45, 27]]) {
+    P(mx, my, '#3a2412');
+    P(mx + 1, my, '#4e331a');
+    P(mx, my + 1, '#4e331a');
+    P(mx + 1, my - 1, '#120a04');
+    P(mx + 2, my - 2, '#120a04');
+  }
+  for (const [px2, py2, big] of [[38, 14, 1], [46, 41, 1], [24, 51, 0]] as const) {
+    P(px2 - 1, py2, '#b0453a', 0.8);
+    P(px2 + 1, py2, '#b0453a', 0.8);
+    P(px2, py2 + 1, '#8a3328', 0.8);
+    P(px2, py2 - 1, '#c46a50', 0.6);
+    P(px2, py2, big ? '#f6f1b8' : '#e6d98a');
+    if (big) P(px2 - 1, py2 - 1, '#fffbe0', 0.8);
+  }
+  for (const [wx, wy] of [[15, 29], [46, 49]]) {
     P(wx, wy, '#8c6a44');
-    P(wx + 1, wy, '#a8835a');
+    P(wx + 1, wy, '#b08b5e');
     P(wx, wy + 1, '#6b4e30');
     P(wx + 1, wy + 1, '#8c6a44');
-    P(wx + 1, wy - 1, '#1f170c');
+    P(wx + 2, wy - 1, '#1f170c');
   }
-  // stubble on the jowls
-  for (let y = 35; y < 47; y++)
-    for (let x = 11; x < 38; x++) {
+  // stitched scar across the scalp
+  for (let i = 0; i < 5; i++) {
+    const x = 37.8 + i * 1.6;
+    const y = 12 + i * 2.2;
+    P(x - 1, y + 1, '#1e120a');
+    P(x + 1, y - 1, '#1e120a');
+    P(x, y, '#b36d62', 0.7);
+  }
+  // stubble grain + chest hair
+  for (let y = 44; y < 64; y++)
+    for (let x = 13; x < 52; x++) {
       if (!inHead(x, y)) continue;
-      if (Math.abs(x - 24) < 7 && y < 43) continue;
-      if (dither(x * 3, y * 5) < 0.3) P(x, y, '#3e321c');
+      const lip = Math.abs(x - 32) < 6.5 + G.wide * 4 && y > 48.5 && y < 56 + G.jaw;
+      if (lip || y < 46) continue;
+      // shadow of the beard as a soft tint, then sparse single-pixel hairs in a slanted grain
+      const dens = clamp01((y - 45) / 6);
+      P(x, y, '#2c271a', 0.12 * dens * (0.7 + snoise(x, y, 3) * 0.6));
+      if ((x * 3 + y * 5) % 7 === 0 && noise(x, y) < 0.7 * dens) P(x, y, '#1c180f', 0.55);
     }
-  // bruises (persist while hurt)
+  for (const [hx, hy] of [[27, 66], [30, 65], [33, 66], [36, 65], [29, 67], [35, 67], [32, 66]]) P(hx, hy, '#21190e', 0.85);
+  // throbbing neck veins
+  line(25, 58, 24, 66, '#58663c', 0.75);
+  line(39, 59, 41, 66, '#58663c', 0.75);
+
+  // bruises
   if (bruise > 0.05) {
-    for (let y = 18; y <= 30; y++)
-      for (let x = 26; x <= 37; x++)
-        if (((x - 31.5) / 6) ** 2 + ((y - 24) / 6) ** 2 < 1 && dither(x, y) < bruise * 0.85) P(x, y, (x + y) % 3 ? '#5b3a5e' : '#3c2440');
-    if (bruise > 0.5) for (let y = 34; y <= 37; y++) for (let x = 11; x <= 15; x++) if (dither(x, y) < bruise - 0.3) P(x, y, '#6a4a6e');
+    for (let y = 26; y <= 41; y++)
+      for (let x = 32; x <= 48; x++)
+        if (((x - 39.5) / 7) ** 2 + ((y - 33) / 7) ** 2 < 1) P(x, y, (x + y) % 3 ? '#4d2f55' : '#2e1a36', Math.min(0.75, bruise * 0.7) * (dither(x, y) < 0.8 ? 1 : 0.5));
+    if (bruise > 0.45) for (let y = 45; y <= 50; y++) for (let x = 14; x <= 20; x++) P(x, y, '#5e4168', (bruise - 0.35) * 0.7);
   }
-  // weeping pustules
-  for (const [px2, py2, big] of [[30, 13, 1], [13, 28, 0], [36, 31, 1], [19, 37, 0], [33, 42, 0]] as const) {
-    P(px2 - 1, py2, '#a8463c');
-    P(px2 + 1, py2, '#a8463c');
-    P(px2, py2 + 1, '#8a3a2c');
-    P(px2, py2, big ? '#f4f0b0' : '#e8dc8a');
-    if (big) P(px2, py2 - 1, '#c9a24a');
-  }
-  // a fat vein crawling up the forehead when he strains
-  if (ex.brow === 'angry' || ex.brow === 'mad' || ex.mouth === 'scream' || ex.mouth === 'grit') {
-    const vc = '#7f8f4c';
-    const pulse = Math.sin(t * 9) > 0 ? 1 : 0;
-    line(20, 15, 19, 12, vc);
-    line(19, 12, 21, 9, vc);
-    P(21 + pulse, 8, vc);
-    line(20, 13, 18, 11, '#9aab5e');
-  }
-  // a fresh cut over the brow from a crash
+  // fresh cut over the left brow
   if (L.cut > 0.05 && gore) {
-    line(10, 15, 16, 18, '#7a0d0d');
-    if (L.cut > 0.4) line(11, 16, 11, 16 + Math.round(L.cut * 6), '#a3121a');
+    line(15, 22, 22, 26, '#5e0808');
+    line(16, 23, 21, 25.5, '#b3161c', 0.8);
+    if (L.cut > 0.35) line(16, 24, 16, 24 + Math.round(L.cut * 7), '#a3121a');
   }
-  // soot from explosions
+  // pustule-forehead vein when he strains
+  if (ex.brow === 'angry' || ex.brow === 'mad' || ex.mouth === 'scream' || ex.mouth === 'grit') {
+    const pulseV = Math.sin(t * 9) > 0 ? 0.95 : 0.6;
+    line(29, 24, 27.5, 19, '#7f8f4c', pulseV);
+    line(27.5, 19, 29.5, 14, '#7f8f4c', pulseV);
+    line(28.5, 20, 26, 17, '#93a35c', pulseV * 0.8);
+  }
+  // soot
   if (L.soot > 0.02) {
-    for (let y = 4; y < 47; y++)
-      for (let x = 6; x < 42; x++) {
+    for (let y = 6; y < 66; y++)
+      for (let x = 10; x < 54; x++) {
         if (!inHead(x, y)) continue;
-        const n = (Math.sin(x * 1.7 + y * 0.9) + Math.sin(x * 0.6 - y * 1.3) + 2) / 4; // 0..1 blotches
-        if (n * 0.8 + dither(x, y) * 0.35 < L.soot * 0.85) P(x, y, n > 0.5 ? '#1b1712' : '#2c261d');
+        const n = (Math.sin(x * 1.3 + y * 0.7) + Math.sin(x * 0.5 - y * 1.1) + 2) / 4;
+        const a = clamp01(L.soot * 1.1 - n * 0.6 + (dither(x, y) - 0.5) * 0.2);
+        if (a > 0.05) P(x, y, n > 0.5 ? '#14110d' : '#26201a', Math.min(0.9, a));
       }
-    // smoke curling off the scalp
-    for (let i = 0; i < 3; i++) {
-      const sy = 4 - ((t * 10 + i * 7) % 12);
-      const sx2 = 18 + i * 6 + Math.sin(t * 3 + i) * 2;
-      if (sy > -1) P(sx2, sy + 2, i % 2 ? '#6d6d6d' : '#4a4a4a');
+    for (let i = 0; i < 4; i++) {
+      const sy2 = 7 - ((t * 11 + i * 6) % 14);
+      if (sy2 > -2) P(22 + i * 6 + Math.sin(t * 3 + i) * 2, sy2, i % 2 ? '#7a7a7a' : '#555555', 0.8);
     }
+  }
+
+  // ── hair: a few long greasy strands combed over the bald crown, thick tufts above the ears ──
+  for (let i = 0; i < 6; i++) {
+    const y0 = 23 - i * 0.6;
+    const x0 = 15 + i * 0.4;
+    const x1 = 42 + i * 1.5;
+    const y1 = 12.5 + i * 1.6;
+    const cy = 8 + i * 1.3;
+    let lx = x0;
+    let ly = y0;
+    for (let k = 1; k <= 28; k++) {
+      const u = k / 28;
+      const x = (1 - u) * (1 - u) * x0 + 2 * u * (1 - u) * 26 + u * u * x1;
+      const y = (1 - u) * (1 - u) * y0 + 2 * u * (1 - u) * cy + u * u * y1;
+      if (inHead(x, y)) {
+        P(x, y, '#1c150d');
+        if (i % 2 === 0) P(x, y - 1, '#3e3222', 0.75);
+      }
+      lx = x;
+      ly = y;
+    }
+    if (inHead(lx, ly + 1)) P(lx, ly + 1, '#1c150d', 0.6);
+  }
+  for (const ecx of [14.4, 49.6]) {
+    for (let y = 24; y <= 35; y++)
+      for (let x = ecx - 2; x <= ecx + 2; x++) {
+        const e = ((x - ecx) / 1.9) ** 2 + ((y - 29.5) / 5.2) ** 2;
+        if (e > 1) continue;
+        const n = noise(x * 3, y * 7);
+        P(x, y, n < 0.25 ? '#3a2e1c' : n < 0.55 ? '#241b10' : '#17110a', e > 0.7 ? 0.7 : 1);
+      }
+  }
+  // ear details + ring
+  for (const ecx of [12.3, 51.7]) {
+    const s = ecx < 32 ? 1 : -1;
+    line(ecx + s * 0.5, 32, ecx + s * 1.2, 36, '#6a4632', 0.8);
+    line(ecx + s * 1.2, 36, ecx + s * 0.4, 40, '#6a4632', 0.8);
+    P(ecx + s * 0.8, 37, '#3a2214', 0.8);
+  }
+  P(11, 43, '#f2c14e');
+  P(12, 44, '#b8862b');
+  P(11, 44, '#ffe9a0');
+  if (gore) {
+    // torn right ear
+    P(54, 34, '#5a0808');
+    P(54, 35, '#a3121a');
+    P(55, 35, '#2a0a0a');
   }
 
   // ── brows ──
-  const browC = '#21180d';
-  const browRow = (cx: number, inner: number, outer: number, side: -1 | 1) => {
-    for (let i = 0; i < 9; i++) {
-      const k = i / 8; // 0 = inner end, 1 = outer end
-      const x = cx - side * 4 + side * i;
-      const y = 17 + inner + (outer - inner) * k;
-      P(x, y, browC);
-      P(x, y + 1, browC);
-      if (i % 2 === 0) P(x, y - 1, browC);
+  const brow = (innerX: number, outerX: number, inner: number, outer: number) => {
+    const n = Math.abs(outerX - innerX);
+    const dir = Math.sign(outerX - innerX);
+    for (let i = 0; i <= n; i++) {
+      const k = i / n;
+      const x = innerX + dir * i;
+      const y = 28 + inner + (outer - inner) * k - Math.sin(k * Math.PI) * 1.1;
+      const thick = k < 0.6 ? 3 : 2;
+      for (let j = 0; j < thick; j++) P(x, y - j, (i + j) % 4 === 0 ? '#4a3a24' : (i * 3 + j) % 7 === 0 ? '#7a7468' : '#1f160c');
+      if (i % 3 === 1) P(x + dir, y - thick, '#1f160c', 0.7); // stray hairs
     }
   };
-  const browSet: Record<Brow, [number, number, number, number]> = {
-    flat: [0, 0, 0, 0],
-    angry: [2, -1, 2, -1],
-    up: [-2, 0, -2, 0],
-    mad: [2, -1, -2, 1],
-  };
-  const b = browSet[ex.brow];
-  browRow(17, b[0], b[1], -1);
-  browRow(31, b[2], b[3], 1);
-  for (let x = 22; x <= 26; x++) if (x % 2 === 0) P(x, 18 + Math.max(b[0], b[2]) * 0.5, browC); // unibrow
+  brow(30, 19, G.bL[0], G.bL[1]);
+  brow(34, 45, G.bR[0], G.bR[1]);
+  for (let x = 31; x <= 33; x++) P(x, 28 + Math.max(G.bL[0], G.bR[0]) * 0.5, '#1f160c', 0.55); // unibrow fuzz
   if (ex.brow === 'angry' || ex.brow === 'mad') {
-    P(23, 20, css(skin[3]));
-    P(25, 20, css(skin[3]));
+    line(31, 30, 31, 32, '#5e4428', 0.7);
+    line(33, 30, 33, 32, '#5e4428', 0.7);
   }
 
   // ── eyes ──
   const blinking = t < L.blinkEnd;
   const swollen = bruise > 0.55;
   const drawEye = (cx: number, cy: number, mode: Eyes, side: -1 | 1) => {
-    // sunken socket + purple bags
-    for (let y = cy - 3; y <= cy + 4; y++)
-      for (let x = cx - 5; x <= cx + 5; x++) if (((x - cx) / 5.5) ** 2 + ((y - cy - 0.5) / 4) ** 2 < 1) P(x, y, css(skin[2]));
-    for (let x = cx - 3; x <= cx + 3; x++) {
-      P(x, cy + 3, '#6e4f63');
-      if (Math.abs(x - cx) < 2) P(x, cy + 4, '#5b4252');
-    }
     if (mode === 'x') {
       for (let i = -2; i <= 2; i++) {
         P(cx + i, cy + i, '#3a0606');
         P(cx + i, cy - i, '#3a0606');
+        P(cx + i + 1, cy + i, '#5a0a0a', 0.7);
       }
       return;
     }
     if (mode === 'closed') {
-      line(cx - 4, cy, cx + 4, cy, '#2a1d10');
-      line(cx - 4, cy - 1, cx - 2, cy + 1, '#3b2a16');
-      line(cx + 2, cy + 1, cx + 4, cy - 1, '#3b2a16');
-      P(cx + side * 5, cy - 1, '#3b2a16');
-      P(cx + side * 5, cy + 1, '#3b2a16');
+      for (let x = cx - 5; x <= cx + 5; x++) {
+        const s = (x - cx) / 5;
+        const y = cy + Math.round(1.1 * (1 - s * s));
+        P(x, y, '#2a1a10');
+        if (x % 2 === 0 && Math.abs(s) < 0.9) P(x, y + 1, '#160d06', 0.8);
+        P(x, y - 1, '#5a4228', 0.5);
+      }
+      // squeezed: crow's feet
+      for (let k = -1; k <= 1; k++) line(cx + side * 6, cy + k, cx + side * 8, cy + k * 2, '#4a3420', 0.7);
       return;
     }
-    const h = mode === 'wide' ? 3 : mode === 'squint' || mode === 'half' ? 1 : 2;
-    const rx = mode === 'wide' ? 4 : 3.6;
-    for (let y = cy - h; y <= cy + h; y++)
-      for (let x = Math.ceil(cx - rx); x <= cx + rx; x++) {
-        if (((x - cx) / (rx + 0.4)) ** 2 + ((y - cy) / (h + 0.5)) ** 2 > 1) continue;
-        P(x, y, (x + y) % 5 === 0 ? '#d6c788' : '#e8dda6');
+    const hTop = mode === 'wide' ? 3.5 : mode === 'squint' ? 1.1 : mode === 'half' ? 1.4 : 2.5;
+    const tops: number[] = [];
+    const bots: number[] = [];
+    for (let x = cx - 5; x <= cx + 5; x++) {
+      const s = (x - cx) / 5.4;
+      const k = Math.pow(Math.max(0, 1 - s * s), 0.6);
+      const top = cy - hTop * k;
+      const bot = cy + hTop * 0.72 * k + 0.3;
+      tops.push(top);
+      bots.push(bot);
+      for (let y = Math.ceil(top); y <= Math.floor(bot); y++) {
+        let c = '#e8ddae';
+        if (y - top < 1) c = '#c2b183';
+        else if (Math.abs(s) > 0.72) c = '#d39b88';
+        if (side * s < -0.8) c = '#c3685e';
+        P(x, y, c);
       }
-    // bloodshot veins creeping in from the corners
-    const veinN = 3 + Math.round((1 - hpK) * 4 + (ex.eyes === 'crazy' ? 3 : 0));
+    }
+    const veinN = 3 + Math.round((1 - hpK) * 5 + (ex.eyes === 'crazy' ? 4 : 0) + L.blood * 3);
     for (let i = 0; i < Math.min(veinN, VEINS.length); i++) {
       const v = VEINS[i];
-      const edge = cx + v.side * Math.floor(rx);
-      for (let k = 0; k < v.len; k++) P(edge - v.side * k, cy + (h > 1 ? v.row : 0), '#c0392b');
-    }
-    if (mode === 'rolled') {
-      // pupils rolled back: only the white and a sliver of iris at the top
-      for (let x = cx - 1; x <= cx + 1; x++) P(x, cy - h, '#4b6e2e');
-    } else {
-      const ix = Math.round(cx + ex.gx * (rx - 2));
-      const iy = Math.round(cy + ex.gy * Math.max(0, h - 1));
-      const small = mode === 'wide';
-      if (small) {
-        P(ix, iy, '#3d5c24');
-        P(ix + 1, iy, '#4b6e2e');
-        P(ix, iy, '#000');
-      } else {
-        for (let y = iy - 1; y <= iy + 1; y++) for (let x = ix - 1; x <= ix + 1; x++) if (Math.abs(y - cy) <= h) P(x, y, '#4b6e2e');
-        P(ix, iy, '#050505');
-        if (h > 1) P(ix - 1, iy - 1, '#c9e8b0');
+      const ex0 = cx + v.side * 4;
+      for (let k = 0; k < v.len; k++) {
+        const y = cy + (hTop > 1.5 ? v.dy : 0) + (k === v.len - 1 ? v.kink * 0.6 : 0);
+        const idx = Math.round(ex0 - v.side * k) - (cx - 5);
+        if (idx < 0 || idx >= tops.length || y < tops[idx] || y > bots[idx]) continue;
+        P(ex0 - v.side * k, y, '#b8322a', 0.85);
       }
     }
-    // heavy upper lid, red raw lower rim
-    line(cx - 4, cy - h - 1, cx + 4, cy - h - 1, '#2a1d10');
-    if (mode === 'half') line(cx - 4, cy - 1, cx + 4, cy - 1, css(skin[2]));
-    line(cx - 3, cy + h + 1, cx + 3, cy + h + 1, '#a8463c');
+    if (mode === 'rolled') {
+      for (let x = cx - 2; x <= cx + 2; x++) P(x, Math.ceil(tops[x - (cx - 5)]), '#4b5a2a');
+    } else {
+      const icx = cx + ex.gx * 2.4;
+      const icy = cy + ex.gy * 1.1;
+      const rI = mode === 'wide' ? 1.7 : 2.4;
+      const rP = mode === 'wide' ? 0.55 : 0.95;
+      for (let y = Math.floor(icy - rI); y <= Math.ceil(icy + rI); y++)
+        for (let x = Math.floor(icx - rI); x <= Math.ceil(icx + rI); x++) {
+          const idx = x - (cx - 5);
+          if (idx < 0 || idx >= tops.length || y < Math.ceil(tops[idx]) || y > Math.floor(bots[idx])) continue;
+          const d = Math.hypot(x - icx, y - icy);
+          if (d > rI) continue;
+          P(x, y, d < rP ? '#050505' : d > rI - 0.8 ? '#2e3a18' : y < icy ? '#5d7232' : '#7a8c3e');
+        }
+      const hx = Math.round(icx - 1);
+      const hy = Math.round(icy - 1);
+      const hIdx = hx - (cx - 5);
+      if (hTop > 1.2 && hIdx >= 0 && hIdx < tops.length && hy >= Math.ceil(tops[hIdx])) P(hx, hy, '#f4fbe8');
+    }
+    // lids: dark upper rim with lashes, sore red lower rim
+    for (let x = cx - 5; x <= cx + 5; x++) {
+      const idx = x - (cx - 5);
+      const s = (x - cx) / 5.4;
+      P(x, Math.floor(tops[idx]) - (mode === 'wide' ? 0 : 0), '#24160c');
+      if (x % 2 === 0 && Math.abs(s) < 0.85) P(x + side * 0.5, Math.floor(tops[idx]) - 1, '#160d06');
+      P(x, Math.floor(tops[idx]) - 2, '#3a2814', 0.35); // crease
+      if (Math.abs(s) < 0.85) P(x, Math.ceil(bots[idx]) + 1, '#b2483e', 0.9);
+    }
+    if (mode === 'half') {
+      for (let x = cx - 5; x <= cx + 5; x++) {
+        const idx = x - (cx - 5);
+        for (let y = Math.ceil(tops[idx]); y < cy; y++) P(x, y, '#9c7d52');
+        P(x, cy, '#24160c');
+      }
+    }
   };
   const leftMode: Eyes = blinking && ex.eyes !== 'x' ? 'closed' : ex.eyes === 'crazy' ? 'wide' : ex.eyes === 'wink' ? 'normal' : ex.eyes;
   let rightMode: Eyes = blinking && ex.eyes !== 'x' ? 'closed' : ex.eyes === 'crazy' ? 'squint' : ex.eyes === 'wink' ? 'closed' : ex.eyes;
   if (swollen && rightMode !== 'x' && rightMode !== 'closed') rightMode = 'squint';
-  drawEye(17, 24, leftMode, -1);
-  drawEye(31, 24, rightMode, 1);
-  if (swollen) for (let x = 27; x <= 35; x++) P(x, 20, '#4a2c4e');
+  drawEye(25, 33, leftMode, -1);
+  drawEye(39, 33, rightMode, 1);
+  if (swollen) line(35, 29, 44, 29, '#3e2245', 0.8);
 
-  // ── nose: bulbous, red, broken ──
-  for (let y = 24; y <= 29; y++) {
-    P(23, y, css(skin[1]));
-    P(24, y, css(skin[0]));
-    P(25, y, css(skin[2]));
+  // ── nose details: nostrils, hairs, nosebleed, snot ──
+  const nX = G.noseX;
+  for (const s of [-1, 1]) {
+    const cx = nX + s * 2.4;
+    P(cx, 45, '#1c0b08');
+    P(cx + s, 45, '#1c0b08');
+    P(cx, 45.8, '#2a120c', 0.8);
+    P(cx + s * 0.5, 46.6, '#221a10');
   }
-  for (let y = 27; y <= 34; y++)
-    for (let x = 19; x <= 29; x++) {
-      const d = ((x - 24.3) / 4.6) ** 2 + ((y - 30.5) / 3.6) ** 2;
-      if (d > 1) continue;
-      const l = 0.7 - (x - 24) * 0.09 - (y - 30) * 0.12;
-      P(x, y, l > 0.9 ? '#e4a088' : l > 0.55 ? '#c4705a' : l > 0.25 ? '#a2533f' : '#743428');
-    }
-  for (const [x, y] of [[21, 30], [27, 29], [25, 32], [22, 32]]) P(x, y, '#8a3a2c');
-  P(22, 33, '#1e0c08');
-  P(21, 33, '#1e0c08');
-  P(26, 33, '#1e0c08');
-  P(27, 33, '#1e0c08');
-  P(21, 34, '#2a2012');
-  P(27, 34, '#2a2012');
-  // nosebleed
+  P(nX - 1, 39, '#f2c6a8', 0.7);
+  P(nX, 39.5, '#f7d7bd', 0.6);
   if (L.nosebleed > 0 && gore) {
-    const len = Math.min(6, Math.round(L.nosebleed * 2));
-    for (let i = 0; i <= len; i++) P(21 + (i > 3 ? -1 : 0), 34 + i, i % 2 ? '#7a0b0b' : '#c81414');
-    if (len > 2) P(22, 35, '#a3121a');
+    const len = Math.min(8, Math.round(L.nosebleed * 2.2));
+    for (let i = 0; i <= len; i++) P(nX - 2.4 - (i > 4 ? 0.6 : 0), 46 + i, i % 3 === 0 ? '#e0262e' : i % 2 ? '#7a0b0b' : '#b3121a');
+    if (len > 2) P(nX - 1.6, 47, '#8a0e12', 0.8);
   }
-  // snot from the other nostril when things go bad
   if (L.snot > 0) {
-    const len = Math.round(1 + L.snot * 3 + Math.sin(t * 2) * 0.8);
-    for (let i = 0; i < len; i++) P(27, 34 + i, i === len - 1 ? '#c8de5a' : '#9bbf3a');
+    const len = Math.round(1 + L.snot * 4 + Math.sin(t * 2) * 0.8);
+    for (let i = 0; i < len; i++) P(nX + 2.4, 46 + i, i === len - 1 ? '#d4ea6a' : '#9bbf3a', 0.9);
   }
 
   // ── mouth ──
-  const lip = '#7e4049';
-  const lipHi = '#a2626a';
-  const dark = '#170404';
-  const gum = '#b14a5a';
-  const tongue = '#c4485a';
-  const tongueHi = '#e07c8a';
-  const toothCol = (i: number) => {
-    if (L.teethOut.includes(i)) return gore ? '#3a0505' : dark;
-    if (i === 5) return '#f5c542'; // gold tooth
-    return i % 3 === 0 ? '#b59a3a' : i % 4 === 1 ? '#8a6a2a' : '#ddcc72';
+  const mw = 6.5 + G.wide * 4.5;
+  const my = 51.6 + G.jaw * 0.35;
+  const dark = hex('#140303');
+  const lipD = hex('#5e302e');
+  const lipM = hex('#82493f');
+  const lipL = hex('#a2675a');
+  const toothAt = (i: number): RGB => {
+    if (L.teethOut.includes(i % 20)) return gore ? hex('#3a0505') : dark;
+    const v = TEETH[i % 20];
+    return v < 0 ? hex('#f2c14e') : TOOTH_COLS[v];
   };
-  const teethRow = (x0: number, x1: number, y: number, h: number, offset: number) => {
-    let i = offset;
-    for (let x = x0; x <= x1; x += 2, i++) {
-      const c = toothCol(i);
-      for (let k = 0; k < h; k++) {
-        P(x, y + k, c);
-        if (x + 1 <= x1) P(x + 1, y + k, k === h - 1 && c !== dark ? '#5a3a1a' : c);
-      }
-      if (i === 5 && !L.teethOut.includes(5) && Math.sin(t * 2.5) > 0.85) P(x, y, '#ffffff');
+  const tops: Record<number, number> = {};
+  const bots: Record<number, number> = {};
+  for (let x = Math.floor(32 - mw - 1); x <= Math.ceil(32 + mw + 1); x++) {
+    const s = (x - 32) / mw;
+    if (Math.abs(s) > 1.04) continue;
+    const k = Math.max(0, 1 - s * s);
+    const lift = G.smile * 2.2 * s * s + (s > 0 ? G.smileR * 2.4 * s * s : 0);
+    const top = my - 0.6 - G.open * 2.3 * k - lift;
+    const bot = my + 0.6 + G.open * 7 * Math.pow(k, 0.75) - lift * 0.5;
+    tops[x] = top;
+    bots[x] = bot;
+    if (G.open < 0.1) {
+      const yl = Math.round(my - lift);
+      P(x, yl, '#3a1418');
+      P(x, yl - 1, lipD);
+      P(x, yl + 1, lipM);
+      P(x, yl + 2, Math.abs(s) < 0.5 ? lipL : lipM);
+      continue;
     }
-  };
-  const drool = (x: number, y: number) => {
-    const len = 2 + Math.round((Math.sin(t * 1.7) + 1) * 3.5);
-    for (let i = 0; i < len; i++) P(x + (i > 4 ? 1 : 0), y + i, i === len - 1 ? '#f0f5dc' : '#cdd6b0');
-  };
-  switch (ex.mouth) {
-    case 'sneer': {
-      line(17, 40, 23, 40, lip);
-      line(23, 40, 30, 38, lip);
-      box(24, 39, 29, 39, dark);
-      teethRow(25, 29, 39, 1, 4);
-      line(17, 41, 30, 41, lipHi);
-      if (Math.sin(t * 0.7) > 0.4) drool(18, 42);
-      break;
-    }
-    case 'smirk': {
-      line(18, 40, 25, 40, lip);
-      line(25, 40, 30, 38, lip);
-      line(18, 41, 29, 40, lipHi);
-      P(31, 37, css(skin[3]));
-      break;
-    }
-    case 'grin':
-    case 'laugh':
-    case 'tongue': {
-      const tall = ex.mouth === 'laugh' ? 6 : 4;
-      for (let x = 14; x <= 34; x++) {
-        const k = 1 - ((x - 24) / 10.5) ** 2;
-        const top = Math.round(38 - k * 1.2);
-        const bot = Math.round(38 + k * tall);
-        for (let y = top; y <= bot; y++) P(x, y, dark);
-        P(x, top - 1, lip);
-        P(x, bot + 1, lipHi);
+    for (let y = Math.round(top); y <= Math.round(bot); y++) P(x, y, Math.abs(s) < 0.6 && y > top + 1 ? dark : hex('#2a0707'));
+    P(x, Math.round(top) - 1, lipD);
+    P(x, Math.round(top) - 2, lipM, 0.7);
+    P(x, Math.round(bot) + 1, lipM);
+    P(x, Math.round(bot) + 2, Math.abs(s) < 0.55 ? lipL : lipM);
+  }
+  const xs = Object.keys(tops).map(Number);
+  const mouthOpen = G.open >= 0.1;
+  if (mouthOpen) {
+    const showGum = ex.mouth === 'grin' || ex.mouth === 'laugh' || ex.mouth === 'grit' || ex.mouth === 'tongue';
+    const clenched = ex.mouth === 'grit';
+    for (const x of xs) {
+      const s = (x - 32) / mw;
+      const top = Math.round(tops[x]);
+      const bot = Math.round(bots[x]);
+      const ti = Math.floor((x - (32 - mw)) / 2.4);
+      const gap = (x - (32 - mw)) % 2.4 < 0.9;
+      const span = bot - top;
+      if (span < 1 || Math.abs(s) > 0.92) continue;
+      const upperH = clenched ? Math.ceil(span / 2) : Math.min(3, Math.max(1, Math.round(span * 0.35)));
+      let y0 = top;
+      if (showGum && !clenched) {
+        P(x, y0, '#a8424f');
+        y0++;
       }
-      box(15, 37, 33, 37, gum);
-      teethRow(15, 33, 38, 2, 0);
-      teethRow(17, 31, 37 + tall - 1, 1, 10);
-      if (ex.mouth === 'laugh') {
-        box(22, 41, 26, 42, tongue);
-        P(24, 40, '#5a0f1a');
+      for (let k = 0; k < upperH && y0 + k <= bot; k++) {
+        const c = toothAt(ti);
+        P(x, y0 + k, gap ? mix(c, dark, 0.55) : k === upperH - 1 ? mix(c, hex('#4a3010'), 0.35) : c);
       }
-      if (ex.mouth === 'tongue') {
-        const sway = Math.round(Math.sin(t * 6) * 1.2);
-        for (let y = 40; y <= 48; y++) {
-          const w = y < 46 ? 2 : 1;
-          for (let x = 27 - w + sway; x <= 27 + w + sway; x++) P(x + (y - 40) * 0.25, y, x === 27 + sway ? tongueHi : tongue);
+      if (TEETH[ti % 20] < 0 && !L.teethOut.includes(ti % 20) && Math.sin(t * 2.5) > 0.8) P(x, y0, '#fffbe0');
+      const lowerH = clenched ? span - upperH : G.open > 0.3 && Math.abs(s) < 0.72 ? 1 + (span > 6 ? 1 : 0) : 0;
+      for (let k = 0; k < lowerH; k++) {
+        const c = toothAt(ti + 10);
+        P(x, bot - k, gap ? mix(c, dark, 0.55) : k === lowerH - 1 ? c : mix(c, hex('#4a3010'), 0.25));
+      }
+    }
+    if (G.open > 0.45 && !clenched && ex.mouth !== 'tongue' && ex.mouth !== 'dead') {
+      const by = Math.round(bots[32] ?? my + 3);
+      for (let x = Math.round(32 - mw * 0.45); x <= Math.round(32 + mw * 0.45); x++) {
+        P(x, by - 2, '#a63c50');
+        P(x, by - 1, x % 3 === 0 ? '#c25a6c' : '#b04a5e');
+      }
+      P(31, by - 2, '#d77a8a');
+    }
+    if (ex.mouth === 'scream') {
+      const ty = Math.round(tops[32] ?? my);
+      P(32, ty + 2, '#7a1020');
+      P(32, ty + 3, '#9a1a2c');
+      line(32 - mw - 1, my - 1, 32 - mw - 3, my - 4, '#4a3420', 0.7);
+      line(32 + mw + 1, my - 1, 32 + mw + 3, my - 4, '#4a3420', 0.7);
+    }
+    if (ex.mouth === 'tongue' || ex.mouth === 'dead') {
+      const sway = ex.mouth === 'dead' ? 0 : Math.round(Math.sin(t * 6) * 1.3);
+      const by = Math.round(bots[32] ?? my + 3);
+      for (let i = 0; i <= 11; i++) {
+        const y = by - 1 + i;
+        const w = i < 7 ? 2.4 : 1.6 - (i - 7) * 0.3;
+        const cxT = 34 + sway + i * 0.25;
+        for (let x = Math.floor(cxT - w); x <= Math.ceil(cxT + w); x++) {
+          const d = Math.abs(x - cxT);
+          if (d > w) continue;
+          P(x, y, d < 0.6 ? '#9a3446' : x < cxT ? '#e88a98' : '#c4485a');
         }
-        drool(30 + sway, 48);
       }
-      break;
-    }
-    case 'scream':
-    case 'o': {
-      const rx = ex.mouth === 'scream' ? 5.5 : 3;
-      const ry = ex.mouth === 'scream' ? 5 : 3;
-      const cy = ex.mouth === 'scream' ? 41 : 40;
-      for (let y = Math.floor(cy - ry - 1); y <= cy + ry + 1; y++)
-        for (let x = Math.floor(24 - rx - 1); x <= 24 + rx + 1; x++) {
-          const d = ((x - 24) / rx) ** 2 + ((y - cy) / ry) ** 2;
-          if (d <= 1) P(x, y, dark);
-          else if (d <= 1.45) P(x, y, y < cy ? lip : lipHi);
-        }
-      if (ex.mouth === 'scream') {
-        teethRow(20, 28, cy - ry + 1, 1, 2);
-        teethRow(20, 28, cy + ry - 1, 1, 12);
-        box(22, cy + 1, 26, cy + 2, tongue);
-        P(24, cy - 2, '#7a1020'); // uvula
-        line(17, cy - 2, 15, cy - 4, css(skin[3]));
-        line(31, cy - 2, 33, cy - 4, css(skin[3]));
-      }
-      break;
-    }
-    case 'grit': {
-      box(16, 38, 32, 41, dark);
-      box(16, 37, 32, 37, gum);
-      teethRow(16, 32, 38, 2, 0);
-      teethRow(16, 32, 40, 2, 9);
-      line(15, 36, 33, 36, lip);
-      line(15, 42, 33, 42, lipHi);
-      if (Math.sin(t * 13) > 0.6) P(33 + Math.round(Math.sin(t * 5)), 39, '#dfe8c8'); // spit
-      break;
-    }
-    case 'lick': {
-      line(17, 40, 31, 40, lip);
-      line(17, 41, 31, 41, lipHi);
-      const tx = Math.round(24 + Math.sin(t * 5) * 5);
-      box(tx - 2, 38, tx + 2, 40, tongue);
-      P(tx, 38, tongueHi);
-      P(tx - 1, 39, tongueHi);
-      break;
-    }
-    case 'slack':
-    case 'dead': {
-      for (let x = 18; x <= 30; x++) {
-        const k = 1 - ((x - 24) / 6.5) ** 2;
-        const bot = Math.round(40 + k * 4);
-        for (let y = 39; y <= bot; y++) P(x, y, dark);
-        P(x, 38, lip);
-        P(x, bot + 1, lipHi);
-      }
-      teethRow(19, 29, 39, 1, 3);
-      if (ex.mouth === 'dead') {
-        for (let y = 42; y <= 50; y++) for (let x = 22; x <= 26; x++) P(x + (y > 46 ? 1 : 0), y, x === 24 ? tongueHi : '#9a6a7a');
-      } else drool(27, 45);
-      break;
+      if (ex.mouth === 'dead') for (let i = 3; i < 11; i++) P(34 + i * 0.25, by + i, '#8a6a7a', 0.5);
     }
   }
+  if (ex.mouth === 'lick') {
+    const tx = 32 + Math.sin(t * 5) * 5;
+    for (let y = my - 2; y <= my + 0.5; y++)
+      for (let x = Math.floor(tx - 2.6); x <= Math.ceil(tx + 2.6); x++) if (Math.abs(x - tx) < 2.6 - (my - y) * 0.6) P(x, y, x < tx ? '#e07c8a' : '#c4485a');
+    P(tx - 0.5, my - 2, '#f0a0ae');
+  }
+  // drool from the low corner
+  const droolOn = ex.mouth === 'slack' || ex.mouth === 'tongue' || ex.mouth === 'laugh' || (ex.mouth === 'sneer' && Math.sin(t * 0.7) > 0.3);
+  if (droolOn) {
+    const dx0 = 32 - mw * 0.7;
+    const dy0 = (bots[Math.round(dx0)] ?? my) + 1.5;
+    const len = 3 + Math.round((Math.sin(t * 1.7) + 1) * 4);
+    for (let i = 0; i < len; i++) P(dx0 + (i > 5 ? 0.6 : 0), dy0 + i, i === len - 1 ? '#f4f8e4' : '#cfd8b4', i === len - 1 ? 1 : 0.75);
+  }
 
-  // ── blood: fresh splatter with drips, dried stains, a chunk of someone ──
+  // ── blood ──
   if (gore) {
     const fresh = Math.round(L.blood * SPLATS.length * gore);
-    const dried = Math.round(L.stain * 18 * gore);
+    const dried = Math.round(L.stain * 24 * gore);
     for (let i = 0; i < SPLATS.length; i++) {
       const s = SPLATS[i];
       const isFresh = i < fresh;
       const isDried = !isFresh && i < fresh + dried;
       if (!isFresh && !isDried) continue;
+      if (!inHead(s.x, s.y) && s.y < 58) continue;
       const c1 = isFresh ? (s.shade > 0.5 ? '#b3121a' : '#d01b22') : '#5a1a12';
-      const c2 = isFresh ? '#7d0a10' : '#43130d';
-      if (!inHead(s.x, s.y) && s.y < 46) continue;
+      const c2 = isFresh ? '#6d080d' : '#3e120c';
       P(s.x, s.y, c1);
       if (s.r >= 1) {
         P(s.x + 1, s.y, c1);
         P(s.x, s.y + 1, c2);
+        if (isFresh) P(s.x, s.y, '#ff4a4a', 0.35);
       }
       if (s.r >= 2) {
         P(s.x - 1, s.y, c2);
         P(s.x, s.y - 1, c1);
         P(s.x + 1, s.y + 1, c2);
+        P(s.x - 1, s.y + 1, c1, 0.7);
       }
       if (isFresh && s.drip) {
-        const n = Math.min(s.drip, Math.round(L.blood * 10));
+        const n = Math.min(s.drip, Math.round(L.blood * 7));
         for (let k = 1; k <= n; k++) P(s.x, s.y + k + 1, k === n ? '#e0262e' : c2);
       }
     }
     if (L.flesh > 0) {
-      P(34, 30, '#d98a8a');
-      P(35, 30, '#c26a6a');
-      P(34, 31, '#a03a3a');
-      P(35, 31, '#e8b0a0');
-      P(35, 32, '#7a1a1a');
+      const fx0 = 44;
+      const fy0 = 40;
+      P(fx0, fy0, '#d98a8a');
+      P(fx0 + 1, fy0, '#c26a6a');
+      P(fx0 + 2, fy0, '#e8b0a0');
+      P(fx0, fy0 + 1, '#a03a3a');
+      P(fx0 + 1, fy0 + 1, '#f0c8b8');
+      P(fx0 + 2, fy0 + 1, '#7a1a1a');
+      P(fx0 + 1, fy0 + 2, '#5a0a0a');
     }
   }
 
   // ── sweat ──
-  if (ex.sweat || hpK < 0.3) {
-    for (let i = 0; i < 2; i++) {
-      const yy = 12 + ((t * 9 + i * 11) % 22);
-      const xx = i ? 37 : 10;
-      P(xx, yy, '#cfe8ff');
-      P(xx, yy + 1, '#ffffff');
-    }
-    P(20, 12, '#f4f0d0');
-    P(27, 11, '#f4f0d0');
-  }
-
-  // ── a dirty finger rooting in the nostril ──
-  if (ex.finger) {
-    // a fat, hairy finger shoved up the right nostril, wiggling
-    const reach = Math.round(Math.sin(t * 4) * 1.2);
-    const tipX = 27;
-    const tipY = 33 + reach;
-    const pts: [number, number][] = [];
-    for (let i = 0; i <= 22; i++) pts.push([40 - (40 - tipX) * (i / 22), 56 - (56 - tipY) * (i / 22)]);
-    for (const [x, y] of pts) for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) if (dx * dx + dy * dy <= 5) P(x + dx, y + dy, '#2a1f0e');
-    for (const [x, y] of pts)
-      for (let dy = -1; dy <= 1; dy++)
-        for (let dx = -1; dx <= 1; dx++) if (dx * dx + dy * dy <= 2) P(x + dx, y + dy, css(dx + dy < 0 ? skin[0] : dx + dy > 0 ? skin[2] : skin[1]));
-    // knuckle wrinkles, hairs, a black-rimmed nail half inside the nose
-    for (const k of [7, 13]) {
-      const [x, y] = pts[k];
-      P(x - 1, y, css(skin[3]));
-      P(x, y, css(skin[3]));
-      P(x + 1, y - 1, '#1f170c');
-    }
-    P(tipX - 1, tipY + 1, '#d9cf9a');
-    P(tipX, tipY + 1, '#cdbb7a');
-    P(tipX, tipY + 2, '#1b1208');
-    P(tipX - 1, tipY + 2, '#1b1208');
-    if (Math.sin(t * 4) > 0.5) P(tipX + 1, tipY + 3, '#9bbf3a'); // what he dug out
-  }
-
-  // ── flies when he is rotting ──
-  if (hpK < 0.35 || dead) {
+  if (sweat) {
     for (let i = 0; i < 3; i++) {
-      const a = t * (2.2 + i * 0.7) + i * 2.1;
-      const fx = 24 + Math.cos(a) * (14 + i * 2) + Math.sin(t * 11 + i) * 1.2;
-      const fy = 20 + Math.sin(a * 1.3) * (10 + i * 3);
-      ctx.fillStyle = '#050505';
-      ctx.fillRect(Math.round(fx), Math.round(fy), 1, 1);
-      ctx.fillStyle = Math.sin(t * 40 + i) > 0 ? '#9aa3ad' : '#5d636a';
-      ctx.fillRect(Math.round(fx) + 1, Math.round(fy) - 1, 1, 1);
+      const yy = 14 + ((t * 9 + i * 9) % 28);
+      const xx = i === 0 ? 14.5 : i === 1 ? 49.5 : 21;
+      P(xx, yy, '#bcd8f0', 0.85);
+      P(xx, yy + 1, '#ffffff', 0.9);
+      P(xx - 0.5, yy + 2, '#8fb0c8', 0.6);
     }
   }
 
-  // frame
+  // ── a fat, hairy finger rooting in the right nostril ──
+  if (ex.finger) {
+    const reach = Math.round(Math.sin(t * 4) * 1.3);
+    const tipX = nX + 2.4;
+    const tipY = 44.5 + reach;
+    const pts: [number, number][] = [];
+    for (let i = 0; i <= 30; i++) pts.push([54 - (54 - tipX) * (i / 30), 76 - (76 - tipY) * (i / 30)]);
+    for (const [x, y] of pts) for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) if (dx * dx + dy * dy <= 7) P(x + dx, y + dy, '#2a1f0e');
+    for (const [x, y] of pts)
+      for (let dy = -2; dy <= 2; dy++)
+        for (let dx = -2; dx <= 2; dx++) {
+          const d2 = dx * dx + dy * dy;
+          if (d2 > 4) continue;
+          const l = -(dx + dy) * 0.25;
+          P(x + dx, y + dy, mix(baseAlb, ALB_RED, 0.2).map((c) => c * (0.65 + l * 0.5)) as RGB);
+        }
+    for (const k of [10, 18]) {
+      const [x, y] = pts[k];
+      line(x - 2, y + 0.5, x + 1, y - 0.5, '#4a3420', 0.8);
+      P(x + 2, y - 2, '#1f170c');
+    }
+    P(tipX - 1, tipY + 1.5, '#e0d6a2');
+    P(tipX, tipY + 1.5, '#cdbb7a');
+    P(tipX - 1, tipY + 2.5, '#1b1208');
+    P(tipX, tipY + 2.5, '#1b1208');
+    if (Math.sin(t * 4) > 0.5) {
+      P(tipX + 1, tipY + 3.5, '#9bbf3a');
+      P(tipX + 1, tipY + 4.5, '#c8de5a');
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+
+  // ── flies when he is rotting (drawn over everything) ──
+  if (hpK < 0.35 || dead) {
+    for (let i = 0; i < 4; i++) {
+      const a = t * (2.2 + i * 0.6) + i * 2.1;
+      const fx = 32 + Math.cos(a) * (19 + i * 2) + Math.sin(t * 11 + i) * 1.3;
+      const fy = 30 + Math.sin(a * 1.3) * (13 + i * 3);
+      ctx.fillStyle = '#050505';
+      ctx.fillRect(Math.round(fx), Math.round(fy), 2, 1);
+      ctx.fillStyle = Math.sin(t * 40 + i) > 0 ? '#aab3bd' : '#5d636a';
+      ctx.fillRect(Math.round(fx), Math.round(fy) - 1, 1, 1);
+    }
+  }
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, W, 1);
   ctx.fillRect(0, H - 1, W, 1);

@@ -97,6 +97,8 @@ function lockLandscape() {
 const INITIAL_HUD: HudSnapshot = {
   phase: 'menu',
   face: null,
+  evade: 0,
+  searching: false,
   paused: false,
   score: 0,
   coins: 0,
@@ -634,11 +636,19 @@ export function App() {
           <header className="hud-top">
             <div className="hud-left-row">
             <div className="hud-left">
-              <div className="wanted-row" aria-label={`Aranma ${hud.wantedStars}`}>
+              <div className={`wanted-row ${hud.searching ? 'is-searching' : ''}`} aria-label={`Aranma ${hud.wantedStars}`}>
                 {Array.from({ length: 5 }, (_, i) => (
                   <Star key={i} size={15} className={i < hud.wantedStars ? 'star-on' : 'star-off'} fill={i < hud.wantedStars ? '#facc15' : 'none'} />
                 ))}
               </div>
+              {hud.wantedStars > 0 && (
+                <div className={`evade-box ${hud.searching ? 'is-searching' : 'is-seen'}`} title="Polisin göremeyeceği yerde kal, yıldızın düşsün">
+                  <span>{hud.searching ? 'İZİ KAYBETTİR' : 'POLİS SENİ GÖRÜYOR'}</span>
+                  <div className="evade-track">
+                    <div className="evade-fill" style={{ width: `${Math.round(hud.evade * 100)}%` }} />
+                  </div>
+                </div>
+              )}
               <div className="hp-box">
                 <Shield size={13} />
                 <div className="hp-track">

@@ -2599,7 +2599,7 @@ button {
   }
 }
 
-/* ── v9: driver face portrait ── */
+/* ── v9: driver face portrait (64×76 pixel canvas, shown at whole-pixel scales) ── */
 .hud-left-row {
   display: flex;
   align-items: flex-start;
@@ -2608,8 +2608,6 @@ button {
 }
 .driver-face {
   flex: none;
-  width: 84px;
-  height: 98px;
   padding: 3px;
   border-radius: 8px;
   background: linear-gradient(180deg, #3b0b0b, #120404);
@@ -2618,8 +2616,8 @@ button {
 }
 .driver-face canvas {
   display: block;
-  width: 100%;
-  height: 100%;
+  width: 128px;
+  height: 152px;
   image-rendering: pixelated;
   image-rendering: crisp-edges;
   border-radius: 5px;
@@ -2632,19 +2630,20 @@ button {
   clip: rect(0 0 0 0);
   white-space: nowrap;
 }
-@media (max-width: 760px) {
-  .driver-face {
-    width: 62px;
-    height: 72px;
-    padding: 2px;
+@media (max-height: 860px), (max-width: 1024px) {
+  .driver-face canvas {
+    width: 96px;
+    height: 114px;
   }
 }
-@media (max-height: 520px) and (orientation: landscape) {
+@media (max-width: 760px), (max-height: 520px) and (orientation: landscape) {
   .driver-face {
-    width: 54px;
-    height: 63px;
     padding: 2px;
     border-radius: 6px;
+  }
+  .driver-face canvas {
+    width: 64px;
+    height: 76px;
   }
   .hud-left-row {
     gap: 6px;
@@ -2701,5 +2700,71 @@ button {
   .rotate-phone {
     animation: none;
     transform: rotate(-90deg);
+  }
+}
+
+/* ── v10: police evade meter ── */
+.wanted-row.is-searching .star-on {
+  animation: star-search 0.9s steps(2, jump-none) infinite;
+}
+@keyframes star-search {
+  0% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0.28;
+  }
+}
+.evade-box {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 112px;
+  padding: 4px 8px 5px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.82);
+  border: 1.5px solid rgba(255, 255, 255, 0.14);
+  font: 800 9px/1 'JetBrains Mono', ui-monospace, monospace;
+  letter-spacing: 0.06em;
+}
+.evade-box.is-seen {
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.55);
+  animation: evade-seen 0.5s steps(2, jump-none) infinite;
+}
+.evade-box.is-searching {
+  color: #a5f3fc;
+  border-color: rgba(34, 211, 238, 0.45);
+}
+@keyframes evade-seen {
+  0% {
+    background: rgba(127, 29, 29, 0.85);
+  }
+  100% {
+    background: rgba(30, 58, 138, 0.85);
+  }
+}
+.evade-track {
+  height: 5px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+.evade-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #22d3ee, #a3e635);
+  transition: width 0.15s linear;
+}
+@media (max-height: 520px) and (orientation: landscape) {
+  .evade-box {
+    min-width: 92px;
+    padding: 3px 6px 4px;
+    font-size: 8px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wanted-row.is-searching .star-on,
+  .evade-box.is-seen {
+    animation: none;
   }
 }

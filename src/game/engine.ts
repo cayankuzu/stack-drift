@@ -119,6 +119,10 @@ export interface HudSnapshot {
   combo: number;
   comboTimer: number;
   wantedStars: number;
+  /** 0..1: how close you are to losing the cops and dropping a star. */
+  evade: number;
+  /** Stars are on but no cop can see you: they are searching where you were last seen. */
+  searching: boolean;
   wreckedPolice: number;
   splats: number;
   checkpoints: number;
@@ -232,6 +236,9 @@ interface ActivePolice {
   kind: 'police' | 'swat';
   rig: CarRig;
   wheelSpin: number;
+  /** Has a clear view of the player right now (re-checked a few times a second). */
+  sees: boolean;
+  losT: number;
 }
 
 interface ActiveTrafficCar {
@@ -575,6 +582,12 @@ export class StackDriftEngine {
   // GTA-style heat: police only show up once you commit crimes
   private heat = 0;
   private crimeQuiet = 0;
+  // Evading: cops chase what they can see; out of sight they search your last known spot.
+  private evade = 0;
+  private lastSeenX = 0;
+  private lastSeenY = 0;
+  private seenAgo = 99;
+  private maxStarsRun = 0;
   private steerBase = new THREE.Euler();
 
   // Live cross-device Web Auto-FPS Optimizer
@@ -1058,6 +1071,9 @@ export class StackDriftEngine {
     this.input = { ...EMPTY_INPUT };
     this.heat = 0;
     this.crimeQuiet = 0;
+    this.evade = 0;
+    this.seenAgo = 99;
+    this.maxStarsRun = 0;
     this.pz = 0;
     this.pvz = 0;
     this.pGround = 0;
@@ -1254,7 +1270,7 @@ export class StackDriftEngine {
 
   // ───────────────────────────── Traffic ─────────────────────────────
   private spawnInitialTraffic() {
-    const target = this.profile.gridRadius >= 2 ? 22 : 18;
+    const target = this.profile.gridRadius >= 2 ? 30 : 24;
     for (let i = 0; i < target; i++) this.spawnOneTrafficCar(true);
   }
 
@@ -1586,8 +1602,11 @@ export class StackDriftEngine {
   }
 
   private spawnLivingForCell(rt: CellRuntime) {
-    for (const ls of rt.cell.livingSpawns) {
-      if (this.collectedIds.has(ls.id)) continue;
+    // Streets are packed on high/ultra; lighter profiles (phones) keep a stable share of the crowd.
+    const keep = this.profile.gridRadius >= 2 ? 1 : this.profile.particleLimit <= 120 ? 0.6 : 0.8;
+    rt.cell.livingSpawns.forEach((ls, i) => {
+      if (keep < 1 && ((i * 7919) % 100) / 100 >= keep) return;
+      if (this.collectedIds.has(ls.id)) return;
       const rig = buildLivingRig(ls);
       setShadows(rig.root, false, false);
       // Skinned meshes get a bind-pose bounding sphere → cheap per-character frustum culling.
@@ -1608,7 +1627,7 @@ export class StackDriftEngine {
         rig.anim.idle.time = Math.random() * rig.anim.idle.getClip().duration;
         this.living[this.living.length - 1].action = rig.anim.idle;
       }
-    }
+    });
   }
 
   // ───────────────────────────── Destruction & chaos ─────────────────────────────
@@ -3414,6 +3433,14 @@ export class StackDriftEngine {
     let stars = 0;
     for (let i = 1; i < StackDriftEngine.STAR_HEAT.length; i++) if (this.heat >= StackDriftEngine.STAR_HEAT[i]) stars = i;
     this.wantedStars = Math.max(this.wantedStars, stars);
+    this.maxStarsRun = Math.max(this.maxStarsRun, this.wantedStars);
+    if (this.wantedStars > before) {
+      // A new star means someone called it in: the police know exactly where you are again.
+      this.lastSeenX = this.px;
+      this.lastSeenY = this.py;
+      this.seenAgo = 0;
+      this.evade = 0;
+    } else this.evade *= 0.6;
     if (this.wantedStars > before) {
       if (before === 0) {
         this.pushEvent('İHBAR EDİLDİN! POLİS YOLDA', 'red');
@@ -3424,28 +3451,75 @@ export class StackDriftEngine {
   }
 
   private updateWanted(dt: number) {
-    if (this.heat <= 0) return;
+    if (this.wantedStars <= 0) {
+      this.evade = 0;
+      this.seenAgo = 99;
+      return;
+    }
     this.crimeQuiet += dt;
-    // Cops that can see you keep the heat on; out of sight it cools down.
+    const sight = 300 + this.wantedStars * 25;
     let seen = false;
-    for (const p of this.police) if (Math.hypot(p.x - this.px, p.y - this.py) < 330) seen = true;
-    if (this.crimeQuiet > 10) {
-      this.heat = Math.max(0, this.heat - dt * (seen ? 3 : 22));
-      let stars = 0;
-      for (let i = 1; i < StackDriftEngine.STAR_HEAT.length; i++) if (this.heat >= StackDriftEngine.STAR_HEAT[i]) stars = i;
-      if (stars < this.wantedStars) {
-        this.wantedStars = stars;
-        if (stars === 0) {
-          this.heat = 0;
-          this.pushEvent('POLİSİ ATLATTIN — ARANMIYORSUN', 'green');
-          this.face('escaped');
-          arcadeSound.updateSiren(0);
-        } else this.pushEvent(`ARANMA DÜŞTÜ ${'★'.repeat(stars)}`, 'cyan');
+    for (const p of this.police) {
+      p.losT -= dt;
+      if (p.losT <= 0) {
+        p.losT = 0.2;
+        const d = Math.hypot(p.x - this.px, p.y - this.py);
+        p.sees = p.stun <= 0 && (d < 70 || (d < sight && this.lineOfSight(p.x, p.y, this.px, this.py)));
       }
+      if (p.sees) seen = true;
+    }
+    if (seen) {
+      this.seenAgo = 0;
+      this.lastSeenX = this.px;
+      this.lastSeenY = this.py;
+      this.evade = Math.max(0, this.evade - dt * 0.8);
+      return;
+    }
+    this.seenAgo += dt;
+    if (this.crimeQuiet < 2) return;
+    // Out of sight: the escape meter fills; more stars take longer to shake off.
+    this.evade += dt / (3 + this.wantedStars * 2.5);
+    if (this.evade < 1) return;
+    this.evade = 0;
+    this.wantedStars--;
+    this.heat = StackDriftEngine.STAR_HEAT[this.wantedStars] ?? 0;
+    if (this.wantedStars === 0) {
+      this.heat = 0;
+      const bonus = 300 * this.maxStarsRun * this.combo;
+      this.score += bonus;
+      this.maxStarsRun = 0;
+      this.pushEvent(`POLİSİ ATLATTIN! +${bonus.toLocaleString('tr-TR')}`, 'green');
+      this.face('escaped');
+      arcadeSound.updateSiren(0);
+    } else {
+      this.pushEvent(`İZİNİ KAYBETTİRDİN ${'★'.repeat(this.wantedStars)}`, 'cyan');
+      this.face('escaped', 0.5);
     }
   }
 
-  // ───────────────────────────── Police (GTA-style wanted levels) ─────────────────────────────
+  /** True when no standing building blocks the straight line between two points. */
+  private lineOfSight(ax: number, ay: number, bx: number, by: number): boolean {
+    const minX = Math.min(ax, bx);
+    const maxX = Math.max(ax, bx);
+    const minY = Math.min(ay, by);
+    const maxY = Math.max(ay, by);
+    const len = Math.hypot(bx - ax, by - ay);
+    const steps = Math.max(1, Math.ceil(len / 12));
+    for (const rt of this.cells.values()) {
+      for (const b of rt.cell.buildings) {
+        if (b.destroyed) continue;
+        if (b.x + b.halfW < minX || b.x - b.halfW > maxX || b.y + b.halfH < minY || b.y - b.halfH > maxY) continue;
+        for (let i = 1; i < steps; i++) {
+          const t = i / steps;
+          const x = ax + (bx - ax) * t;
+          const y = ay + (by - ay) * t;
+          if (Math.abs(x - b.x) < b.halfW && Math.abs(y - b.y) < b.halfH) return false;
+        }
+      }
+    }
+    return true;
+  }
+
   private updatePolice(dt: number, airborne: boolean, _playerSpeed: number) {
     const playing = this.phase === 'playing';
     if (playing) {
@@ -3463,7 +3537,7 @@ export class StackDriftEngine {
         setShadows(rig.root, true, false);
         rig.root.position.set(sx, 0, sy);
         this.entityGroup.add(rig.root);
-        this.police.push({ id: this.nextPoliceId++, x: sx, y: sy, vx: 0, vy: 0, angle: Math.atan2(this.py - sy, this.px - sx), hp: kind === 'swat' ? 70 : 35, kind, rig, wheelSpin: 0, stun: 0, spin: 0 });
+        this.police.push({ id: this.nextPoliceId++, x: sx, y: sy, vx: 0, vy: 0, angle: Math.atan2(this.py - sy, this.px - sx), hp: kind === 'swat' ? 70 : 35, kind, rig, wheelSpin: 0, stun: 0, spin: 0, sees: false, losT: Math.random() * 0.2 });
       }
     }
 
@@ -3501,8 +3575,12 @@ export class StackDriftEngine {
         cop.y += cop.vy * dt;
       } else {
       const giveUp = this.wantedStars === 0;
-      const leadX = giveUp ? cop.x + Math.cos(cop.angle) * 100 : this.px + this.pvx * 0.32;
-      const leadY = giveUp ? cop.y + Math.sin(cop.angle) * 100 : this.py + this.pvy * 0.32;
+      // Radio: a cop that sees you shares your position for a moment; otherwise they sweep the last known spot.
+      const hunting = cop.sees || this.seenAgo < 1.2;
+      const sweepA = cop.id * 2.1 + this.survivalSec * 0.35;
+      const sweepR = 50 + (cop.id % 3) * 55;
+      const leadX = giveUp ? cop.x + Math.cos(cop.angle) * 100 : hunting ? this.px + this.pvx * 0.32 : this.lastSeenX + Math.cos(sweepA) * sweepR;
+      const leadY = giveUp ? cop.y + Math.sin(cop.angle) * 100 : hunting ? this.py + this.pvy * 0.32 : this.lastSeenY + Math.sin(sweepA) * sweepR;
       const targetAngle = Math.atan2(leadY - cop.y, leadX - cop.x);
       diff = wrapAngle(targetAngle - cop.angle);
       const copSpd = Math.hypot(cop.vx, cop.vy);
@@ -3510,7 +3588,7 @@ export class StackDriftEngine {
       const maxYaw = Math.min(2.6, (1.1 * 9.81 * UNITS_PER_M) / Math.max(40, copSpd));
       cop.angle += Math.max(-maxYaw * dt, Math.min(maxYaw * dt, diff));
       const cornering = Math.abs(diff) > 0.9 ? 0.55 : 1;
-      const copSpeed = giveUp ? 120 : ((cop.kind === 'swat' ? 0.9 : 1) * (190 + this.wantedStars * 34) + Math.min(80, dist * 0.08)) * cornering;
+      const copSpeed = giveUp ? 120 : ((cop.kind === 'swat' ? 0.9 : 1) * (190 + this.wantedStars * 34) + Math.min(80, dist * 0.08)) * cornering * (hunting ? 1 : 0.72);
       const accel = copSpeed > copSpd ? 2.0 : 3.5;
       cop.vx += (Math.cos(cop.angle) * copSpeed - cop.vx) * Math.min(1, dt * accel);
       cop.vy += (Math.sin(cop.angle) * copSpeed - cop.vy) * Math.min(1, dt * accel);
@@ -3790,8 +3868,10 @@ export class StackDriftEngine {
       } else {
         this.chaseYaw = this.pAngle;
       }
-      const backDist = (isPortrait ? 50 : 44) + Math.min(8, kmh * 0.035) + this.camLong * 0.35 + (this.nitroActive ? 7 : 0);
-      const camH = (isPortrait ? 24 : 19.5) - Math.min(2.2, kmh * 0.01) + this.pz * 0.55 + this.pGround;
+      // A tall truck hides the road from the usual low chase spot (worst on short landscape phones): sit higher and further back.
+      const tall = this.selectedCar.style === 'truck' ? 1 : 0;
+      const backDist = (isPortrait ? 50 : 44) + tall * 7 + Math.min(8, kmh * 0.035) + this.camLong * 0.35 + (this.nitroActive ? 7 : 0);
+      const camH = (isPortrait ? 24 : 19.5) + tall * (this.compactView ? 8 : 5.5) - Math.min(2.2, kmh * 0.01) + this.pz * 0.55 + this.pGround;
       const cyw = Math.cos(this.chaseYaw);
       const syw = Math.sin(this.chaseYaw);
       const side = -this.camLat * 0.14;
@@ -3804,7 +3884,7 @@ export class StackDriftEngine {
       this.camPos.lerp(desired, snap ? 1 : Math.min(1, dt * 14));
       const look = 48;
       this.camTarget.lerp(
-        this.tmpV2.set(this.px + cyw * look, 7 + this.pz * 0.6 + this.pGround, this.py + syw * look),
+        this.tmpV2.set(this.px + cyw * (look + tall * 14), 7 + tall * 2 + this.pz * 0.6 + this.pGround, this.py + syw * (look + tall * 14)),
         snap ? 1 : Math.min(1, dt * 16)
       );
       this.camera.position.copy(this.camPos);
@@ -3885,6 +3965,8 @@ export class StackDriftEngine {
       combo: this.combo,
       comboTimer: Math.max(0, Math.min(1, this.comboTimer / 3.5)),
       wantedStars: this.wantedStars,
+      evade: this.evade,
+      searching: this.wantedStars > 0 && this.seenAgo > 1.2,
       wreckedPolice: this.wreckedPolice,
       splats: this.splats,
       checkpoints: this.checkpointsCleared,

@@ -376,7 +376,8 @@ export function buildVehicle(kind: VehicleKind, color: number, opts: { player?: 
     }
     return mergeColored(parts);
   });
-  body.add(new THREE.Mesh(trimGeo, trimMat()));
+  const trimMesh = new THREE.Mesh(trimGeo, trimMat());
+  body.add(trimMesh);
 
   // Glass greenhouse
   if (d.cabin) {
@@ -472,7 +473,9 @@ export function buildVehicle(kind: VehicleKind, color: number, opts: { player?: 
     cabinGroup,
     wheels,
     brakeMat,
-    hideInCockpit: [cabinGroup],
+    // The procedural hull is one merged shell (cabin, roof and B-pillar included): from the driver's
+    // seat it is a solid wall, so the player's own shell is hidden in cockpit view.
+    hideInCockpit: opts.player ? [cabinGroup, bodyMesh, trimMesh] : [cabinGroup],
     showInCockpit: [],
     realInterior: false,
     eye: new THREE.Vector3(-2.2, cabinTop + (kind === 'pickup' ? -1.8 : 1.8), -2.0),
