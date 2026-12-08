@@ -192,7 +192,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
             <span className="setting-label">
               <Gauge size={13} /> Sürüş Yardımı &amp; Gaz Modu
             </span>
-            <div className="segmented-3">
+            <div className="segmented-3 has-desc">
               {ASSISTS.map((a) => (
                 <button
                   key={a.label}
@@ -264,7 +264,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
             <span className="setting-label">
               <Gamepad2 size={13} /> El Tercihi &amp; Mobil Düzen
             </span>
-            <div className="segmented-3">
+            <div className="segmented-3 has-desc">
               {LAYOUT_PRESETS.map((opt) => (
                 <button key={opt.id} type="button" className={`seg-btn ${settings.controlLayout === opt.id ? 'is-active' : ''}`} onClick={() => onChange({ controlLayout: opt.id })}>
                   <strong>{opt.label}</strong>
@@ -319,8 +319,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
               ))}
             </div>
             <div className="guide-mobile-note">
-              <strong>Mobil / Tablet:</strong> Yön pedinde parmağını kaydırarak direksiyon çevir; <strong>GAZ</strong> ve <strong>FREN</strong> pedallarını
-              basılı tut (durunca FREN geri vitese takar), <strong>EL</strong> ile el freni, <strong>NİTRO</strong> ile turbo.
+              <strong>Mobil / Tablet:</strong> Yön pedinde parmağını kaydırarak direksiyon çevir; <strong>DRİFT</strong> ile el freni,{' '}
+              <strong>NİTRO</strong> ile turbo, <strong>FREN</strong> ile yavaşla/geri vites (Oto Gaz kapalıyken <strong>GAZ</strong> pedalını basılı tut).
             </div>
           </div>
 

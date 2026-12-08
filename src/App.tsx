@@ -773,18 +773,20 @@ export function App() {
                   <button key={car.id} type="button" className={`car-card ${active ? 'is-selected' : ''} ${!unlocked ? 'is-locked' : ''}`} onClick={() => handleSelectCar(car)}>
                     <span className="car-swatch" style={{ background: car.bodyColor }} />
                     <div className="car-info">
-                      <strong>{car.name}</strong>
+                      <div className="car-head">
+                        <strong>{car.name}</strong>
+                        {!unlocked && (
+                          <span className={`unlock-pill ${canBuy ? 'can-buy' : ''}`}>
+                            <Lock size={10} /> {car.unlockCoins}
+                          </span>
+                        )}
+                      </div>
                       <span>{car.subtitle}</span>
                       <div className="car-stats">
                         <i style={{ width: `${((car.maxSpeed - 280) / 90) * 100}%` }} title="Hız" />
                         <i style={{ width: `${(car.maxHp / 170) * 100}%` }} title="Zırh" className="is-armor" />
                       </div>
                     </div>
-                    {!unlocked && (
-                      <span className={`unlock-pill ${canBuy ? 'can-buy' : ''}`}>
-                        <Lock size={11} /> {car.unlockCoins}
-                      </span>
-                    )}
                   </button>
                 );
               })}
