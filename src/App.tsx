@@ -28,6 +28,7 @@ import {
   Timer,
 } from 'lucide-react';
 import { CockpitOverlay } from './components/CockpitOverlay';
+import { DriverFace } from './components/DriverFace';
 import { SettingsModal } from './components/SettingsModal';
 import { CARS, CarSpec } from './game/cars';
 import { EMPTY_INPUT, HudSnapshot, RunResult, StackDriftEngine } from './game/engine';
@@ -79,8 +80,23 @@ function loadSave(): SaveData {
   return { bestScore: 0, bestSurvival: 0, totalCoins: 0, unlockedIds: ['apex-gt', 'taxi'], selectedCarId: 'apex-gt' };
 }
 
+/** Same rule as the .rotate-gate CSS: a touch phone held upright. */
+const PORTRAIT_GATE_MQ = '(orientation: portrait) and (pointer: coarse) and (max-width: 820px)';
+
+/** Fullscreen + landscape lock where the browser allows it (Android Chrome); iOS ignores it and relies on the rotate prompt. */
+function lockLandscape() {
+  if (typeof window === 'undefined' || !window.matchMedia?.('(pointer: coarse)').matches) return;
+  const orientation = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
+  const lock = () => orientation?.lock?.('landscape').catch(() => undefined);
+  const el = document.documentElement;
+  if (!document.fullscreenElement && el.requestFullscreen) {
+    el.requestFullscreen({ navigationUI: 'hide' }).then(lock, () => undefined);
+  } else lock();
+}
+
 const INITIAL_HUD: HudSnapshot = {
   phase: 'menu',
+  face: null,
   paused: false,
   score: 0,
   coins: 0,
@@ -277,10 +293,20 @@ export function App() {
     engineRef.current?.applySettings(settings);
   }, [settings]);
 
-  // Opening settings pauses the run
+  // A phone held upright shows the rotate prompt; the run waits behind it.
+  const [portraitGate, setPortraitGate] = useState(() => window.matchMedia?.(PORTRAIT_GATE_MQ).matches ?? false);
   useEffect(() => {
-    if (hud.phase === 'playing') engineRef.current?.setPaused(settingsOpen);
-  }, [settingsOpen, hud.phase]);
+    const mq = window.matchMedia?.(PORTRAIT_GATE_MQ);
+    if (!mq) return;
+    const on = () => setPortraitGate(mq.matches);
+    mq.addEventListener('change', on);
+    return () => mq.removeEventListener('change', on);
+  }, []);
+
+  // Opening settings (or turning the phone upright) pauses the run
+  useEffect(() => {
+    if (hud.phase === 'playing') engineRef.current?.setPaused(settingsOpen || portraitGate);
+  }, [settingsOpen, portraitGate, hud.phase]);
 
   // Brief arcade event banner
   useEffect(() => {
@@ -326,6 +352,7 @@ export function App() {
 
   const handleStart = () => {
     if (!loading.done) return;
+    lockLandscape();
     setLastRun(null);
     setSettingsOpen(false);
     engineRef.current?.startRun(selectedCarRef.current);
@@ -557,6 +584,12 @@ export function App() {
 
   return (
     <div className={`game-viewport atmos-${settings.atmosphere}`}>
+      {/* Phones are played sideways: portrait shows a rotate prompt (CSS decides when). */}
+      <div className="rotate-gate" aria-live="polite">
+        <div className="rotate-phone" aria-hidden="true" />
+        <strong>Telefonu yan çevir</strong>
+        <span>STACK DRIFT telefonda yatay oynanır.</span>
+      </div>
       <canvas ref={canvasRef} className={`game-canvas ${settings.graphicsStyle === 'realistic' ? 'is-realistic' : 'is-pixel'}`} />
 
       {/* LOADING */}
@@ -599,6 +632,7 @@ export function App() {
       {hud.phase === 'playing' && (
         <>
           <header className="hud-top">
+            <div className="hud-left-row">
             <div className="hud-left">
               <div className="wanted-row" aria-label={`Aranma ${hud.wantedStars}`}>
                 {Array.from({ length: 5 }, (_, i) => (
@@ -620,6 +654,21 @@ export function App() {
                   <Flame size={12} /> {hud.wreckedPolice}
                 </div>
               </div>
+            </div>
+            <DriverFace
+              face={hud.face}
+              phase={hud.phase}
+              paused={hud.paused}
+              speedKmh={hud.speedKmh}
+              driftAngle={hud.driftAngle}
+              airborne={hud.airborne}
+              nitroActive={hud.nitroActive}
+              braking={hud.braking}
+              wantedStars={hud.wantedStars}
+              hp={hud.hp}
+              maxHp={hud.maxHp}
+              violence={hud.violence}
+            />
             </div>
 
             <div className="hud-center">

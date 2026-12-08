@@ -80,6 +80,33 @@ export interface RadarBlip {
   kind: 'police' | 'swat' | 'checkpoint' | 'medkit';
 }
 
+/** Things that happen to (or are done by) the driver; the HUD face reacts to each one. */
+export type FaceKind =
+  | 'kill'
+  | 'gore'
+  | 'massacre'
+  | 'kill-animal'
+  | 'hurt'
+  | 'crash'
+  | 'explosion'
+  | 'police-kill'
+  | 'wanted'
+  | 'escaped'
+  | 'reward'
+  | 'heal'
+  | 'smash'
+  | 'airtime'
+  | 'nitro'
+  | 'drift-fail'
+  | 'dead';
+
+export interface FaceEvent {
+  id: number;
+  kind: FaceKind;
+  /** 0..1 strength, e.g. damage size. */
+  power: number;
+}
+
 export interface HudSnapshot {
   phase: 'menu' | 'playing' | 'gameover';
   paused: boolean;
@@ -111,6 +138,7 @@ export interface HudSnapshot {
   checkpointRelAngle: number;
   districtName: string;
   lastEvent: HudEventCallout | null;
+  face: FaceEvent | null;
   cameraMode: CameraMode;
   realInterior: boolean;
   heading: number;
@@ -572,6 +600,10 @@ export class StackDriftEngine {
   private wantedStars = 1;
   private eventCounter = 0;
   private lastEvent: HudEventCallout | null = null;
+  private faceEvent: FaceEvent | null = null;
+  private faceCounter = 0;
+  private faceFrame = -1;
+  private frameNo = 0;
 
   // Crazy Taxi checkpoint
   private checkpointX = BLOCK_SIZE * 2;
@@ -600,6 +632,8 @@ export class StackDriftEngine {
 
   // Timing
   private rafId = 0;
+  /** Short landscape phone screen: touch controls cover the lower corners, so the cockpit eye sits higher. */
+  private compactView = false;
   private lastTime = 0;
   private hudEmitTimer = 0;
   private elapsed = 0;
@@ -870,6 +904,7 @@ export class StackDriftEngine {
   public updateResolution() {
     const w = Math.max(1, window.innerWidth);
     const h = Math.max(1, window.innerHeight);
+    this.compactView = h < 520 && w > h;
     const scale = Math.max(0.5, Math.min(1.0, (this.settings.renderScale || 1) * this.dynScale));
     let rw = w;
     let rh = h;
@@ -909,7 +944,8 @@ export class StackDriftEngine {
     for (const o of rig.showInCockpit) o.visible = cockpit;
     // Volumetric beam cones read as fog from inside the cabin; the real spotlight still lights the road.
     rig.headlights.visible = !cockpit;
-    this.camera.near = cockpit ? 0.25 : 0.6;
+    // 0.5 still clears the cabin; a larger near plane keeps depth precision on 16-bit mobile depth buffers.
+    this.camera.near = cockpit ? 0.5 : 0.6;
     this.camera.updateProjectionMatrix();
   }
 
@@ -965,6 +1001,7 @@ export class StackDriftEngine {
       this.nitroBurst = 1.6;
       arcadeSound.playNitro();
       this.pushEvent('NİTRO PATLAMASI!', 'cyan');
+      this.face('nitro');
       this.addShake(0.22, 3.5);
     }
   }
@@ -1052,6 +1089,7 @@ export class StackDriftEngine {
     this.survivalSec = 0;
     this.wantedStars = 0;
     this.lastEvent = null;
+    this.faceEvent = null;
     this.policeSpawnTimer = 2.6;
     this.collectedIds.clear();
 
@@ -1150,6 +1188,19 @@ export class StackDriftEngine {
     arcadeSound.setRain(0);
     this.composer.dispose();
     this.renderer.dispose();
+  }
+
+  /** Tell the HUD face what just happened; a stronger reaction is not overridden by a weaker one in the same frame. */
+  private face(kind: FaceKind, power = 1) {
+    const rank: Record<FaceKind, number> = {
+      dead: 9, massacre: 8, crash: 7, gore: 7, explosion: 6, kill: 6, 'police-kill': 6, hurt: 5, 'kill-animal': 5,
+      wanted: 4, 'drift-fail': 4, escaped: 3, airtime: 3, nitro: 3, heal: 2, reward: 2, smash: 1,
+    };
+    const cur = this.faceEvent;
+    if (cur && cur.id === this.faceCounter && this.faceFrame === this.frameNo && rank[cur.kind] > rank[kind]) return;
+    this.faceCounter++;
+    this.faceFrame = this.frameNo;
+    this.faceEvent = { id: this.faceCounter, kind, power: Math.max(0, Math.min(1, power)) };
   }
 
   private pushEvent(text: string, tone: HudEventCallout['tone']) {
@@ -1565,6 +1616,7 @@ export class StackDriftEngine {
     this.crime(depth === 0 ? 25 : 8);
     arcadeSound.playExplosion(1.2);
     this.fx.explosion(brX, brY, 4, true);
+    if (Math.hypot(brX - this.px, brY - this.py) < 140) this.face('explosion', 0.8);
     this.flash(brX, brY, 20, 1.2);
     this.addShake(0.35, 7.5);
 
@@ -1631,6 +1683,7 @@ export class StackDriftEngine {
       arcadeSound.playExplosion(b.isGasStation ? 1.4 : 0.9);
       this.fx.explosion(b.x, b.y, 8, true);
       this.flash(b.x, b.y, 30, 1.4);
+      this.face('explosion', 1);
     }
     this.addShake(0.6, 9);
     this.fx.dustBurst(b.x, b.y, 4, 26, Math.max(b.halfW, b.halfH) * 1.6, b.isContainer ? 0x6d625a : 0x8a8072);
@@ -1697,6 +1750,7 @@ export class StackDriftEngine {
     this.entityGroup.remove(cop.rig.root);
     this.police.splice(i, 1);
     this.wreckedPolice++;
+    this.face('police-kill');
     this.crime(95);
     this.score += 350 * this.combo;
     this.nitro = Math.min(100, this.nitro + 22);
@@ -1764,6 +1818,11 @@ export class StackDriftEngine {
     this.nitro = Math.min(100, this.nitro + (lv.kind === 'human' ? 9 : 6));
     const pts = (lv.kind === 'human' ? 160 : 100) * this.combo;
     this.score += pts;
+    if (fromCar) {
+      const animal = lv.kind !== 'human';
+      const gory = (lv.dead as string) === 'shredded' || (lv.severed?.size ?? 0) > 0;
+      this.face(this.combo >= 6 ? 'massacre' : animal ? 'kill-animal' : gory ? 'gore' : 'kill', animal ? 0.5 : 1);
+    }
     if (this.combo >= 6) this.pushEvent(`KATLİAM ×${this.combo}! +${pts}`, 'red');
     else if (lv.kind === 'pigeon') this.pushEvent(`TÜY VE KAN! +${pts}`, 'red');
     else if (lv.kind === 'rat') this.pushEvent(`FARE EZİLDİ! +${pts}`, 'red');
@@ -1934,6 +1993,7 @@ export class StackDriftEngine {
 
   // ───────────────────────────── Main loop ─────────────────────────────
   private update(dt: number) {
+    this.frameNo++;
     if (!this.worldReady) return;
     if (this.paused) {
       this.updateCamera(0);
@@ -1990,6 +2050,7 @@ export class StackDriftEngine {
         this.nitro = Math.min(100, this.nitro + 25);
         arcadeSound.playCoin(3);
         this.pushEvent(`${mins} DAKİKA HAYATTA! +${bonus.toLocaleString('tr-TR')}`, 'gold');
+        this.face('reward');
       }
     }
     if (this.invulnTimer > 0) this.invulnTimer -= dt;
@@ -2184,6 +2245,7 @@ export class StackDriftEngine {
       this.nitro = Math.min(100, this.nitro + 35);
       arcadeSound.playCheckpoint();
       this.pushEvent(`CHECKPOINT! +${bonus} · +20 HP`, 'cyan');
+      this.face('reward');
       for (let i = 0; i < this.fx.n(30); i++) {
         const a = Math.random() * Math.PI * 2;
         this.fx.sprite('star', this.checkpointX, this.checkpointY, 20 + Math.random() * 20, Math.cos(a) * 90, Math.sin(a) * 90, 40 + Math.random() * 80, 4, 1.0, 0x67e8f9, 60);
@@ -2572,6 +2634,7 @@ export class StackDriftEngine {
       this.nitro = Math.min(100, this.nitro + 16);
       arcadeSound.playJump();
       this.pushEvent(`HAVA GÖSTERİSİ! +${250 * this.combo}`, 'cyan');
+      this.face('airtime');
     }
     // Below the deck (back face or high sides): the ramp is a solid wedge
     if (this.pz < RAMP_H - 1) {
@@ -2673,6 +2736,7 @@ export class StackDriftEngine {
             this.crime(b.isContainer ? 3 : 6);
             const pct = Math.round(frac * 100);
             this.pushEvent(b.isContainer ? `KONTEYNER EZİLDİ %${pct}` : `BİNA HASARI %${pct} — VURMAYA DEVAM!`, 'gold');
+            this.face('smash', 0.6);
           }
         }
         this.applyPlayerBody(A);
@@ -2731,6 +2795,7 @@ export class StackDriftEngine {
           this.score += pts;
           arcadeSound.playCrash(false);
           this.pushEvent(`AĞAÇ DEVİRDİN! +${pts}`, 'green');
+          this.face('smash', 0.5);
           for (let k = 0; k < this.fx.n(16); k++)
             this.fx.sprite('leaf', t.x, t.y, 16 + Math.random() * 14, (Math.random() - 0.5) * 120, (Math.random() - 0.5) * 120, 20 + Math.random() * 70, 3, 2.2, k % 3 === 0 ? 0x8b5a2b : 0x3f7d3a, 40);
         }
@@ -2779,6 +2844,7 @@ export class StackDriftEngine {
           arcadeSound.playCrash(false);
           arcadeSound.playGlass();
           this.pushEvent(`TRAFİK IŞIĞI PARÇALANDI! +${pts}`, 'gold');
+          this.face('smash', 0.5);
           this.fx.sparks(tl.x, tl.y, 24, 18);
           tlObj.rig.redLamp.material = signalMats.redOff;
           tlObj.rig.yellowLamp.material = signalMats.yellowOff;
@@ -2822,6 +2888,7 @@ export class StackDriftEngine {
           this.score += 200;
           arcadeSound.playHeal();
           this.pushEvent('TAMİR KİTİ! +35 HP', 'green');
+          this.face('heal');
           for (let k = 0; k < this.fx.n(14); k++)
             this.fx.sprite('glow', mk.x, mk.y, 6, (Math.random() - 0.5) * 50, (Math.random() - 0.5) * 50, 50 + Math.random() * 40, 4, 0.8, 0x4ade80, 0);
         }
@@ -2844,6 +2911,7 @@ export class StackDriftEngine {
           this.score += 150 * this.combo;
           arcadeSound.playHydrant();
           this.pushEvent(`HİDRANT PATLADI! +${150 * this.combo}`, 'cyan');
+          this.face('smash', 0.5);
           this.addShake(0.12, 2.5);
         }
       }
@@ -2935,6 +3003,7 @@ export class StackDriftEngine {
             this.score += pts;
             arcadeSound.playCrash(heavy);
             if (sp.kind === 'bus_stop' || sp.kind === 'kiosk') arcadeSound.playGlass();
+            this.face('smash', heavy ? 0.6 : 0.3);
             if (sp.kind === 'cafe_table') this.pushEvent(`KAFE DAĞITILDI! +${pts}`, 'gold');
             else if (sp.kind === 'bus_stop') this.pushEvent(`DURAK YIKILDI! +${pts}`, 'gold');
             else if (sp.kind === 'utility_box') {
@@ -3350,6 +3419,7 @@ export class StackDriftEngine {
         this.pushEvent('İHBAR EDİLDİN! POLİS YOLDA', 'red');
         this.policeSpawnTimer = Math.min(this.policeSpawnTimer, 3.5);
       } else this.pushEvent(`ARANMA SEVİYESİ ${'★'.repeat(this.wantedStars)}`, 'red');
+      this.face('wanted', this.wantedStars / 5);
     }
   }
 
@@ -3368,6 +3438,7 @@ export class StackDriftEngine {
         if (stars === 0) {
           this.heat = 0;
           this.pushEvent('POLİSİ ATLATTIN — ARANMIYORSUN', 'green');
+          this.face('escaped');
           arcadeSound.updateSiren(0);
         } else this.pushEvent(`ARANMA DÜŞTÜ ${'★'.repeat(stars)}`, 'cyan');
       }
@@ -3555,6 +3626,7 @@ export class StackDriftEngine {
     if (secs > 2.5) this.nitro = Math.min(100, this.nitro + 10);
     const label = pts > 4000 ? 'EFSANE DRİFT' : pts > 1800 ? 'MÜKEMMEL DRİFT' : pts > 700 ? 'GÜZEL DRİFT' : 'DRİFT';
     this.pushEvent(`${label} +${pts.toLocaleString('tr-TR')}`, 'cyan');
+    this.face('reward', 0.7);
   }
 
   private applyPlayerDamage(dmg: number) {
@@ -3563,9 +3635,12 @@ export class StackDriftEngine {
       this.driftChain = 0;
       this.driftAccum = 0;
       this.pushEvent('DRİFT BOZULDU', 'red');
+      this.face('drift-fail', 0.6);
     }
     this.hp = Math.max(0, this.hp - dmg);
+    if (dmg >= 2) this.face(dmg >= 12 ? 'crash' : 'hurt', Math.min(1, dmg / 25));
     if (this.hp <= 0 && this.phase === 'playing') {
+      this.face('dead');
       this.phase = 'gameover';
       this.fx.explosion(this.px, this.py, this.pGround + 4, true);
       this.flash(this.px, this.py, 16, 1.6);
@@ -3735,7 +3810,8 @@ export class StackDriftEngine {
       this.camera.position.copy(this.camPos);
       this.camera.lookAt(this.camTarget);
     } else {
-      const baseFov = isPortrait ? 80 : 72;
+      const compact = this.compactView;
+      const baseFov = isPortrait ? 80 : compact ? 80 : 72;
       this.setFov(this.nitroActive ? baseFov + 9 : baseFov, snap ? 1 : dt, 8);
       const fx = Math.cos(this.pAngle);
       const fy = Math.sin(this.pAngle);
@@ -3747,15 +3823,20 @@ export class StackDriftEngine {
         rig.root.updateMatrixWorld(true);
         const eye = this.tmpV.copy(rig.eye);
         rig.body.localToWorld(eye);
-        this.camera.position.set(eye.x + shakeX * 0.1, eye.y + shakeY * 0.08, eye.z);
-        this.camera.lookAt(eye.x + fx * 95, base + rig.lookHeight + this.pvz * 0.03, eye.z + fy * 95);
+        // On a phone the wheel and the touch pedals would hide the road: lean in and look a little lower.
+        const lean = compact ? 0.6 : 0;
+        const lift = compact ? 0.35 : 0;
+        const ex = eye.x + fx * lean;
+        const ez = eye.z + fy * lean;
+        this.camera.position.set(ex + shakeX * 0.1, eye.y + lift + shakeY * 0.08, ez);
+        this.camera.lookAt(ex + fx * 95, base + rig.lookHeight - (compact ? 7 : 0) + this.pvz * 0.03, ez + fy * 95);
       } else {
         const isTruck = this.selectedCar.style === 'truck';
         const eyeX = this.px - fx * 2.2 - rx * 2.0 + shakeX * 0.14;
-        const eyeY = base + (isTruck ? 12.2 : 10.8) + shakeY * 0.1;
+        const eyeY = base + (isTruck ? 12.2 : 10.8) + (compact ? 0.6 : 0) + shakeY * 0.1;
         const eyeZ = this.py - fy * 2.2 - ry * 2.0;
         this.camera.position.set(eyeX, eyeY, eyeZ);
-        this.camera.lookAt(this.px + fx * 95 - rx * 1.4, base + (isTruck ? 8.1 : 7.0) + this.pvz * 0.032, this.py + fy * 95 - ry * 1.4);
+        this.camera.lookAt(this.px + fx * 95 - rx * 1.4, base + (isTruck ? 8.1 : 7.0) - (compact ? 4 : 0) + this.pvz * 0.032, this.py + fy * 95 - ry * 1.4);
       }
     }
   }
@@ -3821,6 +3902,7 @@ export class StackDriftEngine {
       checkpointRelAngle: relAngle,
       districtName: DISTRICT_LABELS[curDistrict],
       lastEvent: this.lastEvent,
+      face: this.faceEvent,
       cameraMode: this.settings.cameraMode,
       realInterior: !!this.playerRig?.realInterior,
       heading: this.pAngle,
