@@ -27,6 +27,7 @@ import {
 import { CarPreview } from './components/CarPreview';
 import { CockpitOverlay } from './components/CockpitOverlay';
 import { DriverFace, DriverFacePreview } from './components/DriverFace';
+import { ScreenGoreOverlay } from './components/ScreenGoreOverlay';
 import { SettingsModal } from './components/SettingsModal';
 import { CARS, CarId, CarSpec } from './game/cars';
 import { DriverId, DRIVERS, getDriverById } from './game/drivers';
@@ -122,6 +123,7 @@ const INITIAL_HUD: HudSnapshot = {
   airborne: false,
   steerVisual: 0,
   splatterAlpha: 0,
+  screenSplatters: [],
   checkpointDistM: 120,
   checkpointRelAngle: 0,
   districtName: 'MERKEZ GÖKDELENLER',
@@ -667,24 +669,9 @@ export function App() {
         <div className="hit-flash-overlay" style={{ opacity: Math.min(0.75, hud.hitFlash * 0.72) }} aria-hidden="true" />
       )}
 
-      {/* SCREEN-EDGE BLOOD SPLATTER OVERLAY (Chase / 2.5D) */}
-      {hud.phase === 'playing' && !isCockpit && hud.splatterAlpha > 0.05 && (
-        <svg
-          className="screen-blood-overlay"
-          viewBox="0 0 320 180"
-          preserveAspectRatio="none"
-          style={{ opacity: Math.min(0.85, hud.splatterAlpha * 0.85) }}
-          aria-hidden="true"
-        >
-          <circle cx="24" cy="28" r="9" fill="#990a0f" />
-          <rect x="22" y="34" width="3.5" height="22" rx="1.7" fill="#7f080c" />
-          <circle cx="38" cy="18" r="4" fill="#dc1c24" />
-          <circle cx="294" cy="34" r="10" fill="#8c080d" />
-          <rect x="292" y="40" width="4" height="26" rx="2" fill="#6b060a" />
-          <circle cx="276" cy="24" r="4.5" fill="#dc1c24" />
-          <circle cx="44" cy="154" r="6" fill="#990a0f" />
-          <circle cx="282" cy="148" r="7" fill="#7f080c" />
-        </svg>
+      {/* HEAVY SCREEN BLOOD + SPLATTERED STICKING ORGANS & SEVERED LIMBS (ALL CAMERA MODES!) */}
+      {hud.phase === 'playing' && (
+        <ScreenGoreOverlay splatterAlpha={hud.splatterAlpha} items={hud.screenSplatters} violence={hud.violence} />
       )}
 
       {/* COCKPIT OVERLAY */}
@@ -934,7 +921,7 @@ export function App() {
                   padding: '4px 6px', borderRadius: 4, maxWidth: 400, wordBreak: 'break-all',
                 }}
               >
-                {`FPS=${p?.fps ?? hud.fps} DC=${p?.drawCalls ?? '?'} CELLS=${p?.cellsLoaded ?? '?'} MK=${p?.medkitsRadar ?? 0} LIV=${p?.livingVisible ?? '?'}/${p?.livingTotal ?? '?'} BLDG=${p?.buildingsDestroyed ?? 0} HP=${hud.hp}/${hud.maxHp} SCORE=${hud.score} SPLATS=${hud.splats} POS=${Math.round(hud.px)},${Math.round(hud.py)} CAR=${selectedCar.id} DRV=${save.selectedDriverId} SFX=${s?.state ?? '?'}:${s?.decoded ?? 0}/${s?.total ?? 0} MIX=${mixStr} ENG=${s?.enginePlaying ? 'ON' : 'OFF'}(g=${s?.engineGain ?? 0},r=${s?.engineRate ?? 0}) SCR=${s?.activeScreams ?? 0}/${s?.maxScreams ?? 2}(cap=${s?.screamsCapped ?? 0}) ZERO_OSC=${s?.zeroOscillators ?? '?'} PLAYED=${played}`}
+                {`FPS=${p?.fps ?? hud.fps} DC=${p?.drawCalls ?? '?'} CELLS=${p?.cellsLoaded ?? '?'} MK=${p?.medkitsRadar ?? 0} LIV=${p?.livingVisible ?? '?'}/${p?.livingTotal ?? '?'} BLDG=${p?.buildingsDestroyed ?? 0} LENS3D=${p?.lensGore ?? 0} HP=${hud.hp}/${hud.maxHp} SCORE=${hud.score} SPLATS=${hud.splats} POS=${Math.round(hud.px)},${Math.round(hud.py)} CAR=${selectedCar.id} DRV=${save.selectedDriverId} SFX=${s?.state ?? '?'}:${s?.decoded ?? 0}/${s?.total ?? 0} MIX=${mixStr} ENG=${s?.enginePlaying ? 'ON' : 'OFF'}(g=${s?.engineGain ?? 0},r=${s?.engineRate ?? 0}) SCR=${s?.activeScreams ?? 0}/${s?.maxScreams ?? 2}(cap=${s?.screamsCapped ?? 0}) ZERO_OSC=${s?.zeroOscillators ?? '?'} PLAYED=${played}`}
               </div>
             );
           })()}

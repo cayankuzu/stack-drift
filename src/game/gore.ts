@@ -103,12 +103,36 @@ function getFleshTexture() {
 
 let intestineTex: THREE.CanvasTexture | null = null;
 function getIntestineTexture() {
-  return (intestineTex ??= noiseCanvas(128, (ctx, s) => {
-    ctx.fillStyle = '#8f3f48';
+  return (intestineTex ??= noiseCanvas(256, (ctx, s) => {
+    // Realistic dark bruised maroon/crimson wet visceral tissue (zero candy-cane stripes!)
+    ctx.fillStyle = '#4e131a';
     ctx.fillRect(0, 0, s, s);
-    for (let y = 0; y < s; y += 6) {
-      ctx.fillStyle = `rgba(90,12,24,${0.3 + Math.random() * 0.25})`;
-      ctx.fillRect(0, y, s, 2);
+    for (let i = 0; i < 420; i++) {
+      const r = 4 + Math.random() * 18;
+      const g = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
+      const clotted = Math.random() < 0.55;
+      g.addColorStop(0, clotted ? 'rgba(34,2,6,0.68)' : 'rgba(122,42,48,0.42)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.save();
+      ctx.translate(Math.random() * s, Math.random() * s);
+      ctx.scale(1.4, 0.55);
+      ctx.fillStyle = g;
+      ctx.fillRect(-r, -r, r * 2, r * 2);
+      ctx.restore();
+    }
+    ctx.strokeStyle = 'rgba(26,1,4,0.65)';
+    for (let i = 0; i < 32; i++) {
+      ctx.lineWidth = 0.8 + Math.random() * 1.4;
+      ctx.beginPath();
+      let x = Math.random() * s;
+      let y = Math.random() * s;
+      ctx.moveTo(x, y);
+      for (let k = 0; k < 5; k++) {
+        x += (Math.random() - 0.5) * 40;
+        y += (Math.random() - 0.5) * 40;
+        ctx.lineTo(x, y);
+      }
+      ctx.stroke();
     }
   }));
 }
@@ -161,15 +185,93 @@ function wet(name: string, color: number, opts: Partial<THREE.MeshPhysicalMateri
   return mats[name] as THREE.MeshPhysicalMaterial;
 }
 
+let brainTex: THREE.CanvasTexture | null = null;
+function getBrainTexture() {
+  return (brainTex ??= noiseCanvas(256, (ctx, s) => {
+    // Dark bruised wet gray-pink brain tissue drenched in dark arterial blood (never neon pink!)
+    ctx.fillStyle = '#6c4246';
+    ctx.fillRect(0, 0, s, s);
+    for (let i = 0; i < 180; i++) {
+      const r = 6 + Math.random() * 20;
+      const g = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
+      g.addColorStop(0, i % 2 === 0 ? 'rgba(42,3,8,0.58)' : 'rgba(130,78,82,0.35)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.save();
+      ctx.translate(Math.random() * s, Math.random() * s);
+      ctx.fillStyle = g;
+      ctx.fillRect(-r, -r, r * 2, r * 2);
+      ctx.restore();
+    }
+    // Deep organic cerebral sulci folds + dark clotted capillaries
+    for (let i = 0; i < 78; i++) {
+      ctx.strokeStyle = i % 3 === 0 ? 'rgba(34,2,5,0.88)' : 'rgba(72,10,16,0.78)';
+      ctx.lineWidth = i % 3 === 0 ? 2.2 : 4.0;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      let x = Math.random() * s;
+      let y = Math.random() * s;
+      ctx.moveTo(x, y);
+      for (let k = 0; k < 5; k++) {
+        const cx = x + (Math.random() - 0.5) * 38;
+        const cy = y + (Math.random() - 0.5) * 38;
+        x += (Math.random() - 0.5) * 46;
+        y += (Math.random() - 0.5) * 46;
+        ctx.quadraticCurveTo(cx, cy, x, y);
+      }
+      ctx.stroke();
+    }
+  }));
+}
+
+let eyeTex: THREE.CanvasTexture | null = null;
+function getEyeTexture() {
+  return (eyeTex ??= noiseCanvas(256, (ctx, s) => {
+    ctx.fillStyle = '#bfb0a4';
+    ctx.fillRect(0, 0, s, s);
+    // Bloodshot red burst capillaries radiating from back toward iris
+    for (let i = 0; i < 52; i++) {
+      ctx.strokeStyle = 'rgba(135,8,14,0.82)';
+      ctx.lineWidth = 1.2 + Math.random() * 1.5;
+      ctx.beginPath();
+      let x = Math.random() * s;
+      let y = Math.random() * s;
+      ctx.moveTo(x, y);
+      for (let k = 0; k < 4; k++) {
+        x += (Math.random() - 0.5) * 34;
+        y += (Math.random() - 0.5) * 34;
+        ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+  }));
+}
+
 export const goreMats = {
-  meat: () => wet('meat', 0xffffff, { map: getFleshTexture() }),
-  heart: () => wet('heart', 0x5c080d, { map: getFleshTexture() }),
-  liver: () => wet('liver', 0x3e0d0c, { roughness: 0.22 }),
-  lung: () => wet('lung', 0xb3646a, { roughness: 0.55, clearcoat: 0.4 }),
-  kidney: () => wet('kidney', 0x4f1210),
-  intestine: () => wet('intestine', 0xffffff, { map: getIntestineTexture(), roughness: 0.28 }),
-  bone: () => wet('bone', 0xd6c7ac, { roughness: 0.55, clearcoat: 0.25, sheen: 0 }),
-  brain: () => wet('brain', 0xbd8482, { roughness: 0.38 }),
+  meat: () => wet('meat', 0x8a181e, { map: getFleshTexture(), roughness: 0.24, clearcoat: 0.85, clearcoatRoughness: 0.14 }),
+  heart: () => wet('heart', 0x56060b, { map: getFleshTexture(), roughness: 0.18, clearcoat: 0.95, clearcoatRoughness: 0.08 }),
+  vessel: () => wet('vessel', 0x3b0408, { roughness: 0.22, clearcoat: 0.8 }),
+  liver: () => wet('liver', 0x3a0709, { map: getFleshTexture(), roughness: 0.16, clearcoat: 0.95 }),
+  lung: () => wet('lung', 0x6f313a, { map: getFleshTexture(), roughness: 0.36, clearcoat: 0.6 }),
+  kidney: () => wet('kidney', 0x450b0d, { roughness: 0.2 }),
+  intestine: () => wet('intestine', 0x9c464e, { map: getIntestineTexture(), roughness: 0.18, clearcoat: 0.92, clearcoatRoughness: 0.1 }),
+  bone: () => wet('bone', 0xb3a28b, { roughness: 0.48, clearcoat: 0.25, sheen: 0 }),
+  brain: () => wet('brain', 0xb5858a, { map: getBrainTexture(), roughness: 0.22, clearcoat: 0.88, clearcoatRoughness: 0.12 }),
+  eyeSclera: () => wet('eyeSclera', 0xd8ccc2, { map: getEyeTexture(), roughness: 0.12, clearcoat: 0.95 }),
+  eyeIris: () => wet('eyeIris', 0x264458, { roughness: 0.14 }),
+  eyePupil: () => wet('eyePupil', 0x040507, { roughness: 0.06 }),
+  bloodDrop: () =>
+    wet('bloodDrop', 0x6e0308, {
+      roughness: 0.06,
+      metalness: 0.04,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.04,
+      emissive: new THREE.Color(0x180002),
+      emissiveIntensity: 0.45,
+      sheen: 0.25,
+      sheenColor: new THREE.Color(0x88040a),
+      transparent: true,
+      opacity: 0.9,
+    }),
   pool: () =>
     (mats.pool ??= new THREE.MeshStandardMaterial({
       map: getPoolTexture(),
@@ -210,16 +312,16 @@ function intestineGeo(variant: number): THREE.BufferGeometry {
   let x = 0;
   let y = 0;
   let z = 0;
-  let a = variant * 1.7;
-  for (let i = 0; i < 20; i++) {
-    a += (Math.sin(i * 1.3 + variant) + (i % 3 === 0 ? 1.4 : -0.6)) * 0.7;
-    x += Math.cos(a) * 1.1;
-    z += Math.sin(a) * 1.1;
-    y = Math.sin(i * 0.9) * 0.25;
+  let a = variant * 1.9;
+  for (let i = 0; i < 16; i++) {
+    a += (Math.sin(i * 1.45 + variant) + (i % 3 === 0 ? 1.55 : -0.75)) * 0.78;
+    x += Math.cos(a) * 0.72;
+    z += Math.sin(a) * 0.72;
+    y = Math.sin(i * 1.1) * 0.22;
     pts.push(new THREE.Vector3(x, y, z));
   }
   const curve = new THREE.CatmullRomCurve3(pts);
-  g = new THREE.TubeGeometry(curve, 64, 0.42, 6, false);
+  g = new THREE.TubeGeometry(curve, 56, 0.28, 10, false);
   g.center();
   geos.set(key, g);
   return g;
@@ -227,36 +329,157 @@ function intestineGeo(variant: number): THREE.BufferGeometry {
 
 export type OrganKind = 'heart' | 'liver' | 'lung' | 'kidney' | 'intestine' | 'meat' | 'bone' | 'brain' | 'eye';
 
-function organMesh(kind: OrganKind): THREE.Mesh {
+/** Glossy 3D wet dark-crimson liquid blood droplet cluster that sticks & oozes down the camera lens. */
+export function createBloodGlobuleMesh(): THREE.Object3D {
+  const variant = Math.floor(Math.random() * 3);
+  const g = new THREE.Group();
+  const mainGeo = displaced(`bdrop${variant}`, () => new THREE.SphereGeometry(0.28, 14, 12).scale(0.85 + variant * 0.12, 1.55, 0.28), 0.18, 3.8);
+  const main = new THREE.Mesh(mainGeo, goreMats.bloodDrop());
+  g.add(main);
+  // Small running drip bead trailing below the main wet droplet
+  const tailGeo = geos.get('bdropTail') ?? (geos.set('bdropTail', new THREE.SphereGeometry(0.11, 10, 8).scale(0.72, 1.85, 0.28)), geos.get('bdropTail')!);
+  const tail = new THREE.Mesh(tailGeo, goreMats.bloodDrop());
+  tail.position.set((variant - 1) * 0.14, -0.34, 0.01);
+  g.add(tail);
+  return g;
+}
+
+export function createOrganMesh(kind: OrganKind): THREE.Object3D {
+  return organMesh(kind);
+}
+
+/** Detailed multi-part sculpted 3D anatomical organ models (shared cached geometries, wet clearcoat PBR). */
+function organMesh(kind: OrganKind): THREE.Object3D {
   const r = Math.random();
   switch (kind) {
-    case 'heart':
-      return new THREE.Mesh(displaced('heart', () => new THREE.SphereGeometry(1, 12, 10).scale(0.85, 1.05, 0.75), 0.12, 2.2), goreMats.heart());
-    case 'liver':
-      return new THREE.Mesh(displaced('liver', () => new THREE.SphereGeometry(1, 12, 8).scale(1.7, 0.55, 1.05), 0.1, 1.6), goreMats.liver());
-    case 'lung':
-      return new THREE.Mesh(displaced('lung', () => new THREE.SphereGeometry(1, 12, 10).scale(0.8, 1.4, 0.65), 0.16, 3.0), goreMats.lung());
-    case 'kidney':
-      return new THREE.Mesh(displaced('kidney', () => new THREE.SphereGeometry(0.6, 10, 8).scale(0.7, 1.15, 0.55), 0.08, 2), goreMats.kidney());
-    case 'brain':
-      return new THREE.Mesh(displaced('brain', () => new THREE.SphereGeometry(1, 14, 10).scale(1.1, 0.8, 0.95), 0.09, 7), goreMats.brain());
-    case 'eye': {
-      const m = new THREE.Mesh(
-        geos.get('eye') ?? (geos.set('eye', new THREE.SphereGeometry(0.22, 8, 6)), geos.get('eye')!),
-        (mats.eye ??= new THREE.MeshPhysicalMaterial({ color: 0xe6dfd3, roughness: 0.1, clearcoat: 1 }))
+    case 'heart': {
+      // Sculpted asymmetric 3D ventricles + branching aorta & pulmonary vessels
+      const g = new THREE.Group();
+      const body = new THREE.Mesh(
+        displaced('heartBody', () => new THREE.SphereGeometry(0.95, 14, 12).scale(0.85, 1.15, 0.72), 0.14, 2.4),
+        goreMats.heart()
       );
-      return m;
+      body.rotation.z = -0.22;
+      g.add(body);
+      const aortaGeo = geos.get('aorta') ?? (geos.set('aorta', new THREE.CylinderGeometry(0.24, 0.3, 0.95, 8)), geos.get('aorta')!);
+      const v1 = new THREE.Mesh(aortaGeo, goreMats.vessel());
+      v1.position.set(-0.22, 1.05, 0.05);
+      v1.rotation.z = 0.26;
+      const v2 = new THREE.Mesh(aortaGeo, goreMats.heart());
+      v2.scale.set(0.82, 0.85, 0.82);
+      v2.position.set(0.26, 0.98, -0.06);
+      v2.rotation.z = -0.32;
+      const v3 = new THREE.Mesh(aortaGeo, goreMats.vessel());
+      v3.scale.set(0.65, 0.7, 0.65);
+      v3.position.set(0.55, 0.62, 0.14);
+      v3.rotation.z = -0.78;
+      g.add(v1, v2, v3);
+      return g;
     }
+    case 'brain': {
+      // Twin furrowed cerebral hemispheres + cerebellum lobe + brainstem
+      const g = new THREE.Group();
+      const hemiGeo = displaced('brainHemi', () => new THREE.SphereGeometry(0.68, 20, 16).scale(0.74, 0.82, 1.18), 0.09, 8.2);
+      const left = new THREE.Mesh(hemiGeo, goreMats.brain());
+      left.position.set(-0.34, 0.08, 0);
+      const right = new THREE.Mesh(hemiGeo, goreMats.brain());
+      right.position.set(0.34, 0.08, 0);
+      const cereb = new THREE.Mesh(
+        displaced('cereb', () => new THREE.SphereGeometry(0.4, 14, 12).scale(1.15, 0.65, 0.75), 0.1, 8.5),
+        goreMats.lung()
+      );
+      cereb.position.set(0, -0.4, -0.32);
+      const stemGeo = geos.get('bstem') ?? (geos.set('bstem', new THREE.CylinderGeometry(0.16, 0.11, 0.58, 10)), geos.get('bstem')!);
+      const stem = new THREE.Mesh(stemGeo, goreMats.lung());
+      stem.position.set(0, -0.62, -0.14);
+      stem.rotation.x = 0.25;
+      g.add(left, right, cereb, stem);
+      return g;
+    }
+    case 'eye': {
+      // Detailed 3D bloodshot eyeball + colored iris + pupil + dangling curved 3D red optic nerve
+      const g = new THREE.Group();
+      const scleraGeo = geos.get('eye3d') ?? (geos.set('eye3d', new THREE.SphereGeometry(0.58, 14, 12)), geos.get('eye3d')!);
+      const irisGeo = geos.get('eyeIris') ?? (geos.set('eyeIris', new THREE.CylinderGeometry(0.28, 0.3, 0.08, 12).rotateX(Math.PI / 2)), geos.get('eyeIris')!);
+      const pupilGeo = geos.get('eyePupil') ?? (geos.set('eyePupil', new THREE.CylinderGeometry(0.14, 0.15, 0.09, 10).rotateX(Math.PI / 2)), geos.get('eyePupil')!);
+      let nerveGeo = geos.get('opticNerve');
+      if (!nerveGeo) {
+        const curve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(0, 0, -0.48),
+          new THREE.Vector3(0.18, -0.38, -0.95),
+          new THREE.Vector3(-0.12, -0.82, -1.28),
+          new THREE.Vector3(0.1, -1.25, -1.45),
+        ]);
+        nerveGeo = new THREE.TubeGeometry(curve, 16, 0.11, 6, false);
+        geos.set('opticNerve', nerveGeo);
+      }
+      const sclera = new THREE.Mesh(scleraGeo, goreMats.eyeSclera());
+      const iris = new THREE.Mesh(irisGeo, goreMats.eyeIris());
+      iris.position.z = 0.54;
+      const pupil = new THREE.Mesh(pupilGeo, goreMats.eyePupil());
+      pupil.position.z = 0.56;
+      const nerve = new THREE.Mesh(nerveGeo, goreMats.heart());
+      g.add(sclera, iris, pupil, nerve);
+      return g;
+    }
+    case 'lung': {
+      // Twin bronchial lung lobes + central windpipe trachea
+      const g = new THREE.Group();
+      const lobeGeo = displaced('lungLobe', () => new THREE.SphereGeometry(0.75, 12, 10).scale(0.68, 1.32, 0.58), 0.14, 3.0);
+      const l1 = new THREE.Mesh(lobeGeo, goreMats.lung());
+      l1.position.set(-0.56, -0.1, 0);
+      l1.rotation.z = 0.12;
+      const l2 = new THREE.Mesh(lobeGeo, goreMats.lung());
+      l2.position.set(0.56, -0.1, 0);
+      l2.rotation.z = -0.12;
+      const trGeo = geos.get('trachea') ?? (geos.set('trachea', new THREE.CylinderGeometry(0.18, 0.2, 1.25, 8)), geos.get('trachea')!);
+      const tr = new THREE.Mesh(trGeo, goreMats.bone());
+      tr.position.set(0, 0.65, 0);
+      g.add(l1, l2, tr);
+      return g;
+    }
+    case 'liver': {
+      const g = new THREE.Group();
+      const main = new THREE.Mesh(
+        displaced('liver', () => new THREE.SphereGeometry(1.0, 12, 8).scale(1.55, 0.62, 0.95), 0.12, 1.8),
+        goreMats.liver()
+      );
+      const lobe = new THREE.Mesh(
+        displaced('liverLobe', () => new THREE.SphereGeometry(0.65, 10, 8).scale(1.1, 0.55, 0.8), 0.1, 2.2),
+        goreMats.vessel()
+      );
+      lobe.position.set(-0.85, -0.18, 0.12);
+      g.add(main, lobe);
+      return g;
+    }
+    case 'kidney':
+      return new THREE.Mesh(displaced('kidney', () => new THREE.SphereGeometry(0.65, 10, 8).scale(0.72, 1.18, 0.55), 0.1, 2.2), goreMats.kidney());
     case 'intestine':
       return new THREE.Mesh(intestineGeo(Math.floor(r * 3)), goreMats.intestine());
-    case 'bone':
-      return new THREE.Mesh(
-        displaced(`bone${Math.floor(r * 2)}`, () => new THREE.CylinderGeometry(0.22, 0.3, 2.6, 6, 3), 0.06, 4),
+    case 'bone': {
+      // Knobby broken 3D bone shaft + torn bloody 3D muscle chunk
+      const g = new THREE.Group();
+      const shaft = new THREE.Mesh(
+        displaced(`bone${Math.floor(r * 2)}`, () => new THREE.CylinderGeometry(0.2, 0.26, 2.5, 8, 4), 0.07, 4),
         goreMats.bone()
       );
+      const knobGeo = geos.get('bKnob') ?? (geos.set('bKnob', new THREE.SphereGeometry(0.32, 8, 6)), geos.get('bKnob')!);
+      const k1 = new THREE.Mesh(knobGeo, goreMats.bone());
+      k1.position.set(-0.14, 1.22, 0);
+      const k2 = new THREE.Mesh(knobGeo, goreMats.bone());
+      k2.position.set(0.14, 1.22, 0);
+      const chunk = new THREE.Mesh(displaced('bMeat', () => new THREE.SphereGeometry(0.52, 16, 12).scale(1.1, 0.85, 0.75), 0.22, 3.6), goreMats.meat());
+      chunk.position.set(0.08, -0.35, 0.1);
+      g.add(shaft, k1, k2, chunk);
+      return g;
+    }
     default: {
+      // Smooth organic torn bloody muscle chunk (zero low-poly crystal facets!)
       const v = Math.floor(r * 4);
-      return new THREE.Mesh(displaced(`meat${v}`, () => new THREE.IcosahedronGeometry(0.7 + v * 0.18, 1), 0.3, 2.4 + v), goreMats.meat());
+      return new THREE.Mesh(
+        displaced(`meat${v}`, () => new THREE.SphereGeometry(0.62 + v * 0.1, 18, 14).scale(1.15, 0.82, 0.68), 0.22, 3.4 + v * 0.7),
+        goreMats.meat()
+      );
     }
   }
 }

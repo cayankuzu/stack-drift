@@ -179,6 +179,8 @@ export interface ParkedCarProp {
   vy: number;
   spin?: number;
   hit: boolean;
+  hp?: number;
+  shattered?: boolean;
 }
 
 export interface HydrantProp {

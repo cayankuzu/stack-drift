@@ -34,8 +34,8 @@ import {
 } from './cityBuilder';
 import { disposeUncached, setNightFactor, setShadows } from './materials';
 import { FxSystem } from './particles';
-import { GoreSegment, realisticAssets, SEVER_BONES, useSirenMaterials } from './realisticAssets';
-import { GoreSystem } from './gore';
+import { GoreSegment, HumanModel, realisticAssets, SEVER_BONES, useSirenMaterials } from './realisticAssets';
+import { createBloodGlobuleMesh, createOrganMesh, GoreSystem, OrganKind } from './gore';
 import { Body, Contact, obbContact, OBB, rectObb, resolveContact } from './collision2d';
 import {
   Atmosphere,
@@ -116,6 +116,39 @@ export interface DriverSpeechEvent {
   duration: number;
 }
 
+export type ScreenGoreKind = 'blood_blast' | 'blood_streak' | 'blood_smear';
+
+export interface ScreenSplatterItem {
+  id: number;
+  kind: ScreenGoreKind;
+  x: number;
+  y: number;
+  scale: number;
+  rot: number;
+  alpha: number;
+  slidePx: number;
+  dripPx: number;
+  slideSpeed: number;
+  fadeRate: number;
+}
+
+interface StuckLensGore {
+  obj: THREE.Object3D;
+  startX: number;
+  startY: number;
+  startZ: number;
+  x: number;
+  y: number;
+  z: number;
+  baseScale: number;
+  zFlatten: number;
+  age: number;
+  flyDur: number;
+  maxAge: number;
+  slideSpeed: number;
+  rotZSpeed: number;
+}
+
 export interface HudSnapshot {
   phase: 'menu' | 'playing' | 'gameover';
   paused: boolean;
@@ -147,6 +180,7 @@ export interface HudSnapshot {
   airborne: boolean;
   steerVisual: number;
   splatterAlpha: number;
+  screenSplatters: ScreenSplatterItem[];
   checkpointDistM: number;
   checkpointRelAngle: number;
   districtName: string;
@@ -274,10 +308,30 @@ interface ActiveTrafficCar {
   smashedTimer: number;
   spin: number;
   damaged: boolean;
+  hp: number;
+  maxHp: number;
+  color: number;
   kind: VehicleKind;
   radius: number;
   rig: CarRig;
   wheelSpin: number;
+}
+
+interface FlyingCarPart {
+  mesh: THREE.Mesh;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  life: number;
+  maxLife: number;
+  radius: number;
+  isWheel: boolean;
 }
 
 interface ActiveLiving {
@@ -321,6 +375,10 @@ interface CellRuntime {
   key: string;
   cell: CityCell;
   group: THREE.Group;
+  midGroup: THREE.Group;
+  clutterGroup: THREE.Group;
+  detailLevel: 'horizon' | 'full';
+  lastUsedFrame: number;
   fountainMesh: THREE.Group | null;
   buildingMeshes: Map<string, THREE.Group>;
   treeMeshes: Map<string, THREE.Group>;
@@ -367,22 +425,22 @@ interface AtmosDef {
 
 const ATMOS: Record<Atmosphere, AtmosDef> = {
   sunset: {
-    sky: 'sunset', night: 0.72, fog: 0x221218, fogNear: 680, fogFar: 1750,
+    sky: 'sunset', night: 0.72, fog: 0x221218, fogNear: 560, fogFar: 1480,
     hemiSky: 0x7c484c, hemiGround: 0x181014, hemi: 0.68, sun: 0xd96846, sunI: 2.0, sunDir: [-0.72, 0.36, 0.56],
     env: 0.54, exposure: 0.96, bloom: 0.28, bloomThreshold: 1.12, wet: 0.45, rain: 0, headlight: 1.0,
   },
   neon: {
-    sky: 'night', night: 1, fog: 0x140d1b, fogNear: 560, fogFar: 1550,
+    sky: 'night', night: 1, fog: 0x140d1b, fogNear: 480, fogFar: 1360,
     hemiSky: 0x5c5b9e, hemiGround: 0x140c18, hemi: 0.6, sun: 0x8998db, sunI: 0.95, sunDir: [0.45, 0.8, -0.38],
     env: 0.36, exposure: 1.05, bloom: 0.75, bloomThreshold: 0.88, wet: 0.55, rain: 0, headlight: 1,
   },
   rain: {
-    sky: 'rain', night: 1, fog: 0x13181f, fogNear: 460, fogFar: 1380,
+    sky: 'rain', night: 1, fog: 0x13181f, fogNear: 400, fogFar: 1220,
     hemiSky: 0x4f5f75, hemiGround: 0x0c1016, hemi: 0.56, sun: 0x788cab, sunI: 0.62, sunDir: [0.3, 0.85, 0.42],
     env: 0.38, exposure: 1.05, bloom: 0.82, bloomThreshold: 0.84, wet: 1, rain: 1, headlight: 1,
   },
   fog: {
-    sky: 'fog', night: 0.9, fog: 0x222428, fogNear: 240, fogFar: 940,
+    sky: 'fog', night: 0.9, fog: 0x222428, fogNear: 220, fogFar: 860,
     hemiSky: 0x6f757e, hemiGround: 0x16181c, hemi: 0.58, sun: 0x9aa2ae, sunI: 0.52, sunDir: [0.2, 0.9, 0.3],
     env: 0.3, exposure: 1.0, bloom: 0.65, bloomThreshold: 0.86, wet: 0.55, rain: 0, headlight: 1,
   },
@@ -581,6 +639,9 @@ export class StackDriftEngine {
   private steerVisual = 0;
   private bloodTireTimer = 0;
   private splatterAlpha = 0;
+  private screenSplatters: ScreenSplatterItem[] = [];
+  private lensGoreGroup = new THREE.Group();
+  private lensGore: StuckLensGore[] = [];
   private braking = false;
   private wheelSpin = 0;
   private bodyRoll = 0;
@@ -649,12 +710,18 @@ export class StackDriftEngine {
   private checkpointY = 0;
   private checkpoint: CheckpointRig | null = null;
 
-  // Dynamic entities & streaming
+  // Dynamic entities & AAA Two-Ring (7x7 Horizon + 5x5 Full) Hysteresis LRU Streaming
   private cells = new Map<string, CellRuntime>();
+  private cellCache = new Map<string, CellRuntime>();
+  private streamCx = 0;
+  private streamCy = 0;
+  private streamInit = false;
   private collectedIds = new Set<string>();
   private livingCells = new Set<string>();
   private police: ActivePolice[] = [];
   private traffic: ActiveTrafficCar[] = [];
+  private carParts: FlyingCarPart[] = [];
+  private carPartGeos: { panel: THREE.BoxGeometry; hood: THREE.BoxGeometry; bumper: THREE.BoxGeometry; wheel: THREE.CylinderGeometry; engine: THREE.BoxGeometry } | null = null;
   private living: ActiveLiving[] = [];
   private collapses: Collapse[] = [];
   private nextPoliceId = 1;
@@ -702,8 +769,17 @@ export class StackDriftEngine {
     setMaxAnisotropy(Math.min(8, this.renderer.capabilities.getMaxAnisotropy()));
 
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.Fog(0x221218, 680, 1750);
+    this.scene.fog = new THREE.Fog(0x221218, 560, 1480);
     this.camera = new THREE.PerspectiveCamera(54, 16 / 9, 0.6, 3400);
+    // Attach camera to scene with balanced low-key horror close-range lights (range 7.5u = zero bleed onto car/road)
+    // so REAL 3D severed human limbs, 3D sculpted organs & dark wet crimson 3D blood droplets stay dark, glossy & realistic!
+    const lensKeyLight = new THREE.PointLight(0xffe6dc, 3.2, 7.5, 1.2);
+    lensKeyLight.position.set(0.85, 1.15, -0.45);
+    const lensFillLight = new THREE.PointLight(0x8a2024, 1.1, 7.0, 1.2);
+    lensFillLight.position.set(-1.1, -0.65, -0.55);
+    this.camera.add(lensKeyLight, lensFillLight);
+    this.camera.add(this.lensGoreGroup);
+    this.scene.add(this.camera);
 
     // Continuous distant dark ground skirt underneath streamed 5x5 city blocks so the road/world NEVER ends in a black void cliff!
     this.horizonFloor = new THREE.Mesh(
@@ -1047,15 +1123,24 @@ export class StackDriftEngine {
 
   // ───────────────────────────── World (re)build ─────────────────────────────
   private clearDynamic() {
-    for (const c of this.cells.values()) {
+    const allCells = new Set<CellRuntime>([...this.cells.values(), ...this.cellCache.values()]);
+    for (const c of allCells) {
       this.worldGroup.remove(c.group);
       disposeUncached(c.group);
     }
     this.cells.clear();
+    this.cellCache.clear();
+    this.streamInit = false;
     this.livingCells.clear();
     for (const p of this.police) this.entityGroup.remove(p.rig.root);
     this.police = [];
+    for (const cp of this.carParts) {
+      this.entityGroup.remove(cp.mesh);
+      (cp.mesh.material as THREE.Material).dispose();
+    }
+    this.carParts = [];
     this.gore.clear();
+    this.clearLensGore();
     this.crowd.clear();
     this.living = [];
     for (const t of this.traffic) this.entityGroup.remove(t.rig.root);
@@ -1073,7 +1158,7 @@ export class StackDriftEngine {
     this.crowd.initFromAssets();
     this.worldReady = true;
     this.rebuildPlayerCar();
-    this.streamChunks();
+    this.streamChunks(true);
     this.spawnInitialTraffic();
     this.snapCameraImmediate();
   }
@@ -1114,6 +1199,8 @@ export class StackDriftEngine {
     this.brakeIn = 0;
     this.bloodTireTimer = 0;
     this.splatterAlpha = 0;
+    this.screenSplatters = [];
+    this.clearLensGore();
 
     this.score = 0;
     this.runCoins = 0;
@@ -1141,7 +1228,7 @@ export class StackDriftEngine {
     if (this.worldReady) {
       this.clearDynamic();
       this.rebuildPlayerCar();
-      this.streamChunks();
+      this.streamChunks(true);
       this.spawnInitialTraffic();
     }
     this.placeNextCheckpoint(true);
@@ -1163,6 +1250,8 @@ export class StackDriftEngine {
     this.hp = this.maxHp;
     this.nitroActive = false;
     this.splatterAlpha = 0;
+    this.screenSplatters = [];
+    this.clearLensGore();
     if (this.worldReady) {
       for (const p of this.police) this.entityGroup.remove(p.rig.root);
       this.police = [];
@@ -1369,9 +1458,10 @@ export class StackDriftEngine {
       this.alignToTerrain(rig.root, x, y, angle);
       this.entityGroup.add(rig.root);
       const speed = kind === 'bus' ? 64 : kind === 'van' ? 76 : 80 + Math.random() * 38; // ≈ 40–72 km/h city traffic
+      const maxHp = kind === 'bus' ? 165 : kind === 'van' || kind === 'suv' || kind === 'pickup' ? 108 : 80;
       this.traffic.push({
         x, y, vx: 0, vy: 0, angle, laneAngle: angle, axis, dir, lanePerp, speed, cur: speed,
-        smashedTimer: 0, spin: 0, damaged: false, kind, radius: vehicleRadius(kind), rig, wheelSpin: 0,
+        smashedTimer: 0, spin: 0, damaged: false, hp: maxHp, maxHp, color, kind, radius: vehicleRadius(kind), rig, wheelSpin: 0,
       });
       return;
     }
@@ -1472,24 +1562,42 @@ export class StackDriftEngine {
           car.smashedTimer = Math.max(car.smashedTimer, 0.5 + Math.min(2.2, hit.dvB / 90));
           const c = hit.contact;
           if (hit.closing > 45) {
-            car.damaged = car.damaged || hit.closing > 110;
-            this.crime(hit.closing > 160 ? 12 : 5);
-            const pts = Math.round((60 + hit.closing * 0.6) * this.combo);
-            this.score += pts;
+            const mult = (this.selectedCar.heavy ? 1.55 : 1.0) * (this.selectedCar.hasSpikes ? 1.35 : 1.0) * (this.nitroActive ? 1.65 : 1.0);
+            const carDmg = Math.round(hit.closing * 0.68 * mult);
+            car.hp -= carDmg;
+            car.damaged = true;
+            this.crime(hit.closing > 140 ? 14 : 6);
             this.bumpCombo();
-            arcadeSound.playCrash(hit.closing > 120);
-            if (hit.closing > 110) arcadeSound.playGlass();
-            this.fx.sparks(c.cx, c.cy, 5, Math.min(26, hit.closing * 0.08));
-            this.fx.sprite('glow', c.cx, c.cy, 6, 0, 0, 0, 28, 0.18, 0xffd8a0);
-            for (let k = 0; k < this.fx.n(hit.closing > 120 ? 6 : 2); k++)
-              this.fx.chunk(c.cx, c.cy, 6, c.nx * 50 + (Math.random() - 0.5) * 110, c.ny * 50 + (Math.random() - 0.5) * 110, 50 + Math.random() * 80, k % 2 ? 0x4b5c6b : 0x22252b, 0.9 + Math.random());
-            this.addShake(Math.min(0.24, 0.06 + hit.dvA * 0.0012), Math.min(5, 1.5 + hit.dvA * 0.02));
-            this.kerbJolt = Math.min(1, this.kerbJolt + Math.min(0.8, hit.dvA * 0.006));
-            if (hit.closing > 110) this.pushEvent(`TRAFİK ÇARPIŞMASI! +${pts}`, 'gold');
+            this.addShake(Math.min(0.28, 0.07 + hit.dvA * 0.0014), Math.min(6.2, 1.6 + hit.dvA * 0.022));
+            this.kerbJolt = Math.min(1, this.kerbJolt + Math.min(0.85, hit.dvA * 0.006));
             const dmg = this.ownCrashDamage(hit.dvA, hit.fault, false);
             if (dmg > 0 && this.invulnTimer <= 0) {
               this.applyPlayerDamage(dmg);
               this.invulnTimer = 0.28;
+            }
+            if (car.hp <= 0 || hit.closing > 185) {
+              // TOTAL VEHICLE SHATTER — car blows apart into flying panels, doors, hood, engine & detached bouncing wheels!
+              const pts = Math.round((260 + hit.closing * 0.7) * this.combo);
+              this.score += pts;
+              this.nitro = Math.min(100, this.nitro + 16);
+              this.shatterCar(car.x, car.y, car.vx + this.pvx * 0.35, car.vy + this.pvy * 0.35, car.color, car.kind, true);
+              this.entityGroup.remove(car.rig.root);
+              this.traffic.splice(i, 1);
+              this.spawnOneTrafficCar(false);
+              this.pushEvent(`ARAÇ PARÇALANDI! +${pts}`, 'gold');
+              this.face('smash', 0.9);
+              this.addHitStop(0.028);
+              continue;
+            } else {
+              // STAGE 1 BREAK-APART: doors, bumpers, hood & a wheel rip off and fly across the street!
+              const pts = Math.round((75 + hit.closing * 0.55) * this.combo);
+              this.score += pts;
+              arcadeSound.playCrash(hit.closing > 110);
+              arcadeSound.playGlass();
+              this.fx.sparks(c.cx, c.cy, 5, Math.min(28, hit.closing * 0.1));
+              this.fx.sprite('glow', c.cx, c.cy, 6, 0, 0, 0, 30, 0.18, 0xffd8a0);
+              this.shedCarParts(c.cx, c.cy, car.vx + c.nx * 65, car.vy + c.ny * 65, car.color, hit.closing > 100 ? 4 : 2);
+              if (hit.closing > 105) this.pushEvent(`ARAÇ DAĞILDI! +${pts}`, 'gold');
             }
           } else if (hit.closing > 12) {
             this.fx.sparks(c.cx, c.cy, 4, 4);
@@ -1499,37 +1607,88 @@ export class StackDriftEngine {
     }
   }
 
-  // ───────────────────────────── Streaming city (Velocity-leading 5x5 grid — zero road pop-in!) ─────────────────────────────
-  private streamChunks() {
-    const leadX = this.px + Math.cos(this.pAngle) * 190;
-    const leadY = this.py + Math.sin(this.pAngle) * 190;
-    const pcx = Math.floor(leadX / BLOCK_SIZE);
-    const pcy = Math.floor(leadY / BLOCK_SIZE);
-    const r = Math.max(2, this.profile.gridRadius);
+  // ───────────────────────────── AAA Two-Ring (7x7 Horizon + 5x5 Full) Hysteresis LRU Streaming ─────────────────────────────
+  private streamChunks(immediate = false) {
+    // Hysteresis deadband (±0.62 blocks): prevents chunk thrashing/flickering while drifting near block boundaries!
+    const rawCx = Math.floor(this.px / BLOCK_SIZE);
+    const rawCy = Math.floor(this.py / BLOCK_SIZE);
+    if (!this.streamInit) {
+      this.streamCx = rawCx;
+      this.streamCy = rawCy;
+      this.streamInit = true;
+    } else {
+      const centerX = (this.streamCx + 0.5) * BLOCK_SIZE;
+      const centerY = (this.streamCy + 0.5) * BLOCK_SIZE;
+      if (Math.abs(this.px - centerX) > BLOCK_SIZE * 0.62) this.streamCx = rawCx;
+      if (Math.abs(this.py - centerY) > BLOCK_SIZE * 0.62) this.streamCy = rawCy;
+    }
+    const pcx = this.streamCx;
+    const pcy = this.streamCy;
+    const fullR = 2; // 5x5 = 25 full-detail city blocks around the player
+    const horizonR = 3; // 7x7 = 49 continuous blocks (roads + skyline buildings reach 1,890+ units past fogFar!)
+
     const needed = new Set<string>();
     const livingNeeded = new Set<string>();
     const orderedOffsets: [number, number][] = [];
-    for (let dx = -r; dx <= r; dx++) {
-      for (let dy = -r; dy <= r; dy++) orderedOffsets.push([dx, dy]);
+    for (let dx = -horizonR; dx <= horizonR; dx++) {
+      for (let dy = -horizonR; dy <= horizonR; dy++) orderedOffsets.push([dx, dy]);
     }
-    // Mount & populate the player's own cell FIRST so immediate roads are always swarming!
+    // Mount closest cells first so immediate streets & horizon always populate instantaneously
     orderedOffsets.sort((a, b) => a[0] * a[0] + a[1] * a[1] - (b[0] * b[0] + b[1] * b[1]));
+
+    let upgradeBudget = immediate ? 99 : 3;
     for (const [dx, dy] of orderedOffsets) {
       const cx = pcx + dx;
       const cy = pcy + dy;
       const key = `${cx},${cy}`;
+      const wantFull = Math.abs(dx) <= fullR && Math.abs(dy) <= fullR;
       needed.add(key);
       if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1) livingNeeded.add(key);
-      if (!this.cells.has(key)) this.mountCell(cx, cy, key);
+
+      let rt = this.cells.get(key);
+      if (!rt) {
+        const cached = this.cellCache.get(key);
+        if (cached) {
+          // Instant 0.01ms LRU cache restore — ZERO rebuild stutter, ZERO pop-in!
+          rt = cached;
+          rt.group.visible = true;
+          this.cells.set(key, rt);
+        } else {
+          // Mount lightweight horizon shell (road + buildings + ramps) immediately; full detail if within budget!
+          const buildFullNow = wantFull && upgradeBudget > 0;
+          if (buildFullNow) upgradeBudget--;
+          rt = this.mountCell(cx, cy, key, buildFullNow);
+          this.cellCache.set(key, rt);
+        }
+      }
+      rt.lastUsedFrame = this.frameNo;
+      if (wantFull && rt.detailLevel !== 'full' && upgradeBudget > 0) {
+        this.upgradeCellToFull(rt);
+        upgradeBudget--;
+      }
     }
+
+    // Move out-of-range cells to warm LRU cache (hidden, NOT immediately destroyed -> zero boundary GC freeze!)
     for (const [key, rt] of this.cells.entries()) {
       if (!needed.has(key)) {
-        this.worldGroup.remove(rt.group);
-        disposeUncached(rt.group);
+        rt.group.visible = false;
         this.cells.delete(key);
         this.collapses = this.collapses.filter((c) => c.rt !== rt);
       }
     }
+    // Evict oldest inactive LRU cached cells only above 76 total cells
+    if (this.cellCache.size > 76) {
+      const inactive = [...this.cellCache.entries()]
+        .filter(([k]) => !this.cells.has(k))
+        .sort((a, b) => a[1].lastUsedFrame - b[1].lastUsedFrame);
+      while (this.cellCache.size > 72 && inactive.length > 0) {
+        const [evictKey, evictRt] = inactive.shift()!;
+        this.worldGroup.remove(evictRt.group);
+        disposeUncached(evictRt.group);
+        this.cellCache.delete(evictKey);
+      }
+    }
+
     for (const key of [...this.livingCells]) {
       if (!livingNeeded.has(key)) this.livingCells.delete(key);
     }
@@ -1547,16 +1706,10 @@ export class StackDriftEngine {
     }
   }
 
-  private mountCell(cx: number, cy: number, key: string) {
+  private mountCell(cx: number, cy: number, key: string, full: boolean): CellRuntime {
     const cell = generateCityCell(cx, cy);
     const group = new THREE.Group();
     group.add(buildDistrictGroundBlock(cell.district, cx, cy));
-
-    let fountainMesh: THREE.Group | null = null;
-    if (cell.hasFountain && !this.collectedIds.has(`fnt_${cx}_${cy}`)) {
-      fountainMesh = buildFountainMesh(cell.fountainX, cell.fountainY, groundHeightAt(cell.fountainX, cell.fountainY));
-      group.add(fountainMesh);
-    } else if (cell.hasFountain) cell.fountainDestroyed = true;
 
     const buildingMeshes = new Map<string, THREE.Group>();
     for (const b of cell.buildings) {
@@ -1569,70 +1722,107 @@ export class StackDriftEngine {
       group.add(m);
       buildingMeshes.set(b.id, m);
     }
+    for (const r of cell.ramps) group.add(buildRampMesh(r.x, r.y, r.angle));
 
-    const treeMeshes = new Map<string, THREE.Group>();
+    const midGroup = new THREE.Group();
+    const clutterGroup = new THREE.Group();
+    group.add(midGroup, clutterGroup);
+
+    const rt: CellRuntime = {
+      key,
+      cell,
+      group,
+      midGroup,
+      clutterGroup,
+      detailLevel: 'horizon',
+      lastUsedFrame: this.frameNo,
+      fountainMesh: null,
+      buildingMeshes,
+      treeMeshes: new Map(),
+      lampMeshes: new Map(),
+      coinMeshes: new Map(),
+      smashMeshes: new Map(),
+      parkedRigs: new Map(),
+      hydrantMeshes: new Map(),
+      barrelMeshes: new Map(),
+      medkitMeshes: new Map(),
+      trafficLights: [],
+    };
+    if (full) this.upgradeCellToFull(rt);
+    this.worldGroup.add(group);
+    this.cells.set(key, rt);
+    return rt;
+  }
+
+  private upgradeCellToFull(rt: CellRuntime) {
+    if (rt.detailLevel === 'full') return;
+    rt.detailLevel = 'full';
+    const { cell, group, midGroup, clutterGroup } = rt;
+    const { cx, cy } = cell;
+
+    if (cell.hasFountain && !this.collectedIds.has(`fnt_${cx}_${cy}`)) {
+      rt.fountainMesh = buildFountainMesh(cell.fountainX, cell.fountainY, groundHeightAt(cell.fountainX, cell.fountainY));
+      midGroup.add(rt.fountainMesh);
+    } else if (cell.hasFountain) cell.fountainDestroyed = true;
+
     for (const t of cell.trees) {
       if (this.collectedIds.has(t.id)) {
         t.hit = true;
         continue;
       }
       const m = buildTreeMesh(t.x, t.y, t.kind, t.scale, groundHeightAt(t.x, t.y));
-      group.add(m);
-      treeMeshes.set(t.id, m);
+      midGroup.add(m);
+      rt.treeMeshes.set(t.id, m);
     }
 
-    const lampMeshes = new Map<string, THREE.Group>();
     for (const l of cell.lamps) {
       if (this.collectedIds.has(l.id)) {
         l.hit = true;
         continue;
       }
       const m = buildStreetLampMesh(l.x, l.y, l.rot, groundHeightAt(l.x, l.y));
-      group.add(m);
-      lampMeshes.set(l.id, m);
+      midGroup.add(m);
+      rt.lampMeshes.set(l.id, m);
     }
 
-    for (const r of cell.ramps) group.add(buildRampMesh(r.x, r.y, r.angle));
-
-    const trafficLights: CellRuntime['trafficLights'] = [];
     for (const tl of cell.trafficLights) {
       if (this.collectedIds.has(tl.id)) {
         tl.hit = true;
         continue;
       }
       const rig = buildTrafficLightRig(tl.x, tl.y, tl.rot, groundHeightAt(tl.x, tl.y));
-      group.add(rig.group);
-      trafficLights.push({ prop: tl, rig, axis: Math.abs(Math.cos(tl.rot)) > 0.5 ? 'y' : 'x' });
+      clutterGroup.add(rig.group);
+      rt.trafficLights.push({ prop: tl, rig, axis: Math.abs(Math.cos(tl.rot)) > 0.5 ? 'y' : 'x' });
     }
 
-    const coinMeshes = new Map<string, THREE.Mesh>();
     for (const c of cell.coins) {
       if (this.collectedIds.has(c.id)) continue;
       const m = buildCoinMesh(c.x, c.y);
       m.position.y += groundHeightAt(c.x, c.y);
-      group.add(m);
-      coinMeshes.set(c.id, m);
+      clutterGroup.add(m);
+      rt.coinMeshes.set(c.id, m);
     }
 
-    const smashMeshes = new Map<string, THREE.Group>();
     for (const sp of cell.smashProps) {
       const m = buildSmashPropMesh(sp.kind, sp.x, sp.y, sp.rot, sp.accentColor, groundHeightAt(sp.x, sp.y));
       setShadows(m, false, false);
-      group.add(m);
-      smashMeshes.set(sp.id, m);
+      clutterGroup.add(m);
+      rt.smashMeshes.set(sp.id, m);
     }
 
-    const parkedRigs = new Map<string, CarRig>();
     for (const pc of cell.parkedCars) {
+      if (pc.shattered || this.collectedIds.has(pc.id)) {
+        pc.shattered = true;
+        continue;
+      }
       const rig = buildTrafficCar(pc.kind, pc.color);
       setShadows(rig.root, false, false);
       rig.root.position.set(pc.x, getTerrainHeight(pc.x, pc.y), pc.y);
       this.alignToTerrain(rig.root, pc.x, pc.y, pc.angle);
-      group.add(rig.root);
-      parkedRigs.set(pc.id, rig);
+      clutterGroup.add(rig.root);
+      rt.parkedRigs.set(pc.id, rig);
     }
 
-    const hydrantMeshes = new Map<string, THREE.Group>();
     for (const h of cell.hydrants) {
       if (this.collectedIds.has(h.id)) {
         h.smashed = true;
@@ -1640,11 +1830,10 @@ export class StackDriftEngine {
       }
       const m = buildHydrantMesh(h.x, h.y, groundHeightAt(h.x, h.y));
       setShadows(m, false, false);
-      group.add(m);
-      hydrantMeshes.set(h.id, m);
+      clutterGroup.add(m);
+      rt.hydrantMeshes.set(h.id, m);
     }
 
-    const barrelMeshes = new Map<string, THREE.Group>();
     for (const br of cell.barrels) {
       if (this.collectedIds.has(br.id)) {
         br.exploded = true;
@@ -1652,11 +1841,10 @@ export class StackDriftEngine {
       }
       const m = buildBarrelMesh(br.x, br.y, br.isGasPump, groundHeightAt(br.x, br.y));
       setShadows(m, false, false);
-      group.add(m);
-      barrelMeshes.set(br.id, m);
+      clutterGroup.add(m);
+      rt.barrelMeshes.set(br.id, m);
     }
 
-    const medkitMeshes = new Map<string, THREE.Group>();
     for (const mk of cell.medkits) {
       if (this.collectedIds.has(mk.id)) {
         mk.collected = true;
@@ -1666,14 +1854,8 @@ export class StackDriftEngine {
       setShadows(m, false, false);
       m.position.y = groundHeightAt(mk.x, mk.y);
       group.add(m);
-      medkitMeshes.set(mk.id, m);
+      rt.medkitMeshes.set(mk.id, m);
     }
-
-    this.worldGroup.add(group);
-    this.cells.set(key, {
-      key, cell, group, fountainMesh, buildingMeshes, treeMeshes, lampMeshes, coinMeshes, smashMeshes,
-      parkedRigs, hydrantMeshes, barrelMeshes, medkitMeshes, trafficLights,
-    });
   }
 
   private spawnLivingForCell(rt: CellRuntime) {
@@ -1776,7 +1958,7 @@ export class StackDriftEngine {
           this.collectedIds.add(other.id);
           const m = rt.barrelMeshes.get(other.id);
           if (m) {
-            rt.group.remove(m);
+            m.parent?.remove(m);
             rt.barrelMeshes.delete(other.id);
           }
           chain.push({ x: other.x, y: other.y });
@@ -1896,15 +2078,337 @@ export class StackDriftEngine {
     }
   }
 
-  private wreckPoliceAtIndex(i: number, label = 'POLİS PATLADI! +350') {
-    const cop = this.police[i];
-    const gy = getTerrainHeight(cop.x, cop.y);
-    this.fx.explosion(cop.x, cop.y, gy + 6, true);
-    this.flash(cop.x, cop.y, gy + 18, 1.3);
+  private ensureCarPartGeos() {
+    if (this.carPartGeos) return this.carPartGeos;
+    const wheel = new THREE.CylinderGeometry(2.3, 2.3, 2.0, 12);
+    wheel.rotateX(Math.PI / 2);
+    this.carPartGeos = {
+      panel: new THREE.BoxGeometry(5.8, 0.55, 4.0),
+      hood: new THREE.BoxGeometry(6.4, 0.5, 5.8),
+      bumper: new THREE.BoxGeometry(1.7, 1.35, 8.2),
+      wheel,
+      engine: new THREE.BoxGeometry(3.8, 2.8, 3.6),
+    };
+    return this.carPartGeos;
+  }
+
+  /** Tears flying charred doors, hoods, bumpers & detached rubber wheels off a struck car! */
+  private shedCarParts(x: number, y: number, baseVx: number, baseVy: number, bodyColor: number, count: number) {
+    const geos = this.ensureCarPartGeos();
+    const gy = getTerrainHeight(x, y);
+    const kinds = ['panel', 'hood', 'bumper', 'wheel', 'engine'] as const;
+    const charredBody = new THREE.Color(bodyColor).multiplyScalar(0.56);
+    for (let i = 0; i < count; i++) {
+      if (this.carParts.length >= 36) {
+        const old = this.carParts.shift()!;
+        this.entityGroup.remove(old.mesh);
+        (old.mesh.material as THREE.Material).dispose();
+      }
+      const k = kinds[i % kinds.length];
+      const isWheel = k === 'wheel';
+      const col = isWheel ? 0x12151c : k === 'engine' ? 0x333840 : k === 'bumper' ? 0x1a2029 : charredBody;
+      const mat = new THREE.MeshStandardMaterial({
+        color: col,
+        roughness: isWheel ? 0.88 : 0.48,
+        metalness: isWheel ? 0.12 : 0.58,
+      });
+      const mesh = new THREE.Mesh(geos[k], mat);
+      const a = Math.random() * Math.PI * 2;
+      const sp = 42 + Math.random() * 115;
+      const px = x + (Math.random() - 0.5) * 10;
+      const py = y + (Math.random() - 0.5) * 10;
+      const pz = gy + 4 + Math.random() * 6;
+      mesh.position.set(px, pz, py);
+      mesh.rotation.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+      this.entityGroup.add(mesh);
+      this.carParts.push({
+        mesh,
+        x: px,
+        y: py,
+        z: pz,
+        vx: baseVx * 0.55 + Math.cos(a) * sp,
+        vy: baseVy * 0.55 + Math.sin(a) * sp,
+        vz: 48 + Math.random() * 105,
+        rx: (Math.random() - 0.5) * 11,
+        ry: (Math.random() - 0.5) * 11,
+        rz: (Math.random() - 0.5) * 11,
+        life: 0,
+        maxLife: 4.5 + Math.random() * 2.5,
+        radius: isWheel ? 2.5 : 1.6,
+        isWheel,
+      });
+    }
+  }
+
+  /** Total car shatter: blasts any vehicle into flying car panels, wheels, glass shower, fireball & charred scorch! */
+  private shatterCar(x: number, y: number, baseVx: number, baseVy: number, bodyColor: number, kind: VehicleKind, bigExplosion = true) {
+    const gy = getTerrainHeight(x, y);
+    const pieceCount = kind === 'bus' || kind === 'swat' ? 12 : 9;
+    this.shedCarParts(x, y, baseVx, baseVy, bodyColor, pieceCount);
+    this.fx.explosion(x, y, gy + 6, bigExplosion);
+    this.flash(x, y, gy + 16, 1.15);
+    this.fx.sparks(x, y, gy + 6, 32);
+    this.fx.decal('scorch', x, y, 22, 22, Math.random() * Math.PI, 0x121010);
     for (let k = 0; k < this.fx.n(14); k++) {
       const a = Math.random() * Math.PI * 2;
-      this.fx.chunk(cop.x, cop.y, gy + 8, Math.cos(a) * 160, Math.sin(a) * 160, 120 + Math.random() * 140, k % 3 === 0 ? 0x3b4048 : 0x141820, 1.3 + Math.random() * 1.9);
+      const sp = 75 + Math.random() * 135;
+      this.fx.chunk(
+        x, y, gy + 7,
+        baseVx * 0.4 + Math.cos(a) * sp,
+        baseVy * 0.4 + Math.sin(a) * sp,
+        70 + Math.random() * 135,
+        k % 3 === 0 ? 0x7da2bf : k % 2 === 0 ? bodyColor : 0x1c2028,
+        1.0 + Math.random() * 1.8
+      );
     }
+    arcadeSound.playExplosion(bigExplosion ? 1.05 : 0.78);
+    arcadeSound.playGlass();
+    arcadeSound.playCrash(true);
+  }
+
+  private updateCarParts(dt: number) {
+    const g = 9.81 * UNITS_PER_M * 1.5;
+    for (let i = this.carParts.length - 1; i >= 0; i--) {
+      const p = this.carParts[i];
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        this.entityGroup.remove(p.mesh);
+        (p.mesh.material as THREE.Material).dispose();
+        this.carParts.splice(i, 1);
+        continue;
+      }
+      p.vz -= g * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      const floor = getTerrainHeight(p.x, p.y) + p.radius;
+      if (p.z <= floor) {
+        p.z = floor;
+        p.vz = Math.abs(p.vz) > 16 ? -p.vz * (p.isWheel ? 0.56 : 0.34) : 0;
+        const drag = Math.pow(p.isWheel ? 0.58 : 0.24, dt);
+        p.vx *= drag;
+        p.vy *= drag;
+        p.rx *= drag;
+        p.ry *= drag;
+        p.rz *= drag;
+      }
+      p.mesh.position.set(p.x, p.z, p.y);
+      // Hide any debris shard momentarily passing inside the chase camera lens sphere so it never fills the screen!
+      const camDx = p.x - this.camera.position.x;
+      const camDy = p.z - this.camera.position.y;
+      const camDz = p.y - this.camera.position.z;
+      p.mesh.visible = camDx * camDx + camDy * camDy + camDz * camDz > 196;
+      p.mesh.rotation.x += p.rx * dt;
+      p.mesh.rotation.y += p.ry * dt;
+      p.mesh.rotation.z += p.rz * dt;
+      if (p.life < 1.8 && Math.random() < dt * 5) {
+        this.fx.sprite('smoke', p.x, p.y, p.z + 1, (Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8, 16, 6.5, 0.75, 0x26262a, -4);
+      }
+    }
+  }
+
+  private clearLensGore() {
+    for (const g of this.lensGore) this.lensGoreGroup.remove(g.obj);
+    this.lensGore = [];
+  }
+
+  /**
+   * 100% REAL 3D CAMERA-LENS GORE:
+   * Launches REAL 3D severed human limbs (`buildGorePiece` — actual GLB head/arm/hand/leg),
+   * sculpted multi-part 3D anatomical organs (`heart`, `brain`, `intestine`, `eye`, `lung`, `liver`, `bone`),
+   * AND glossy 3D wet liquid blood globules straight from the impact into the camera glass (z = -11 -> -2.55),
+   * where they slap flat in 3D PBR lighting and slowly ooze/slide down the lens! ZERO 2D flat stickers!
+   */
+  private addScreenGore(model: HumanModel, kmh: number, extreme: boolean, gory: boolean) {
+    if (this.settings.violence === 'clean') return;
+    const zLens = -2.35;
+    const halfH = Math.abs(zLens) * Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
+    const halfW = halfH * Math.max(0.48, this.camera.aspect);
+
+    // Frame the screen perimeter cleanly (avoiding center driving lane & corner HUD clusters)
+    const pickLensPos = (forLimb: boolean): [number, number] => {
+      const zone = Math.random();
+      if (zone < 0.36) {
+        // Left windshield edge (clear of road center & top score HUD)
+        return [-(0.52 + Math.random() * (forLimb ? 0.32 : 0.38)) * halfW, (-0.28 + Math.random() * 0.64) * halfH];
+      }
+      if (zone < 0.72) {
+        // Right windshield edge (clear of road center & bottom pedals)
+        return [(0.52 + Math.random() * (forLimb ? 0.32 : 0.38)) * halfW, (-0.18 + Math.random() * 0.7) * halfH];
+      }
+      if (zone < 0.88) {
+        // Upper brow flanking the pixel driver portrait
+        const side = Math.random() < 0.5 ? -1 : 1;
+        return [side * (0.34 + Math.random() * 0.42) * halfW, (0.54 + Math.random() * 0.28) * halfH];
+      }
+      // Lower flanking edges (never blocking car rear)
+      const side = Math.random() < 0.5 ? -1 : 1;
+      return [side * (0.42 + Math.random() * 0.32) * halfW, -(0.46 + Math.random() * 0.26) * halfH];
+    };
+
+    const launchOntoLens = (
+      obj: THREE.Object3D,
+      lx: number,
+      ly: number,
+      zOff: number,
+      baseScale: number,
+      zFlatten: number,
+      slideSpeed: number,
+      maxAge: number
+    ) => {
+      obj.traverse((o) => {
+        o.frustumCulled = false;
+        o.castShadow = false;
+        o.renderOrder = 100;
+      });
+      const startX = lx * 0.35;
+      const startY = ly * 0.35 - 0.85;
+      const startZ = -9.5 - Math.random() * 3.0;
+      obj.position.set(startX, startY, startZ);
+      obj.scale.setScalar(baseScale);
+      this.lensGoreGroup.add(obj);
+      this.lensGore.push({
+        obj,
+        startX,
+        startY,
+        startZ,
+        x: lx,
+        y: ly,
+        z: zLens + zOff,
+        baseScale,
+        zFlatten,
+        age: 0,
+        flyDur: 0.13 + Math.random() * 0.08,
+        maxAge,
+        slideSpeed,
+        rotZSpeed: (Math.random() - 0.5) * 0.25,
+      });
+    };
+
+    // 1. REAL 3D SEVERED HUMAN LIMBS torn straight off the hit pedestrian's actual GLB mesh!
+    const limbPools: GoreSegment[][] = [
+      ['head'],
+      ['upperArmL', 'foreArmL'],
+      ['upperArmR', 'foreArmR'],
+      ['foreArmL'],
+      ['foreArmR'],
+      ['thighL', 'shinL'],
+      ['thighR', 'shinR'],
+      ['shinL'],
+      ['shinR'],
+    ];
+    const limbCount = extreme ? (gory || kmh > 50 ? 2 : 1) : 1;
+    for (let i = 0; i < limbCount; i++) {
+      const segs = limbPools[Math.floor(Math.random() * limbPools.length)];
+      const piece = realisticAssets.buildGorePiece(model, segs);
+      if (!piece) continue;
+      const [lx, ly] = pickLensPos(true);
+      const isHead = segs[0] === 'head';
+      const baseScale = isHead ? 0.2 + Math.random() * 0.05 : 0.13 + Math.random() * 0.04;
+      piece.object.rotation.set(
+        (Math.random() - 0.5) * 0.65,
+        (Math.random() - 0.5) * 1.1,
+        (Math.random() - 0.5) * 2.0
+      );
+      launchOntoLens(piece.object, lx, ly, (Math.random() - 0.5) * 0.08, baseScale, 0.58, 0.24 + Math.random() * 0.14, 1.9 + Math.random() * 0.8);
+    }
+
+    // 2. REAL SCULPTED MULTI-PART 3D ANATOMICAL ORGANS (heart, brain, intestines, eyeball, lungs, liver, bone)
+    const organKinds: OrganKind[] = ['heart', 'intestine', 'brain', 'eye', 'lung', 'liver', 'bone', 'meat'];
+    const organCount = extreme ? (gory || kmh > 45 ? 2 : 1) : 1;
+    for (let i = 0; i < organCount; i++) {
+      const kind = organKinds[Math.floor(Math.random() * organKinds.length)];
+      const organObj = createOrganMesh(kind);
+      const [ox, oy] = pickLensPos(true);
+      const baseScale =
+        kind === 'intestine'
+          ? 0.15 + Math.random() * 0.04
+          : kind === 'eye'
+            ? 0.22 + Math.random() * 0.05
+            : kind === 'bone'
+              ? 0.16 + Math.random() * 0.04
+              : 0.17 + Math.random() * 0.05;
+      // Face eyeballs straight toward the camera (+Z) so iris/pupil & dangling optic nerve read gruesomely!
+      if (kind === 'eye') {
+        organObj.rotation.set((Math.random() - 0.5) * 0.28, (Math.random() - 0.5) * 0.35, (Math.random() - 0.5) * 0.6);
+      } else {
+        organObj.rotation.set((Math.random() - 0.5) * 1.1, (Math.random() - 0.5) * 1.2, (Math.random() - 0.5) * 2.0);
+      }
+      launchOntoLens(organObj, ox, oy, 0.05 + (Math.random() - 0.5) * 0.06, baseScale, 0.64, 0.26 + Math.random() * 0.16, 1.7 + Math.random() * 0.8);
+    }
+
+    // 3. REAL 3D GLOSSY DARK-CRIMSON LIQUID BLOOD DROPLETS splashing & running down the lens
+    const dropCount = extreme ? 7 : 4;
+    for (let i = 0; i < dropCount; i++) {
+      const drop = createBloodGlobuleMesh();
+      const [bx, by] = pickLensPos(false);
+      drop.rotation.set((Math.random() - 0.5) * 0.25, (Math.random() - 0.5) * 0.25, (Math.random() - 0.5) * 0.45);
+      launchOntoLens(drop, bx, by, 0.1, 0.18 + Math.random() * 0.16, 0.38, 0.34 + Math.random() * 0.22, 1.5 + Math.random() * 0.8);
+    }
+
+    // Cap active 3D lens pieces cleanly for crisp visibility & locked 60 FPS
+    while (this.lensGore.length > 14) {
+      const old = this.lensGore.shift()!;
+      this.lensGoreGroup.remove(old.obj);
+    }
+  }
+
+  private updateLensGore(dt: number) {
+    if (!this.lensGore.length) return;
+    const rainMul = this.settings.atmosphere === 'rain' ? 2.2 : 1.0;
+    for (let i = this.lensGore.length - 1; i >= 0; i--) {
+      const g = this.lensGore[i];
+      g.age += dt * rainMul;
+      if (g.age < g.flyDur) {
+        // Real 3D ballistic flight straight from the road impact into the camera lens!
+        const t = g.age / g.flyDur;
+        const ease = 1 - (1 - t) * (1 - t);
+        g.obj.position.set(
+          THREE.MathUtils.lerp(g.startX, g.x, ease),
+          THREE.MathUtils.lerp(g.startY, g.y, ease),
+          THREE.MathUtils.lerp(g.startZ, g.z, ease)
+        );
+        g.obj.rotation.x += 5.5 * dt;
+        g.obj.rotation.z += g.rotZSpeed * 4 * dt;
+        g.obj.scale.setScalar(g.baseScale);
+      } else {
+        // Slapped flat onto the glass, slides briskly down & peels off cleanly in ~2s!
+        const stuckT = g.age - g.flyDur;
+        const slapK = stuckT < 0.1 ? 1.28 - (stuckT / 0.1) * 0.28 : 1.0;
+        const rem = g.maxAge - g.age;
+        const peelDrop = rem < 0.5 ? 1 + (0.5 - rem) * 14.0 : 1;
+        const exitK = rem < 0.35 ? Math.max(0.01, rem / 0.35) : 1;
+        g.y -= g.slideSpeed * peelDrop * dt * rainMul;
+        g.obj.position.set(g.x, g.y, g.z);
+        g.obj.rotation.z += g.rotZSpeed * dt;
+        g.obj.scale.set(g.baseScale * slapK * exitK, g.baseScale * slapK * exitK, g.baseScale * g.zFlatten * slapK * exitK);
+      }
+      if (g.age >= g.maxAge || g.y < -2.4) {
+        this.lensGoreGroup.remove(g.obj);
+        this.lensGore.splice(i, 1);
+      }
+    }
+  }
+
+  private updateScreenSplatters(dt: number) {
+    this.updateLensGore(dt);
+    if (!this.screenSplatters.length) return;
+    const rainMul = this.settings.atmosphere === 'rain' ? 2.4 : 1.0;
+    for (let i = this.screenSplatters.length - 1; i >= 0; i--) {
+      const s = this.screenSplatters[i];
+      s.slidePx += s.slideSpeed * dt * rainMul;
+      s.dripPx = Math.min(200, s.dripPx + s.slideSpeed * 1.2 * dt * rainMul);
+      s.alpha -= s.fadeRate * dt * rainMul;
+      if (s.alpha <= 0.02 || s.slidePx > 280) {
+        this.screenSplatters.splice(i, 1);
+      }
+    }
+  }
+
+  private wreckPoliceAtIndex(i: number, label = 'POLİS PATLADI! +350') {
+    const cop = this.police[i];
+    const col = cop.kind === 'swat' ? 0x1e293b : 0xf1f5f9;
+    this.shatterCar(cop.x, cop.y, cop.vx + this.pvx * 0.3, cop.vy + this.pvy * 0.3, col, cop.kind, true);
     this.entityGroup.remove(cop.rig.root);
     this.police.splice(i, 1);
     this.wreckedPolice++;
@@ -1914,7 +2418,6 @@ export class StackDriftEngine {
     this.score += 350 * this.combo;
     this.nitro = Math.min(100, this.nitro + 24);
     this.bumpCombo();
-    arcadeSound.playExplosion(1.1);
     this.addHitStop(0.036);
     this.pushEvent(label, 'gold');
     this.addShake(0.32, 7.5);
@@ -1966,10 +2469,14 @@ export class StackDriftEngine {
       this.goreImpact(lv, fromCar, force, kmh, impactAngle, v === 'extreme', pan);
     }
 
-    if (fromCar && v !== 'clean') {
-      this.bloodTireTimer = 9.0;
-      const big = v === 'extreme' ? 0.64 : 0.48;
+    const nearBlast = !fromCar && Math.hypot(lv.x - this.px, lv.y - this.py) < 165;
+    if ((fromCar || nearBlast) && v !== 'clean') {
+      if (fromCar) this.bloodTireTimer = 11.0;
+      const big = (v === 'extreme' ? 0.84 : v === 'high' ? 0.68 : 0.4) * (fromCar ? 1 : 0.55);
       this.splatterAlpha = Math.min(1, this.splatterAlpha + big);
+      const isGory = (lv.dead as string) === 'shredded' || (lv.severed?.size ?? 0) > 0;
+      const hitModel = this.crowd.getModelKey(lv.archetypeIdx);
+      this.addScreenGore(hitModel, fromCar ? kmh : 120, v === 'extreme', isGory);
     }
 
     this.splats++;
@@ -2175,7 +2682,8 @@ export class StackDriftEngine {
       this.speak('cruising', false);
     }
     if (this.bloodTireTimer > 0) this.bloodTireTimer -= dt;
-    if (this.splatterAlpha > 0) this.splatterAlpha = Math.max(0, this.splatterAlpha - dt * (this.settings.atmosphere === 'rain' ? 0.3 : 0.12));
+    if (this.splatterAlpha > 0) this.splatterAlpha = Math.max(0, this.splatterAlpha - dt * (this.settings.atmosphere === 'rain' ? 0.72 : 0.38));
+    this.updateScreenSplatters(dt);
     if (this.shakeTime > 0) this.shakeTime -= dt;
 
     this.updateWanted(dt);
@@ -2454,12 +2962,13 @@ export class StackDriftEngine {
     }
   }
 
-  /** Ambient animation that runs in every phase: signals, pickups, geysers, rain, birds. */
+  /** Ambient animation that runs in every phase: signals, pickups, geysers, rain, shattered car parts. */
   private updateWorldAnimations(dt: number) {
     this.updateGore(dt);
+    this.updateCarParts(dt);
     const xs = this.signalState('x');
     const ys = this.signalState('y');
-    const carCull = this.settings.cameraMode === 'isometric' ? 1200 : 1150;
+    const carCull = this.settings.cameraMode === 'isometric' ? 1400 : 1350;
     const camX = this.camera.position.x;
     const camZ = this.camera.position.z;
     this.camera.getWorldDirection(this.tmpV);
@@ -2468,91 +2977,42 @@ export class StackDriftEngine {
     const cfLen = Math.hypot(cfx, cfz) || 1;
     const fxCam = cfx / cfLen;
     const fzCam = cfz / cfLen;
-    // Generous wide-angle visibility cone (-0.35 = only culls objects well behind camera; zero side/edge pop-in!)
-    const inView = (wx: number, wy: number, maxD: number) => {
-      const dx = wx - camX;
-      const dz = wy - camZ;
-      const d = Math.hypot(dx, dz);
-      if (d > maxD) return false;
-      if (d < 180 || this.settings.cameraMode === 'isometric') return true;
-      return (dx * fxCam + dz * fzCam) / d > -0.35;
-    };
     for (const t of this.traffic) this.carLod(t.rig, Math.hypot(t.x - camX, t.y - camZ), carCull);
-    for (const p of this.police) this.carLod(p.rig, Math.hypot(p.x - camX, p.y - camZ), carCull + 180);
+    for (const p of this.police) this.carLod(p.rig, Math.hypot(p.x - camX, p.y - camZ), carCull + 200);
+    const pcxNow = Math.floor(this.px / BLOCK_SIZE);
+    const pcyNow = Math.floor(this.py / BLOCK_SIZE);
     for (const rt of this.cells.values()) {
       const cellCenterX = rt.cell.cx * BLOCK_SIZE + BLOCK_SIZE * 0.5;
       const cellCenterZ = rt.cell.cy * BLOCK_SIZE + BLOCK_SIZE * 0.5;
       const cdx = cellCenterX - camX;
       const cdz = cellCenterZ - camZ;
       const cDist = Math.hypot(cdx, cdz);
-      // Keep full 5×5 view distance mounted & visible well past fog horizon; only skip cells solidly behind camera!
+      // 3-Tier AAA Culling: ALL 49 (7x7) blocks draw roads & buildings ahead; inner 3x3 draws full street clutter -> ~260 DC @ 60 FPS!
       const cellVisible =
         cDist < 2200 &&
-        (cDist < 780 || this.settings.cameraMode === 'isometric' || (cdx * fxCam + cdz * fzCam) / cDist > -0.4);
+        (cDist < 600 || this.settings.cameraMode === 'isometric' || (cdx * fxCam + cdz * fzCam) / cDist > -0.22);
       rt.group.visible = cellVisible;
-      if (!cellVisible) continue;
+      if (!cellVisible || rt.detailLevel !== 'full') continue;
+      const inInner = Math.abs(rt.cell.cx - pcxNow) <= 1 && Math.abs(rt.cell.cy - pcyNow) <= 1;
+      rt.midGroup.visible = inInner || cDist < 940;
+      rt.clutterGroup.visible = inInner || cDist < 660;
 
-      for (const b of rt.cell.buildings) {
-        const bm = rt.buildingMeshes.get(b.id);
-        if (bm) bm.visible = inView(b.x, b.y, 1750 + Math.max(b.halfW, b.halfH));
-      }
-      for (const pc of rt.cell.parkedCars) {
-        const rig = rt.parkedRigs.get(pc.id);
-        if (rig) {
-          const vis = inView(pc.x, pc.y, 960);
-          rig.root.visible = vis;
-        }
-      }
-      for (const l of rt.cell.lamps) {
-        const lm = rt.lampMeshes.get(l.id);
-        if (lm && !l.hit) lm.visible = inView(l.x, l.y, 920);
-      }
-      for (const t of rt.cell.trees) {
-        const tm = rt.treeMeshes.get(t.id);
-        if (tm && !t.hit) tm.visible = inView(t.x, t.y, 1050);
-      }
-      for (const h of rt.cell.hydrants) {
-        const hm = rt.hydrantMeshes.get(h.id);
-        if (hm) hm.visible = inView(h.x, h.y, 680);
-      }
-      for (const br of rt.cell.barrels) {
-        const bm = rt.barrelMeshes.get(br.id);
-        if (bm) bm.visible = inView(br.x, br.y, 760);
-      }
-      for (const sp of rt.cell.smashProps) {
-        const sm = rt.smashMeshes.get(sp.id);
-        if (sm && !sp.hit) {
-          const small = STREET_PROP_BODY[sp.kind][1] < 60;
-          sm.visible = inView(sp.x, sp.y, small ? 680 : 820);
-        }
-      }
       for (const c of rt.cell.coins) {
         const cm = rt.coinMeshes.get(c.id);
-        if (cm) {
-          const vis = inView(c.x, c.y, 850);
-          cm.visible = vis;
-          if (vis) cm.rotation.y += dt * 3.8;
-        }
+        if (cm) cm.rotation.y += dt * 3.8;
       }
       for (const mk of rt.cell.medkits) {
         const m = rt.medkitMeshes.get(mk.id);
         if (m) {
-          const vis = inView(mk.x, mk.y, 1100);
-          m.visible = vis;
-          if (vis) {
-            const spin = m.getObjectByName('spin');
-            if (spin) {
-              spin.rotation.y += dt * 2.4;
-              spin.position.y = 1.6 + Math.sin(this.elapsed * 4.5) * 1.6;
-            }
+          const spin = m.getObjectByName('spin');
+          if (spin) {
+            spin.rotation.y += dt * 2.4;
+            spin.position.y = 1.6 + Math.sin(this.elapsed * 4.5) * 1.6;
           }
         }
       }
       for (const tl of rt.trafficLights) {
         if (tl.prop.hit) continue;
-        const vis = inView(tl.prop.x, tl.prop.y, 920);
-        tl.rig.group.visible = vis;
-        if (!vis) continue;
         const s = tl.axis === 'x' ? xs : ys;
         tl.rig.redLamp.material = s === 'red' ? signalMats.redOn : signalMats.redOff;
         tl.rig.yellowLamp.material = s === 'yellow' ? signalMats.yellowOn : signalMats.yellowOff;
@@ -2568,8 +3028,14 @@ export class StackDriftEngine {
         if (h.smashed && h.geyserTimer > 0) {
           h.geyserTimer -= dt;
           this.fx.waterJet(h.x, h.y, groundHeightAt(h.x, h.y) + 3, 200);
-          // Driving through the jet washes the windshield
-          if (Math.hypot(this.px - h.x, this.py - h.y) < 26) this.splatterAlpha = Math.max(0, this.splatterAlpha - dt * 1.6);
+          // Driving through the jet washes blood & organs off the windshield
+          if (Math.hypot(this.px - h.x, this.py - h.y) < 24) {
+            this.splatterAlpha = Math.max(0, this.splatterAlpha - dt * 1.4);
+            if (this.splatterAlpha < 0.08) {
+              this.screenSplatters = [];
+              this.clearLensGore();
+            }
+          }
         }
       }
     }
@@ -3008,13 +3474,15 @@ export class StackDriftEngine {
         this.crime(12);
         this.collectedIds.add(`fnt_${cell.cx}_${cell.cy}`);
         if (rt.fountainMesh) {
-          rt.group.remove(rt.fountainMesh);
+          rt.fountainMesh.parent?.remove(rt.fountainMesh);
           rt.fountainMesh = null;
         }
         arcadeSound.playHydrant();
         arcadeSound.playCrash(true);
         this.addShake(0.24, 5.5);
         this.splatterAlpha = 0;
+        this.screenSplatters = [];
+        this.clearLensGore();
         const pts = 250 * this.combo;
         this.score += pts;
         this.pushEvent(`HAVUZ PARÇALANDI! +${pts}`, 'cyan');
@@ -3107,7 +3575,7 @@ export class StackDriftEngine {
           this.collectedIds.add(c.id);
           const m = rt.coinMeshes.get(c.id);
           if (m) {
-            rt.group.remove(m);
+            m.parent?.remove(m);
             rt.coinMeshes.delete(c.id);
           }
           this.runCoins++;
@@ -3131,7 +3599,6 @@ export class StackDriftEngine {
             rt.medkitMeshes.delete(mk.id);
           }
           this.hp = Math.min(this.maxHp, this.hp + 35);
-          this.splatterAlpha = 0;
           this.score += 200;
           arcadeSound.playHeal();
           this.pushEvent('TAMİR KİTİ! +35 HP', 'green');
@@ -3152,7 +3619,7 @@ export class StackDriftEngine {
           this.collectedIds.add(h.id);
           const m = rt.hydrantMeshes.get(h.id);
           if (m) {
-            rt.group.remove(m);
+            m.parent?.remove(m);
             rt.hydrantMeshes.delete(h.id);
           }
           this.splatterAlpha = Math.max(0, this.splatterAlpha - 0.7);
@@ -3172,7 +3639,7 @@ export class StackDriftEngine {
           this.collectedIds.add(br.id);
           const m = rt.barrelMeshes.get(br.id);
           if (m) {
-            rt.group.remove(m);
+            m.parent?.remove(m);
             rt.barrelMeshes.delete(br.id);
           }
           this.detonateBarrel(br.x, br.y);
@@ -3276,8 +3743,9 @@ export class StackDriftEngine {
         if (sp.hit) this.flyProp(sp, sm, dt, 9.81 * UNITS_PER_M * 1.4, sp.spin);
       }
 
-      // Parked cars: real rigid-body shunts (handbrake on, so they scrub to a halt quickly)
+      // Parked cars: real rigid-body shunts + 2-stage break-apart & total shattering into flying car parts!
       for (const pc of cell.parkedCars) {
+        if (pc.shattered) continue;
         const rig = rt.parkedRigs.get(pc.id);
         if (!rig) continue;
         const dist = Math.hypot(this.px - pc.x, this.py - pc.y);
@@ -3287,20 +3755,41 @@ export class StackDriftEngine {
             pc.spin = hit.spin;
             const c = hit.contact;
             if (hit.closing > 40) {
-              this.fx.sparks(c.cx, c.cy, 5, Math.min(20, hit.closing * 0.07));
-              this.addShake(Math.min(0.2, 0.05 + hit.dvA * 0.001), Math.min(4.5, 1.2 + hit.dvA * 0.018));
-              this.kerbJolt = Math.min(1, this.kerbJolt + Math.min(0.7, hit.dvA * 0.006));
-              arcadeSound.playCrash(hit.closing > 120);
+              const mult = (this.selectedCar.heavy ? 1.55 : 1.0) * (this.selectedCar.hasSpikes ? 1.35 : 1.0) * (this.nitroActive ? 1.65 : 1.0);
+              if (pc.hp === undefined) pc.hp = pc.kind === 'van' || pc.kind === 'suv' ? 95 : 70;
+              pc.hp -= Math.round(hit.closing * 0.72 * mult);
+              this.addShake(Math.min(0.24, 0.06 + hit.dvA * 0.0012), Math.min(5.2, 1.4 + hit.dvA * 0.02));
+              this.kerbJolt = Math.min(1, this.kerbJolt + Math.min(0.75, hit.dvA * 0.006));
               const dmg = this.ownCrashDamage(hit.dvA, hit.fault, false);
               if (dmg > 0 && this.invulnTimer <= 0) {
                 this.applyPlayerDamage(dmg);
                 this.invulnTimer = 0.28;
               }
-              if (!pc.hit) {
-                pc.hit = true;
-                this.crime(8);
-                this.score += 110 * this.combo;
-                arcadeSound.playGlass();
+              if (pc.hp <= 0 || hit.closing > 165) {
+                pc.shattered = true;
+                this.collectedIds.add(pc.id);
+                rt.clutterGroup.remove(rig.root);
+                rt.parkedRigs.delete(pc.id);
+                this.shatterCar(pc.x, pc.y, pc.vx + this.pvx * 0.35, pc.vy + this.pvy * 0.35, pc.color, pc.kind, true);
+                this.crime(14);
+                const pts = 240 * this.combo;
+                this.score += pts;
+                this.nitro = Math.min(100, this.nitro + 14);
+                this.bumpCombo();
+                this.pushEvent(`PARK ARAÇ PARÇALANDI! +${pts}`, 'gold');
+                this.face('smash', 0.85);
+                this.addHitStop(0.024);
+                continue;
+              } else {
+                this.fx.sparks(c.cx, c.cy, 5, Math.min(22, hit.closing * 0.08));
+                this.shedCarParts(c.cx, c.cy, pc.vx + c.nx * 55, pc.vy + c.ny * 55, pc.color, hit.closing > 95 ? 3 : 2);
+                arcadeSound.playCrash(hit.closing > 110);
+                if (!pc.hit) {
+                  pc.hit = true;
+                  this.crime(8);
+                  this.score += 110 * this.combo;
+                  arcadeSound.playGlass();
+                }
               }
             }
           }
@@ -3448,7 +3937,7 @@ export class StackDriftEngine {
         visCount++;
       }
 
-      if (collide && !airborne && lv.z < 12 && dist < 24) {
+      if (collide && this.pz < 9 && lv.z < 12 && dist < 38) {
         const c = Math.cos(this.pAngle);
         const sn = Math.sin(this.pAngle);
         const lx = (lv.x - this.px) * c + (lv.y - this.py) * sn;
@@ -4143,6 +4632,8 @@ export class StackDriftEngine {
         livingTotal: this.living.length,
         livingVisible: this.lastVisibleLiving,
         buildingsDestroyed: this.buildingsDestroyed,
+        lensGore: this.lensGore.length,
+        screenBlood: this.screenSplatters.length,
         hp: Math.round(this.hp),
         maxHp: this.maxHp,
         score: this.score,
@@ -4180,6 +4671,7 @@ export class StackDriftEngine {
       airborne: this.pz > 3,
       steerVisual: this.steerVisual,
       splatterAlpha: this.settings.violence === 'clean' ? 0 : this.splatterAlpha,
+      screenSplatters: this.settings.violence === 'clean' ? [] : this.screenSplatters.map((s) => ({ ...s })),
       checkpointDistM: cpDistM,
       checkpointRelAngle: relAngle,
       districtName: DISTRICT_LABELS[curDistrict],
