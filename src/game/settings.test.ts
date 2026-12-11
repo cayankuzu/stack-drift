@@ -7,7 +7,7 @@ import { BLOCK_SIZE, getTerrainHeight, groundHeightAt, HALF_ROAD, KERB_H } from 
 
 describe('settings & roster: Realistic PBR presets, volume, 12+ cars, 6 horror drivers', () => {
   it('maps Low/Medium/High Realistic PBR presets to wide 5x5 streaming + 60 FPS budgets and removes pixel world mode', () => {
-    expect(QUALITY_PROFILES.low).toMatchObject({ shadowMapSize: 0, gridRadius: 1, dpr: 1.0, particleLimit: 140 });
+    expect(QUALITY_PROFILES.low).toMatchObject({ shadowMapSize: 0, gridRadius: 2, dpr: 1.0, particleLimit: 140 });
     expect(QUALITY_PROFILES.medium).toMatchObject({ shadowMapSize: 1024, gridRadius: 2, dpr: 1.25, particleLimit: 200 });
     expect(QUALITY_PROFILES.high).toMatchObject({ shadowMapSize: 1536, softShadows: true, gridRadius: 2, dpr: 1.5, particleLimit: 280 });
     expect(applyQualityPreset('low')).toMatchObject({ shadows: false, hdrReflections: false, bloom: false });

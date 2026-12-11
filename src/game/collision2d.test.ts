@@ -110,7 +110,7 @@ describe('buildingPhysics: solid push-out, two-stage shatter & reliable armor da
     expect(res.armorDmg).toBeGreaterThan(0);
   });
 
-  it('reliably deals armor damage both when ramming walls/cars and when T-boned by police (fault = 0)', () => {
+  it('takes zero armor damage when rammed by others (fault < 0.45), and real armor damage when WE crash into cars/walls', () => {
     const wallDmg = calculateCrashArmorDamage(16 * UNITS_PER_M, false, false, false);
     const nitroWallDmg = calculateCrashArmorDamage(16 * UNITS_PER_M, false, false, true);
     expect(wallDmg).toBeGreaterThan(8);
@@ -118,8 +118,12 @@ describe('buildingPhysics: solid push-out, two-stage shatter & reliable armor da
     expect(nitroWallDmg).toBeGreaterThan(0);
     expect(nitroWallDmg).toBeLessThan(wallDmg);
 
-    // Police ramming player from behind/side (fault = 0) MUST deal real armor damage
-    const policeRamDmg = calculateVehicleCollisionDamage(15 * UNITS_PER_M, 0, false, false, false, true);
-    expect(policeRamDmg).toBeGreaterThan(5);
+    // Someone else (police or traffic) ramming/rear-ending the player (fault < 0.45) -> ZERO HP damage!
+    expect(calculateVehicleCollisionDamage(18 * UNITS_PER_M, 0, false, false, false, true)).toBe(0);
+    expect(calculateVehicleCollisionDamage(18 * UNITS_PER_M, 0.35, false, false, false, false)).toBe(0);
+
+    // Player actively ramming into another vehicle at speed (fault >= 0.45) -> REAL HP damage!
+    const playerRamDmg = calculateVehicleCollisionDamage(16 * UNITS_PER_M, 0.9, false, false, false, true);
+    expect(playerRamDmg).toBeGreaterThan(5);
   });
 });

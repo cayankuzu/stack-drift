@@ -21,11 +21,11 @@ export function getTerrainHeight(x: number, y: number): number {
   const spawnBlend = t * t * (3 - 2 * t);
   if (spawnBlend <= 0) return 0;
 
-  const env = 0.72 + 0.48 * Math.sin(x * 0.00055 + 0.6) * Math.cos(y * 0.00048 - 0.4);
+  const env = 0.72 + 0.36 * Math.sin(x * 0.00055 + 0.6) * Math.cos(y * 0.00048 - 0.4);
   const raw =
-    26 * Math.sin(x * 0.0024 + 0.35) * Math.cos(y * 0.0021 - 0.5) +
-    15 * Math.sin(x * 0.0041 - y * 0.0033 + 1.2) +
-    8 * Math.cos(y * 0.0052 + x * 0.0019);
+    13 * Math.sin(x * 0.002 + 0.35) * Math.cos(y * 0.0018 - 0.5) +
+    7.5 * Math.sin(x * 0.0036 - y * 0.0029 + 1.2) +
+    4.0 * Math.cos(y * 0.0046 + x * 0.0016);
   return raw * env * spawnBlend;
 }
 
@@ -174,7 +174,7 @@ export interface ParkedCarProp {
   y: number;
   angle: number;
   color: number;
-  kind: 'sedan' | 'van';
+  kind: 'sedan' | 'van' | 'suv' | 'taxi';
   vx: number;
   vy: number;
   spin?: number;
@@ -757,49 +757,32 @@ export function generateCityCell(cx: number, cy: number): CityCell {
     addProp('mb', 'mailbox', sidewalkMinX + 10, midY - 52, 0);
   }
 
-  // Curbside parked cars & vans (2–3 per block along wide boulevards)
-  if (cellHash(cx, cy, 88) < 0.85) {
-    const col1 = PARKED_COLORS[Math.floor(cellHash(cx, cy, 89) * PARKED_COLORS.length)];
-    parkedCars.push({
-      id: `pc_${cx}_${cy}_0`,
-      x: midX - 48,
-      y: originY + HALF_ROAD - 16,
-      angle: 0,
-      color: col1,
-      kind: cellHash(cx, cy, 189) < 0.28 ? 'van' : 'sedan',
-      vx: 0,
-      vy: 0,
-      hit: false,
-    });
-    if (!isSpawnZone && cellHash(cx, cy, 90) < 0.72) {
-      const col2 = PARKED_COLORS[Math.floor(cellHash(cx, cy, 91) * PARKED_COLORS.length)];
+  // Curbside parked cars, taxis & vans (3–5 per block along all 4 wide boulevard curbsides!)
+  const parkedSlots: [number, number, number, number][] = [
+    [midX - 58, originY + HALF_ROAD - 16, 0, 89],
+    [midX + 64, originY + HALF_ROAD - 16, 0, 195],
+    [originX + HALF_ROAD - 16, midY + 34, Math.PI / 2, 91],
+    [midX + 42, originY + BLOCK_SIZE - HALF_ROAD + 16, Math.PI, 193],
+    [originX + BLOCK_SIZE - HALF_ROAD + 16, midY - 40, -Math.PI / 2, 197],
+  ];
+  parkedSlots.forEach(([px, py, pAng, seed], idx) => {
+    if (isSpawnZone && idx > 1) return;
+    if (cellHash(cx, cy, seed + 40) < (idx < 3 ? 0.88 : 0.66)) {
+      const col = PARKED_COLORS[Math.floor(cellHash(cx, cy, seed) * PARKED_COLORS.length)];
+      const kindRoll = cellHash(cx, cy, seed + 100);
       parkedCars.push({
-        id: `pc_${cx}_${cy}_1`,
-        x: originX + HALF_ROAD - 16,
-        y: midY + 28,
-        angle: Math.PI / 2,
-        color: col2,
-        kind: cellHash(cx, cy, 191) < 0.3 ? 'van' : 'sedan',
+        id: `pc_${cx}_${cy}_${idx}`,
+        x: px,
+        y: py,
+        angle: pAng,
+        color: kindRoll < 0.14 ? 0xf5c518 : col,
+        kind: kindRoll < 0.14 ? 'taxi' : kindRoll < 0.38 ? 'van' : kindRoll < 0.58 ? 'suv' : 'sedan',
         vx: 0,
         vy: 0,
         hit: false,
       });
     }
-    if (!isSpawnZone && cellHash(cx, cy, 192) < 0.5) {
-      const col3 = PARKED_COLORS[Math.floor(cellHash(cx, cy, 193) * PARKED_COLORS.length)];
-      parkedCars.push({
-        id: `pc_${cx}_${cy}_2`,
-        x: midX + 42,
-        y: originY + BLOCK_SIZE - HALF_ROAD + 16,
-        angle: Math.PI,
-        color: col3,
-        kind: 'sedan',
-        vx: 0,
-        vy: 0,
-        hit: false,
-      });
-    }
-  }
+  });
 
   // Two-sided launch ramps along straight wide boulevards (~46% of cells!)
   if (!isSpawnZone && cellHash(cx, cy, 7) < 0.46) {

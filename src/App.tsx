@@ -1,7 +1,6 @@
 import { CSSProperties, ReactElement, useEffect, useRef, useState } from 'react';
 import {
   Camera,
-  Car,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -25,6 +24,7 @@ import {
   VolumeX,
   Zap,
 } from 'lucide-react';
+import { CarPreview } from './components/CarPreview';
 import { CockpitOverlay } from './components/CockpitOverlay';
 import { DriverFace, DriverFacePreview } from './components/DriverFace';
 import { SettingsModal } from './components/SettingsModal';
@@ -786,19 +786,20 @@ export function App() {
               )}
             </div>
 
-            {/* TOP-RIGHT: Compact Icon Controls (In-Game Car Swap / Driver Swap / Camera / Audio / Reset / Settings) */}
+            {/* TOP-RIGHT: Live Selected Car Preview Pill + Compact Icon Controls */}
             <div className="hud-right">
               <button
                 type="button"
-                className={`hud-icon-btn ${carPickerOpen ? 'is-active-icon' : ''}`}
+                className={`hud-car-preview-btn ${carPickerOpen ? 'is-active-icon' : ''}`}
                 onClick={() => {
                   setDriverPickerOpen(false);
                   setCarPickerOpen((o) => !o);
                 }}
-                aria-label="Araç Değiştir"
-                title="Araç Değiştir (Oyun Bozulmadan)"
+                aria-label={`Araç Değiştir (${selectedCar.name})`}
+                title={`${selectedCar.name} — Araç Değiştir (Oyun Bozulmadan)`}
               >
-                <Car size={15} />
+                <CarPreview car={selectedCar} size="mini" />
+                <span className="hud-car-name">{selectedCar.name}</span>
               </button>
               <button
                 type="button"
@@ -839,13 +840,24 @@ export function App() {
             </div>
           </header>
 
-          {/* QUICK IN-GAME 12-CAR HOT-SWAP PICKER (NO RESET / NO MENU KICK!) */}
+          {/* QUICK IN-GAME 12-CAR HOT-SWAP PICKER WITH LIVE PREVIEWS (NO RESET / NO MENU KICK!) */}
           {carPickerOpen && (
             <div className="driver-popover-backdrop" onClick={() => setCarPickerOpen(false)}>
               <div className="driver-popover car-popover" onClick={(e) => e.stopPropagation()}>
                 <div className="car-popover-head">
                   <span>ARAÇ DEĞİŞTİR ({CARS.length})</span>
                   <strong>{selectedCar.name}</strong>
+                </div>
+                <div className="car-popover-hero">
+                  <CarPreview car={selectedCar} size="hero" />
+                  <div className="car-popover-hero-info">
+                    <strong>{selectedCar.name}</strong>
+                    <span>{selectedCar.subtitle}</span>
+                    <div className="car-stats">
+                      <i style={{ width: `${Math.min(100, ((selectedCar.maxSpeed - 280) / 95) * 100)}%` }} />
+                      <i style={{ width: `${Math.min(100, (selectedCar.maxHp / 245) * 100)}%` }} className="is-armor" />
+                    </div>
+                  </div>
                 </div>
                 <div className="garage-grid car-popover-grid">
                   {CARS.map((car) => {
@@ -859,7 +871,7 @@ export function App() {
                         className={`car-card ${active ? 'is-selected' : ''} ${!unlocked ? 'is-locked' : ''}`}
                         onClick={() => handleSelectCar(car, true)}
                       >
-                        <span className="car-swatch" style={{ background: car.bodyColor }} />
+                        <CarPreview car={car} size="card" />
                         <div className="car-info">
                           <div className="car-head">
                             <strong>{car.name}</strong>
@@ -1035,7 +1047,7 @@ export function App() {
                       className={`car-card ${active ? 'is-selected' : ''} ${!unlocked ? 'is-locked' : ''}`}
                       onClick={() => handleSelectCar(car)}
                     >
-                      <span className="car-swatch" style={{ background: car.bodyColor }} />
+                      <CarPreview car={car} size="card" />
                       <div className="car-info">
                         <div className="car-head">
                           <strong>{car.name}</strong>

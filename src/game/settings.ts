@@ -61,15 +61,15 @@ export interface QualityProfile {
 export const QUALITY_PROFILES: Record<QualityPreset, QualityProfile> = {
   low: {
     dpr: 1.0,
-    gridRadius: 1,
+    gridRadius: 2,
     shadowMapSize: 0,
     softShadows: false,
     particleLimit: 140,
     envMapIntensity: 0.75,
     msaa: 0,
     rainDrops: 450,
-    animDistance: 280,
-    fogScale: 0.85,
+    animDistance: 520,
+    fogScale: 0.94,
   },
   medium: {
     dpr: 1.25,
@@ -80,8 +80,8 @@ export const QUALITY_PROFILES: Record<QualityPreset, QualityProfile> = {
     envMapIntensity: 0.9,
     msaa: 0,
     rainDrops: 850,
-    animDistance: 360,
-    fogScale: 0.96,
+    animDistance: 620,
+    fogScale: 1.0,
   },
   high: {
     dpr: 1.5,
@@ -92,8 +92,8 @@ export const QUALITY_PROFILES: Record<QualityPreset, QualityProfile> = {
     envMapIntensity: 1.05,
     msaa: 0,
     rainDrops: 1200,
-    animDistance: 440,
-    fogScale: 1.0,
+    animDistance: 720,
+    fogScale: 1.05,
   },
 };
 

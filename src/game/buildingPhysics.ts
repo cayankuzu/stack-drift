@@ -38,7 +38,9 @@ export function calculateCrashArmorDamage(dvUnits: number, heavy: boolean, hasSp
 
 /**
  * Vehicle-to-vehicle crash damage (traffic & police).
- * Both ramming another car AND getting rammed by police/SWAT deal real armor damage!
+ * Strict player-agency rule:
+ * - When someone ELSE rams/rear-ends/T-bones us (fault < 0.45), WE take ZERO armor damage!
+ * - When WE actively crash/ram into another vehicle at speed (fault >= 0.45), WE take real proportional armor damage!
  */
 export function calculateVehicleCollisionDamage(
   dvUnits: number,
@@ -48,10 +50,12 @@ export function calculateVehicleCollisionDamage(
   nitroActive: boolean,
   attackerIsPolice = false
 ): number {
-  const base = calculateCrashArmorDamage(dvUnits, heavy, hasSpikes, nitroActive);
+  if (fault < 0.45) return 0;
+  // Scale impact Δv by our own contribution so grazing bumps stay clean while hard player rams hurt reliably
+  const ownDv = dvUnits * (0.55 + fault * 0.45);
+  const base = calculateCrashArmorDamage(ownDv, heavy, hasSpikes, nitroActive);
   if (base <= 0) return 0;
-  // Police rams hit especially hard even when they T-bone or pit-maneuver the player (fault < 0.5)
-  const scale = attackerIsPolice ? 0.9 + (1 - fault) * 0.45 : 0.7 + fault * 0.35;
+  const scale = attackerIsPolice ? 1.05 : 0.9;
   return Math.max(3, Math.min(34, Math.round(base * scale)));
 }
 

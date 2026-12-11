@@ -367,24 +367,24 @@ interface AtmosDef {
 
 const ATMOS: Record<Atmosphere, AtmosDef> = {
   sunset: {
-    sky: 'sunset', night: 0.72, fog: 0x221218, fogNear: 290, fogFar: 1180,
-    hemiSky: 0x7c484c, hemiGround: 0x181014, hemi: 0.64, sun: 0xd96846, sunI: 1.95, sunDir: [-0.72, 0.36, 0.56],
-    env: 0.52, exposure: 0.94, bloom: 0.28, bloomThreshold: 1.12, wet: 0.45, rain: 0, headlight: 1.0,
+    sky: 'sunset', night: 0.72, fog: 0x221218, fogNear: 680, fogFar: 1750,
+    hemiSky: 0x7c484c, hemiGround: 0x181014, hemi: 0.68, sun: 0xd96846, sunI: 2.0, sunDir: [-0.72, 0.36, 0.56],
+    env: 0.54, exposure: 0.96, bloom: 0.28, bloomThreshold: 1.12, wet: 0.45, rain: 0, headlight: 1.0,
   },
   neon: {
-    sky: 'night', night: 1, fog: 0x140d1b, fogNear: 230, fogFar: 1040,
-    hemiSky: 0x5c5b9e, hemiGround: 0x140c18, hemi: 0.58, sun: 0x8998db, sunI: 0.92, sunDir: [0.45, 0.8, -0.38],
-    env: 0.34, exposure: 1.04, bloom: 0.75, bloomThreshold: 0.88, wet: 0.55, rain: 0, headlight: 1,
+    sky: 'night', night: 1, fog: 0x140d1b, fogNear: 560, fogFar: 1550,
+    hemiSky: 0x5c5b9e, hemiGround: 0x140c18, hemi: 0.6, sun: 0x8998db, sunI: 0.95, sunDir: [0.45, 0.8, -0.38],
+    env: 0.36, exposure: 1.05, bloom: 0.75, bloomThreshold: 0.88, wet: 0.55, rain: 0, headlight: 1,
   },
   rain: {
-    sky: 'rain', night: 1, fog: 0x13181f, fogNear: 185, fogFar: 900,
-    hemiSky: 0x4f5f75, hemiGround: 0x0c1016, hemi: 0.54, sun: 0x788cab, sunI: 0.58, sunDir: [0.3, 0.85, 0.42],
-    env: 0.36, exposure: 1.04, bloom: 0.82, bloomThreshold: 0.84, wet: 1, rain: 1, headlight: 1,
+    sky: 'rain', night: 1, fog: 0x13181f, fogNear: 460, fogFar: 1380,
+    hemiSky: 0x4f5f75, hemiGround: 0x0c1016, hemi: 0.56, sun: 0x788cab, sunI: 0.62, sunDir: [0.3, 0.85, 0.42],
+    env: 0.38, exposure: 1.05, bloom: 0.82, bloomThreshold: 0.84, wet: 1, rain: 1, headlight: 1,
   },
   fog: {
-    sky: 'fog', night: 0.9, fog: 0x222428, fogNear: 95, fogFar: 640,
-    hemiSky: 0x6f757e, hemiGround: 0x16181c, hemi: 0.56, sun: 0x9aa2ae, sunI: 0.48, sunDir: [0.2, 0.9, 0.3],
-    env: 0.28, exposure: 0.98, bloom: 0.65, bloomThreshold: 0.86, wet: 0.55, rain: 0, headlight: 1,
+    sky: 'fog', night: 0.9, fog: 0x222428, fogNear: 240, fogFar: 940,
+    hemiSky: 0x6f757e, hemiGround: 0x16181c, hemi: 0.58, sun: 0x9aa2ae, sunI: 0.52, sunDir: [0.2, 0.9, 0.3],
+    env: 0.3, exposure: 1.0, bloom: 0.65, bloomThreshold: 0.86, wet: 0.55, rain: 0, headlight: 1,
   },
 };
 
@@ -702,15 +702,15 @@ export class StackDriftEngine {
     setMaxAnisotropy(Math.min(8, this.renderer.capabilities.getMaxAnisotropy()));
 
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.Fog(0x221218, 240, 1080);
-    this.camera = new THREE.PerspectiveCamera(54, 16 / 9, 0.6, 2600);
+    this.scene.fog = new THREE.Fog(0x221218, 680, 1750);
+    this.camera = new THREE.PerspectiveCamera(54, 16 / 9, 0.6, 3400);
 
     // Continuous distant dark ground skirt underneath streamed 5x5 city blocks so the road/world NEVER ends in a black void cliff!
     this.horizonFloor = new THREE.Mesh(
-      new THREE.PlaneGeometry(7000, 7000).rotateX(-Math.PI / 2),
+      new THREE.PlaneGeometry(9000, 9000).rotateX(-Math.PI / 2),
       new THREE.MeshBasicMaterial({ color: 0x180d12 })
     );
-    this.horizonFloor.position.set(0, -36, 0);
+    this.horizonFloor.position.set(0, -28, 0);
     this.horizonFloor.frustumCulled = false;
     this.scene.add(this.horizonFloor);
 
@@ -745,6 +745,12 @@ export class StackDriftEngine {
       setFacadeBaseImages(pbr.brick.map?.image, pbr.concrete.map?.image, pbr.metal.map?.image);
       this.rebuildWorld();
       this.applyAtmosphere();
+      // Pre-compile all WebGL shaders & upload textures BEFORE dismissing loading screen so zero models hitch/pop in!
+      try {
+        this.renderer.compile(this.scene, this.camera);
+      } catch {
+        // ignore WebGL compile fallback
+      }
       this.onLoading?.(1, true);
     };
     this.onLoading?.(0, false);
@@ -903,11 +909,11 @@ export class StackDriftEngine {
     const a = ATMOS[this.settings.atmosphere];
     const p = this.profile;
     const fog = this.scene.fog as THREE.Fog;
-    const cap = 220 + BLOCK_SIZE * (p.gridRadius + 0.15);
-    const iso = this.settings.cameraMode === 'isometric' ? 280 : 0;
+    const cap = 520 + BLOCK_SIZE * (p.gridRadius + 0.55);
+    const iso = this.settings.cameraMode === 'isometric' ? 320 : 0;
     const far = Math.min(a.fogFar * p.fogScale, cap) + iso;
     fog.far = far;
-    fog.near = Math.min(a.fogNear * p.fogScale + iso, far * 0.45);
+    fog.near = Math.min(a.fogNear * p.fogScale + iso, far * 0.55);
   }
 
   public updateResolution() {
@@ -1312,36 +1318,47 @@ export class StackDriftEngine {
     }
   }
 
-  // ───────────────────────────── Traffic ─────────────────────────────
+  // ───────────────────────────── Traffic (Bustling Dense Multi-Lane City Traffic!) ─────────────────────────────
+  private targetTrafficCount(): number {
+    return this.settings.qualityPreset === 'low' ? 42 : this.settings.qualityPreset === 'medium' ? 54 : 66;
+  }
+
   private spawnInitialTraffic() {
-    const target = this.profile.gridRadius >= 2 ? 30 : 24;
+    const target = this.targetTrafficCount();
     for (let i = 0; i < target; i++) this.spawnOneTrafficCar(true);
   }
 
   private spawnOneTrafficCar(initial: boolean) {
-    for (let attempt = 0; attempt < 6; attempt++) {
+    const fwdX = Math.cos(this.pAngle);
+    const fwdY = Math.sin(this.pAngle);
+    for (let attempt = 0; attempt < 14; attempt++) {
       const pcx = Math.round(this.px / BLOCK_SIZE);
       const pcy = Math.round(this.py / BLOCK_SIZE);
+      // Bias 65% of traffic onto the player's current & immediately adjacent avenues so streets always look alive!
+      const nearAvenue = Math.random() < 0.65;
       const axis: 'x' | 'y' = Math.random() > 0.5 ? 'x' : 'y';
       const dir = Math.random() > 0.5 ? 1 : -1;
-      const lane = Math.random() < 0.34 ? 17 : Math.random() < 0.67 ? 50 : 82;
-      const k = (axis === 'x' ? pcy : pcx) + Math.floor(Math.random() * 5) - 2;
-      const along = initial ? (Math.random() - 0.5) * 900 : (Math.random() > 0.5 ? 1 : -1) * (480 + Math.random() * 260);
+      const lane = Math.random() < 0.34 ? 18 : Math.random() < 0.67 ? 50 : 82;
+      const kOff = nearAvenue ? Math.floor(Math.random() * 3) - 1 : Math.floor(Math.random() * 5) - 2;
+      const k = (axis === 'x' ? pcy : pcx) + kOff;
+      const along = initial
+        ? (Math.random() - 0.5) * 1400
+        : (Math.random() < 0.68 ? 1 : -1) * (320 + Math.random() * 540);
       let x: number;
       let y: number;
       let lanePerp: number;
       if (axis === 'x') {
         lanePerp = k * BLOCK_SIZE + dir * lane;
-        x = this.px + along;
+        x = this.px + (initial ? along : along * (Math.abs(fwdX) > 0.25 ? Math.sign(fwdX) : 1));
         y = lanePerp;
       } else {
         lanePerp = k * BLOCK_SIZE - dir * lane;
         x = lanePerp;
-        y = this.py + along;
+        y = this.py + (initial ? along : along * (Math.abs(fwdY) > 0.25 ? Math.sign(fwdY) : 1));
       }
-      // Keep clear of the player and other cars in the lane.
-      if (Math.hypot(x - this.px, y - this.py) < 90) continue;
-      if (this.traffic.some((t) => Math.hypot(t.x - x, t.y - y) < 46)) continue;
+      // Keep clear of the player's bumper and other cars in the lane.
+      if (Math.hypot(x - this.px, y - this.py) < (initial ? 85 : 220)) continue;
+      if (this.traffic.some((t) => Math.hypot(t.x - x, t.y - y) < 42)) continue;
       const kind = pickWeighted(TRAFFIC_KINDS);
       const color =
         kind === 'taxi' ? 0xf5c518 : kind === 'bus' ? (Math.random() < 0.5 ? 0xd7262e : 0x1f6fd1) : TRAFFIC_COLORS[Math.floor(Math.random() * TRAFFIC_COLORS.length)];
@@ -1351,7 +1368,7 @@ export class StackDriftEngine {
       rig.root.position.set(x, getTerrainHeight(x, y), y);
       this.alignToTerrain(rig.root, x, y, angle);
       this.entityGroup.add(rig.root);
-      const speed = kind === 'bus' ? 62 : kind === 'van' ? 74 : 78 + Math.random() * 34; // ≈ 38–68 km/h city traffic
+      const speed = kind === 'bus' ? 64 : kind === 'van' ? 76 : 80 + Math.random() * 38; // ≈ 40–72 km/h city traffic
       this.traffic.push({
         x, y, vx: 0, vy: 0, angle, laneAngle: angle, axis, dir, lanePerp, speed, cur: speed,
         smashedTimer: 0, spin: 0, damaged: false, kind, radius: vehicleRadius(kind), rig, wheelSpin: 0,
@@ -1370,7 +1387,12 @@ export class StackDriftEngine {
   }
 
   private updateTraffic(dt: number, collide: boolean) {
-    const recycle = BLOCK_SIZE * (this.profile.gridRadius + 0.75);
+    const targetTraffic = this.targetTrafficCount();
+    let spawnBudget = 3;
+    while (this.traffic.length < targetTraffic && spawnBudget-- > 0) {
+      this.spawnOneTrafficCar(false);
+    }
+    const recycle = BLOCK_SIZE * (this.profile.gridRadius + 0.9);
     for (let i = this.traffic.length - 1; i >= 0; i--) {
       const car = this.traffic[i];
       let braking = false;
@@ -1477,11 +1499,13 @@ export class StackDriftEngine {
     }
   }
 
-  // ───────────────────────────── Streaming city ─────────────────────────────
+  // ───────────────────────────── Streaming city (Velocity-leading 5x5 grid — zero road pop-in!) ─────────────────────────────
   private streamChunks() {
-    const pcx = Math.floor(this.px / BLOCK_SIZE);
-    const pcy = Math.floor(this.py / BLOCK_SIZE);
-    const r = this.profile.gridRadius;
+    const leadX = this.px + Math.cos(this.pAngle) * 190;
+    const leadY = this.py + Math.sin(this.pAngle) * 190;
+    const pcx = Math.floor(leadX / BLOCK_SIZE);
+    const pcy = Math.floor(leadY / BLOCK_SIZE);
+    const r = Math.max(2, this.profile.gridRadius);
     const needed = new Set<string>();
     const livingNeeded = new Set<string>();
     const orderedOffsets: [number, number][] = [];
@@ -2395,13 +2419,13 @@ export class StackDriftEngine {
     }
   }
 
-  /** Distance LOD for real modelled cars: cull, drop small parts, drop shadows. */
+  /** Distance LOD for real modelled cars: wide cull so traffic NEVER pops in down the street. */
   private carLod(rig: CarRig, dist: number, cull: number) {
     const vis = dist < cull;
     rig.root.visible = vis;
     const lod = rig.root.userData.lod as { small: THREE.Object3D[]; shadow: THREE.Mesh[]; level?: number } | undefined;
     if (!lod || !vis) return;
-    const level = dist < 115 ? 0 : dist < 240 ? 1 : 2;
+    const level = dist < 240 ? 0 : dist < 560 ? 1 : 2;
     if (lod.level === level) return;
     lod.level = level;
     for (const o of lod.small) o.visible = level < 2;
@@ -2435,7 +2459,7 @@ export class StackDriftEngine {
     this.updateGore(dt);
     const xs = this.signalState('x');
     const ys = this.signalState('y');
-    const carCull = this.settings.cameraMode === 'isometric' ? 420 : 380;
+    const carCull = this.settings.cameraMode === 'isometric' ? 1200 : 1150;
     const camX = this.camera.position.x;
     const camZ = this.camera.position.z;
     this.camera.getWorldDirection(this.tmpV);
@@ -2444,67 +2468,68 @@ export class StackDriftEngine {
     const cfLen = Math.hypot(cfx, cfz) || 1;
     const fxCam = cfx / cfLen;
     const fzCam = cfz / cfLen;
+    // Generous wide-angle visibility cone (-0.35 = only culls objects well behind camera; zero side/edge pop-in!)
     const inView = (wx: number, wy: number, maxD: number) => {
       const dx = wx - camX;
       const dz = wy - camZ;
       const d = Math.hypot(dx, dz);
       if (d > maxD) return false;
-      if (d < 85 || this.settings.cameraMode === 'isometric') return true;
-      return (dx * fxCam + dz * fzCam) / d > 0.08;
+      if (d < 180 || this.settings.cameraMode === 'isometric') return true;
+      return (dx * fxCam + dz * fzCam) / d > -0.35;
     };
     for (const t of this.traffic) this.carLod(t.rig, Math.hypot(t.x - camX, t.y - camZ), carCull);
-    for (const p of this.police) this.carLod(p.rig, Math.hypot(p.x - camX, p.y - camZ), carCull + 140);
+    for (const p of this.police) this.carLod(p.rig, Math.hypot(p.x - camX, p.y - camZ), carCull + 180);
     for (const rt of this.cells.values()) {
       const cellCenterX = rt.cell.cx * BLOCK_SIZE + BLOCK_SIZE * 0.5;
       const cellCenterZ = rt.cell.cy * BLOCK_SIZE + BLOCK_SIZE * 0.5;
       const cdx = cellCenterX - camX;
       const cdz = cellCenterZ - camZ;
       const cDist = Math.hypot(cdx, cdz);
-      // Whole-cell frustum cull: skip cells behind the camera in ONE check so 5×5 streaming stays locked near 60 FPS!
+      // Keep full 5×5 view distance mounted & visible well past fog horizon; only skip cells solidly behind camera!
       const cellVisible =
-        cDist < 1550 &&
-        (cDist < 420 || this.settings.cameraMode === 'isometric' || (cdx * fxCam + cdz * fzCam) / cDist > -0.15);
+        cDist < 2200 &&
+        (cDist < 780 || this.settings.cameraMode === 'isometric' || (cdx * fxCam + cdz * fzCam) / cDist > -0.4);
       rt.group.visible = cellVisible;
       if (!cellVisible) continue;
 
       for (const b of rt.cell.buildings) {
         const bm = rt.buildingMeshes.get(b.id);
-        if (bm) bm.visible = inView(b.x, b.y, 1280 + Math.max(b.halfW, b.halfH));
+        if (bm) bm.visible = inView(b.x, b.y, 1750 + Math.max(b.halfW, b.halfH));
       }
       for (const pc of rt.cell.parkedCars) {
         const rig = rt.parkedRigs.get(pc.id);
         if (rig) {
-          const vis = inView(pc.x, pc.y, 260);
+          const vis = inView(pc.x, pc.y, 960);
           rig.root.visible = vis;
         }
       }
       for (const l of rt.cell.lamps) {
         const lm = rt.lampMeshes.get(l.id);
-        if (lm && !l.hit) lm.visible = inView(l.x, l.y, 300);
+        if (lm && !l.hit) lm.visible = inView(l.x, l.y, 920);
       }
       for (const t of rt.cell.trees) {
         const tm = rt.treeMeshes.get(t.id);
-        if (tm && !t.hit) tm.visible = inView(t.x, t.y, 340);
+        if (tm && !t.hit) tm.visible = inView(t.x, t.y, 1050);
       }
       for (const h of rt.cell.hydrants) {
         const hm = rt.hydrantMeshes.get(h.id);
-        if (hm) hm.visible = inView(h.x, h.y, 210);
+        if (hm) hm.visible = inView(h.x, h.y, 680);
       }
       for (const br of rt.cell.barrels) {
         const bm = rt.barrelMeshes.get(br.id);
-        if (bm) bm.visible = inView(br.x, br.y, 250);
+        if (bm) bm.visible = inView(br.x, br.y, 760);
       }
       for (const sp of rt.cell.smashProps) {
         const sm = rt.smashMeshes.get(sp.id);
         if (sm && !sp.hit) {
           const small = STREET_PROP_BODY[sp.kind][1] < 60;
-          sm.visible = inView(sp.x, sp.y, small ? 175 : 245);
+          sm.visible = inView(sp.x, sp.y, small ? 680 : 820);
         }
       }
       for (const c of rt.cell.coins) {
         const cm = rt.coinMeshes.get(c.id);
         if (cm) {
-          const vis = inView(c.x, c.y, 250);
+          const vis = inView(c.x, c.y, 850);
           cm.visible = vis;
           if (vis) cm.rotation.y += dt * 3.8;
         }
@@ -2512,7 +2537,7 @@ export class StackDriftEngine {
       for (const mk of rt.cell.medkits) {
         const m = rt.medkitMeshes.get(mk.id);
         if (m) {
-          const vis = inView(mk.x, mk.y, 540);
+          const vis = inView(mk.x, mk.y, 1100);
           m.visible = vis;
           if (vis) {
             const spin = m.getObjectByName('spin');
@@ -2525,7 +2550,7 @@ export class StackDriftEngine {
       }
       for (const tl of rt.trafficLights) {
         if (tl.prop.hit) continue;
-        const vis = inView(tl.prop.x, tl.prop.y, 300);
+        const vis = inView(tl.prop.x, tl.prop.y, 920);
         tl.rig.group.visible = vis;
         if (!vis) continue;
         const s = tl.axis === 'x' ? xs : ys;
@@ -3334,7 +3359,7 @@ export class StackDriftEngine {
     const cfx = this.tmpV.x / cfLen;
     const cfz = this.tmpV.z / cfLen;
     const iso = this.settings.cameraMode === 'isometric';
-    const maxVis = Math.min(animDist * 0.95, 420);
+    const maxVis = Math.min(animDist * 1.05, 700);
     let visCount = 0;
 
     this.crowd.beginFrame();
@@ -3348,7 +3373,7 @@ export class StackDriftEngine {
           const dxCam = lv.x - camX;
           const dzCam = lv.y - camZ;
           const camD = Math.hypot(dxCam, dzCam);
-          if (camD < 460 && (iso || camD < 75 || (dxCam * cfx + dzCam * cfz) / (camD || 1) > -0.2)) {
+          if (camD < 700 && (iso || camD < 140 || (dxCam * cfx + dzCam * cfz) / (camD || 1) > -0.35)) {
             this.crowd.pushHuman(lv, groundHeightAt(lv.x, lv.y));
             visCount++;
           }
@@ -3417,7 +3442,7 @@ export class StackDriftEngine {
       const dxCam = lv.x - camX;
       const dzCam = lv.y - camZ;
       const camD = Math.hypot(dxCam, dzCam);
-      const inCone = iso || camD < 75 || (dxCam * cfx + dzCam * cfz) / (camD || 1) > -0.18;
+      const inCone = iso || camD < 150 || (dxCam * cfx + dzCam * cfz) / (camD || 1) > -0.35;
       if (camD < maxVis && inCone) {
         this.crowd.pushHuman(lv, groundHeightAt(lv.x, lv.y));
         visCount++;
