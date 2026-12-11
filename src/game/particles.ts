@@ -237,8 +237,15 @@ class DebrisLayer {
   constructor(cap: number) {
     this.cap = cap;
     this.data = new Float32Array(cap * this.STRIDE);
-    const geo = new THREE.BoxGeometry(1, 1, 1);
-    const mat = new THREE.MeshStandardMaterial({ roughness: 0.75, metalness: 0.15 });
+    // Faceted jagged concrete/metal rubble shard (never a smooth bright white cube!)
+    const geo = new THREE.IcosahedronGeometry(0.62, 0);
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      const k = 0.72 + (((i * 73) % 19) / 19) * 0.56;
+      pos.setXYZ(i, pos.getX(i) * k * 1.18, pos.getY(i) * k * 0.65, pos.getZ(i) * k);
+    }
+    geo.computeVertexNormals();
+    const mat = new THREE.MeshStandardMaterial({ roughness: 0.92, metalness: 0.14, flatShading: true, envMapIntensity: 0.42 });
     this.mesh = new THREE.InstancedMesh(geo, mat, cap);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.count = 0;
@@ -276,8 +283,11 @@ class DebrisLayer {
     d[o + 12] = scale;
     d[o + 13] = life;
     d[o + 14] = life;
+    // Clamp bright/white debris tones into gritty weathered concrete/charred metal so no white cube ever appears
     this.colors[i].copy(color);
-    this.mesh.setColorAt(i, color);
+    const lum = this.colors[i].r * 0.299 + this.colors[i].g * 0.587 + this.colors[i].b * 0.114;
+    if (lum > 0.42) this.colors[i].multiplyScalar(0.42 / lum);
+    this.mesh.setColorAt(i, this.colors[i]);
   }
 
   update(dt: number) {

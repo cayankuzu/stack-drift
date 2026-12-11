@@ -1,171 +1,276 @@
-// Procedural Web Audio engine — zero audio files. Unlocked on the first user gesture (AudioContext.resume()).
-// Layers: multi-oscillator engine with gear simulation, tyre screech, wind, police siren, rain ambience
-// and synthesized one-shots (crashes, explosions, glass, water, pickups, thunder…).
+// 100% Real Recorded Audio Web Audio Engine — ZERO synthetic oscillators, ZERO driver voice audio, ZERO animal SFX!
+// Pro 3-Bus Mix: Engine & Driving Bus (front & center!) + Crashes/Collapse/Gore SFX Bus + Polyphony-Capped Scream Bus.
+const SFX_BASE = import.meta.env.BASE_URL + 'assets/sfx/';
+
+const SCREAM_FEMALE = ['scream_f1', 'scream_f2', 'scream_f3', 'scream_f4', 'scream_f5'] as const;
+const SCREAM_MALE = ['scream_m1', 'scream_m2', 'scream_m3', 'scream_m4', 'scream_m5', 'scream_m6', 'scream_m7', 'scream_m8'] as const;
+const SCREAM_ALL = [...SCREAM_FEMALE, ...SCREAM_MALE] as const;
+
+const GORE_CRUNCH = ['gore_gib', 'gore_rip', 'gore_smash'] as const;
+const GORE_WET = ['gore_squish1', 'gore_squish2', 'gore_splat'] as const;
+const CRASH_METAL = ['crash_metal1', 'crash_metal2'] as const;
+const CRASH_HIT = ['crash_hit1', 'crash_hit2'] as const;
+const GLASS_BREAK = ['glass_1', 'glass_2'] as const;
+const COLLAPSE_BOOMS = ['collapse_1', 'collapse_2'] as const;
+
+const MAX_SCREAM_POLYPHONY = 2;
+const SCREAM_COOLDOWN_SEC = 0.28;
+const PANIC_COOLDOWN_SEC = 3.4;
+
+const ALL_SFX = [
+  ...SCREAM_ALL,
+  ...GORE_CRUNCH,
+  ...GORE_WET,
+  ...CRASH_METAL,
+  ...CRASH_HIT,
+  ...GLASS_BREAK,
+  ...COLLAPSE_BOOMS,
+  'explosion_1',
+  'ambience_horror',
+  'thunder_1',
+  // Real recorded continuous vehicle & world audio loops + foley one-shots (ZERO oscillators!)
+  'engine_v8',
+  'tire_skid',
+  'police_siren',
+  'rain_loop',
+  'wind_loop',
+  'nitro_fire',
+  'ramp_jump',
+  'hydrant_spray',
+  'coin_pickup',
+  'heal_pickup',
+  'checkpoint_ding',
+] as const;
+
+type SfxKey = (typeof ALL_SFX)[number];
+type MixBus = 'engine' | 'sfx' | 'scream';
+
+interface LoopChannel {
+  key: SfxKey;
+  bus: MixBus;
+  src: AudioBufferSourceNode | null;
+  gain: GainNode | null;
+  filter?: BiquadFilterNode | null;
+  targetGain: number;
+  targetRate: number;
+}
 
 class ArcadeSound {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
-  private noiseBuf: AudioBuffer | null = null;
+  private engineBus: GainNode | null = null;
+  private sfxBus: GainNode | null = null;
+  private screamBus: GainNode | null = null;
+
   private muted = false;
   private volume = 0.85;
-  private lastScreamAt = 0;
-  private lastAnimalAt = 0;
+  private engineMix = 0.85;
+  private sfxMix = 0.8;
+  private screamMix = 0.5;
 
-  private engineGain: GainNode | null = null;
-  private engineFilter: BiquadFilterNode | null = null;
-  private engineOscs: OscillatorNode[] = [];
-  private whineOsc: OscillatorNode | null = null;
-  private whineGain: GainNode | null = null;
-  private screechGain: GainNode | null = null;
-  private windGain: GainNode | null = null;
-  private windFilter: BiquadFilterNode | null = null;
-  private sirenGain: GainNode | null = null;
-  public sirenOsc: OscillatorNode | null = null;
-  private rainGain: GainNode | null = null;
-  private gearPhase = 0;
+  private lastScreamAt = 0;
+  private lastPanicAt = 0;
+  private lastGoreAt = 0;
+  private activeScreams = 0;
+  private screamsBlockedByCap = 0;
+
+  private rawBytes = new Map<SfxKey, ArrayBuffer>();
+  private buffers = new Map<SfxKey, AudioBuffer>();
+  private decoding = new Set<SfxKey>();
+  private preloaded = false;
+  private playedCounts: Record<string, number> = {};
+
+  private engineCh: LoopChannel = { key: 'engine_v8', bus: 'engine', src: null, gain: null, filter: null, targetGain: 0, targetRate: 0.8 };
+  private skidCh: LoopChannel = { key: 'tire_skid', bus: 'engine', src: null, gain: null, targetGain: 0, targetRate: 1.0 };
+  private sirenCh: LoopChannel = { key: 'police_siren', bus: 'sfx', src: null, gain: null, targetGain: 0, targetRate: 1.0 };
+  private rainCh: LoopChannel = { key: 'rain_loop', bus: 'sfx', src: null, gain: null, targetGain: 0, targetRate: 1.0 };
+  private windCh: LoopChannel = { key: 'wind_loop', bus: 'engine', src: null, gain: null, targetGain: 0, targetRate: 1.0 };
+  private ambienceCh: LoopChannel = { key: 'ambience_horror', bus: 'sfx', src: null, gain: null, targetGain: 0, targetRate: 1.0 };
+
+  public preload(): Promise<void> {
+    if (this.preloaded || typeof window === 'undefined' || typeof fetch === 'undefined') return Promise.resolve();
+    this.preloaded = true;
+    const jobs = ALL_SFX.map(async (key) => {
+      try {
+        const res = await fetch(`${SFX_BASE}${key}.mp3`);
+        if (!res.ok) return;
+        const arr = await res.arrayBuffer();
+        if (arr.byteLength < 512) return;
+        this.rawBytes.set(key, arr);
+        if (this.ctx) this.decodeOne(key);
+      } catch {
+        // ignore network hiccup
+      }
+    });
+    return Promise.all(jobs).then(() => {
+      this.exposeDebug();
+    });
+  }
+
+  private decodeOne(key: SfxKey) {
+    const ctx = this.ctx;
+    if (!ctx || this.buffers.has(key) || this.decoding.has(key)) return;
+    const raw = this.rawBytes.get(key);
+    if (!raw) return;
+    this.decoding.add(key);
+    ctx
+      .decodeAudioData(raw.slice(0))
+      .then((buf) => {
+        this.buffers.set(key, buf);
+        this.decoding.delete(key);
+        this.maybeStartLoop(key);
+        this.exposeDebug();
+      })
+      .catch(() => {
+        this.decoding.delete(key);
+      });
+  }
+
+  private decodeAllFetched() {
+    for (const key of this.rawBytes.keys()) this.decodeOne(key);
+  }
+
+  private maybeStartLoop(key: SfxKey) {
+    if (!this.ctx) return;
+    const loops = [this.engineCh, this.skidCh, this.sirenCh, this.rainCh, this.windCh, this.ambienceCh];
+    for (const ch of loops) {
+      if (ch.key === key && !ch.src && ch.gain) {
+        const buf = this.buffers.get(key);
+        if (!buf) return;
+        const src = this.ctx.createBufferSource();
+        src.buffer = buf;
+        src.loop = true;
+        // Trim tiny MP3 encoder padding (~35ms) on loop points for a rock-solid seamless continuous engine roar
+        if (buf.duration > 0.4) {
+          src.loopStart = 0.04;
+          src.loopEnd = buf.duration - 0.04;
+        }
+        src.playbackRate.value = ch.targetRate;
+        if (ch.filter) {
+          src.connect(ch.filter);
+          ch.filter.connect(ch.gain);
+        } else {
+          src.connect(ch.gain);
+        }
+        src.start(0, buf.duration > 0.4 ? 0.04 : 0);
+        ch.src = src;
+        ch.gain.gain.setTargetAtTime(ch.targetGain, this.ctx.currentTime, 0.08);
+        this.exposeDebug();
+      }
+    }
+  }
+
+  private exposeDebug() {
+    if (typeof window === 'undefined') return;
+    (window as unknown as { __sfx?: unknown }).__sfx = {
+      state: this.ctx?.state ?? 'uninitialized',
+      total: ALL_SFX.length,
+      fetched: this.rawBytes.size,
+      decoded: this.buffers.size,
+      playedCounts: this.playedCounts,
+      zeroOscillators: true,
+      driverVoiceMuted: true,
+      enginePlaying: Boolean(this.engineCh.src),
+      engineGain: +this.engineCh.targetGain.toFixed(2),
+      engineRate: +this.engineCh.targetRate.toFixed(2),
+      activeScreams: this.activeScreams,
+      maxScreams: MAX_SCREAM_POLYPHONY,
+      screamsCapped: this.screamsBlockedByCap,
+      mix: {
+        master: Math.round(this.volume * 100),
+        engine: Math.round(this.engineMix * 100),
+        sfx: Math.round(this.sfxMix * 100),
+        scream: Math.round(this.screamMix * 100),
+      },
+    };
+  }
 
   public unlock() {
     if (typeof window === 'undefined') return;
+    if (!this.preloaded) this.preload();
     if (!this.ctx) {
       const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!Ctx) return;
       const ctx = new Ctx();
       this.ctx = ctx;
-      const comp = ctx.createDynamicsCompressor();
-      comp.threshold.value = -16;
-      comp.ratio.value = 4;
-      comp.attack.value = 0.004;
-      comp.release.value = 0.2;
+
+      // Clean safety limiter only (-3 dB) so impacts & screams NEVER duck or squash the car engine!
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -3;
+      limiter.knee.value = 6;
+      limiter.ratio.value = 8;
+      limiter.attack.value = 0.002;
+      limiter.release.value = 0.12;
+
       const master = ctx.createGain();
       master.gain.value = this.muted ? 0 : this.volume;
-      master.connect(comp);
-      comp.connect(ctx.destination);
+      master.connect(limiter);
+      limiter.connect(ctx.destination);
       this.master = master;
 
-      const sr = ctx.sampleRate;
-      const buf = ctx.createBuffer(1, sr * 2, sr);
-      const ch = buf.getChannelData(0);
-      for (let i = 0; i < ch.length; i++) ch[i] = Math.random() * 2 - 1;
-      this.noiseBuf = buf;
+      // 1. Engine & Driving Bus — loud, clear, punchy front-and-center!
+      const engineBus = ctx.createGain();
+      engineBus.gain.value = this.engineMix * 1.15;
+      engineBus.connect(master);
+      this.engineBus = engineBus;
 
-      // ── Meaty V8 Engine: fundamental saw + deep sub-square + muscular fifth harmonic + detuned saw ──
-      const ef = ctx.createBiquadFilter();
-      ef.type = 'lowpass';
-      ef.frequency.value = 420;
-      ef.Q.value = 3.2;
-      const eg = ctx.createGain();
-      eg.gain.value = 0;
-      ef.connect(eg);
-      eg.connect(master);
-      const specs: [OscillatorType, number, number][] = [
-        ['sawtooth', 1, 0.52],
-        ['square', 0.5, 0.42],
-        ['sawtooth', 1.014, 0.34],
-        ['sawtooth', 1.5, 0.24],
-      ];
-      for (const [type, , vol] of specs) {
-        const o = ctx.createOscillator();
-        o.type = type;
-        o.frequency.value = 60;
-        const g = ctx.createGain();
-        g.gain.value = vol;
-        o.connect(g);
-        g.connect(ef);
-        o.start();
-        this.engineOscs.push(o);
-      }
-      this.engineGain = eg;
-      this.engineFilter = ef;
-      // Turbo / nitro whine
-      const wo = ctx.createOscillator();
-      wo.type = 'sine';
-      const wg = ctx.createGain();
-      wg.gain.value = 0;
-      wo.connect(wg);
-      wg.connect(master);
-      wo.start();
-      this.whineOsc = wo;
-      this.whineGain = wg;
+      // 2. Crashes, Explosions, Collapse & Foley Bus
+      const sfxBus = ctx.createGain();
+      sfxBus.gain.value = this.sfxMix;
+      sfxBus.connect(master);
+      this.sfxBus = sfxBus;
 
-      // ── Tyre screech: two resonant band-passes over noise ──
-      const sg = ctx.createGain();
-      sg.gain.value = 0;
-      for (const f of [1750, 2650]) {
-        const n = this.noiseSource(true);
-        const bp = ctx.createBiquadFilter();
-        bp.type = 'bandpass';
-        bp.frequency.value = f;
-        bp.Q.value = 6;
-        n.connect(bp);
-        bp.connect(sg);
-        n.start();
-      }
-      sg.connect(master);
-      this.screechGain = sg;
+      // 3. Dedicated Polyphony-Capped Scream Bus with its own soft compressor so screams NEVER overpower the car!
+      const screamComp = ctx.createDynamicsCompressor();
+      screamComp.threshold.value = -16;
+      screamComp.ratio.value = 5;
+      screamComp.attack.value = 0.004;
+      screamComp.release.value = 0.15;
 
-      // ── Wind / road roar ──
-      const wn = this.noiseSource(true);
-      const wf = ctx.createBiquadFilter();
-      wf.type = 'lowpass';
-      wf.frequency.value = 400;
-      const wgn = ctx.createGain();
-      wgn.gain.value = 0;
-      wn.connect(wf);
-      wf.connect(wgn);
-      wgn.connect(master);
-      wn.start();
-      this.windGain = wgn;
-      this.windFilter = wf;
+      const screamBus = ctx.createGain();
+      screamBus.gain.value = this.screamMix * 0.72;
+      screamBus.connect(screamComp);
+      screamComp.connect(master);
+      this.screamBus = screamBus;
 
-      // ── Police siren (wailing triangle) ──
-      const so = ctx.createOscillator();
-      so.type = 'triangle';
-      so.frequency.value = 900;
-      const lfo = ctx.createOscillator();
-      lfo.frequency.value = 0.42;
-      const lfoGain = ctx.createGain();
-      lfoGain.gain.value = 330;
-      lfo.connect(lfoGain);
-      lfoGain.connect(so.frequency);
-      const sgn = ctx.createGain();
-      sgn.gain.value = 0;
-      const sf = ctx.createBiquadFilter();
-      sf.type = 'lowpass';
-      sf.frequency.value = 2400;
-      so.connect(sf);
-      sf.connect(sgn);
-      sgn.connect(master);
-      so.start();
-      lfo.start();
-      this.sirenGain = sgn;
-      this.sirenOsc = so;
+      const mkLoop = (ch: LoopChannel, lpFreq?: number) => {
+        ch.gain = ctx.createGain();
+        ch.gain.gain.value = 0;
+        const dst = ch.bus === 'engine' ? engineBus : sfxBus;
+        ch.gain.connect(dst);
+        if (lpFreq) {
+          ch.filter = ctx.createBiquadFilter();
+          ch.filter.type = 'lowpass';
+          ch.filter.frequency.value = lpFreq;
+        }
+        this.maybeStartLoop(ch.key);
+      };
+      mkLoop(this.engineCh, 2600);
+      mkLoop(this.skidCh);
+      mkLoop(this.sirenCh);
+      mkLoop(this.rainCh);
+      mkLoop(this.windCh, 1100);
+      mkLoop(this.ambienceCh);
 
-      // ── Rain ambience ──
-      const rn = this.noiseSource(true);
-      const hp = ctx.createBiquadFilter();
-      hp.type = 'highpass';
-      hp.frequency.value = 1200;
-      const lp = ctx.createBiquadFilter();
-      lp.type = 'lowpass';
-      lp.frequency.value = 7000;
-      const rg = ctx.createGain();
-      rg.gain.value = 0;
-      rn.connect(hp);
-      hp.connect(lp);
-      lp.connect(rg);
-      rg.connect(master);
-      rn.start();
-      this.rainGain = rg;
+      this.decodeAllFetched();
+      this.exposeDebug();
     }
-    if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
-  }
-
-  private noiseSource(loop: boolean): AudioBufferSourceNode {
-    const n = this.ctx!.createBufferSource();
-    n.buffer = this.noiseBuf;
-    n.loop = loop;
-    if (loop) n.loopStart = Math.random();
-    return n;
+    if (this.ctx.state === 'suspended') {
+      this.ctx
+        .resume()
+        .then(() => {
+          this.decodeAllFetched();
+          for (const ch of [this.engineCh, this.skidCh, this.sirenCh, this.rainCh, this.windCh, this.ambienceCh]) {
+            this.maybeStartLoop(ch.key);
+          }
+          this.exposeDebug();
+        })
+        .catch(() => {});
+    } else {
+      this.decodeAllFetched();
+      this.maybeStartLoop('engine_v8');
+      this.maybeStartLoop('tire_skid');
+    }
   }
 
   public setMuted(m: boolean) {
@@ -178,378 +283,265 @@ class ArcadeSound {
     if (this.ctx && this.master && !this.muted) this.master.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.05);
   }
 
+  public setMix(engineVol: number, sfxVol: number, screamVol: number) {
+    this.engineMix = Math.max(0, Math.min(1, engineVol));
+    this.sfxMix = Math.max(0, Math.min(1, sfxVol));
+    this.screamMix = Math.max(0, Math.min(1, screamVol));
+    if (this.ctx) {
+      const t = this.ctx.currentTime;
+      this.engineBus?.gain.setTargetAtTime(this.engineMix * 1.15, t, 0.05);
+      this.sfxBus?.gain.setTargetAtTime(this.sfxMix, t, 0.05);
+      this.screamBus?.gain.setTargetAtTime(this.screamMix * 0.72, t, 0.05);
+    }
+    this.exposeDebug();
+  }
+
+  public setHorrorAmbience(level: number) {
+    this.ambienceCh.targetGain = Math.max(0, Math.min(1, level)) * 0.14;
+    if (this.ctx && this.ambienceCh.gain) {
+      this.maybeStartLoop(this.ambienceCh.key);
+      this.ambienceCh.gain.gain.setTargetAtTime(this.ambienceCh.targetGain, this.ctx.currentTime, 0.7);
+    }
+  }
+
   public updateDrive(speedRatio: number, drifting: boolean, nitroActive: boolean, active: boolean, braking = false) {
-    if (!this.ctx || !this.engineGain || !this.engineFilter || !this.screechGain || !this.windGain) return;
+    if (!this.ctx) return;
     const now = this.ctx.currentTime;
     if (!active) {
-      this.engineGain.gain.setTargetAtTime(0, now, 0.08);
-      this.screechGain.gain.setTargetAtTime(0, now, 0.06);
-      this.windGain.gain.setTargetAtTime(0, now, 0.1);
-      this.whineGain?.gain.setTargetAtTime(0, now, 0.08);
-      this.sirenGain?.gain.setTargetAtTime(0, now, 0.15);
+      this.engineCh.targetGain = 0;
+      this.skidCh.targetGain = 0;
+      this.windCh.targetGain = 0;
+      this.sirenCh.targetGain = 0;
+      this.engineCh.gain?.gain.setTargetAtTime(0, now, 0.08);
+      this.skidCh.gain?.gain.setTargetAtTime(0, now, 0.06);
+      this.windCh.gain?.gain.setTargetAtTime(0, now, 0.1);
+      this.sirenCh.gain?.gain.setTargetAtTime(0, now, 0.15);
+      this.exposeDebug();
       return;
     }
-    // Gear simulation: rpm climbs within each of 5 gears, drops on shift
     const sr = Math.max(0, Math.min(1.25, speedRatio));
-    const gearF = Math.min(4.999, sr * 5);
-    const gear = Math.floor(gearF);
-    const rpm = gearF - gear;
-    this.gearPhase += (rpm - this.gearPhase) * 0.3;
-    const base = 52 + this.gearPhase * 120 + gear * 10 + (nitroActive ? 28 : 0);
-    this.engineOscs[0].frequency.setTargetAtTime(base, now, 0.04);
-    this.engineOscs[1].frequency.setTargetAtTime(base * 0.5, now, 0.04);
-    this.engineOscs[2].frequency.setTargetAtTime(base * 1.014, now, 0.04);
-    this.engineOscs[3]?.frequency.setTargetAtTime(base * 1.5, now, 0.04);
-    this.engineFilter.frequency.setTargetAtTime(320 + this.gearPhase * 1500 + (nitroActive ? 900 : 0), now, 0.05);
-    this.engineGain.gain.setTargetAtTime(0.05 + sr * 0.035, now, 0.08);
-    this.whineOsc?.frequency.setTargetAtTime(base * 5.2, now, 0.05);
-    this.whineGain?.gain.setTargetAtTime(nitroActive ? 0.03 : 0.004 * sr, now, 0.1);
-    this.screechGain.gain.setTargetAtTime(drifting ? 0.07 : braking && sr > 0.3 ? 0.035 : 0, now, 0.05);
-    this.windFilter?.frequency.setTargetAtTime(300 + sr * 1400, now, 0.1);
-    this.windGain.gain.setTargetAtTime(sr * 0.06, now, 0.15);
+    this.engineCh.targetRate = 0.75 + sr * 1.15 + (nitroActive ? 0.28 : 0);
+    this.engineCh.targetGain = 0.56 + sr * 0.28 + (nitroActive ? 0.1 : 0);
+    this.skidCh.targetGain = drifting ? 0.58 : braking && sr > 0.35 ? 0.34 : 0;
+    this.windCh.targetGain = sr * 0.14;
+    this.maybeStartLoop('engine_v8');
+    this.maybeStartLoop('tire_skid');
+    this.maybeStartLoop('wind_loop');
+    this.engineCh.src?.playbackRate.setTargetAtTime(this.engineCh.targetRate, now, 0.06);
+    this.engineCh.filter?.frequency.setTargetAtTime(1600 + sr * 3800 + (nitroActive ? 1400 : 0), now, 0.06);
+    this.engineCh.gain?.gain.setTargetAtTime(this.engineCh.targetGain, now, 0.06);
+    this.skidCh.gain?.gain.setTargetAtTime(this.skidCh.targetGain, now, 0.04);
+    this.windCh.gain?.gain.setTargetAtTime(this.windCh.targetGain, now, 0.12);
   }
 
-  /**
-   * Engine driven by the real drivetrain: rpm (0..1 idle→redline), throttle load,
-   * road speed (wind), tyre screech amount and gear-shift dips.
-   */
+  /** Loud, punchy real V8 engine loop modulated by live RPM, load, speed & nitro + crisp tire drift screech! */
   public updateEngine(rpm01: number, load: number, speed01: number, screech: number, nitroActive: boolean, shifting: boolean) {
-    if (!this.ctx || !this.engineGain || !this.engineFilter || !this.screechGain || !this.windGain) return;
+    if (!this.ctx) return;
     const now = this.ctx.currentTime;
-    const r = Math.max(0, Math.min(1.05, rpm01));
-    // Firing frequency of a V8-ish engine: ~ rpm/60 * 4 → 30 Hz idle … 520 Hz redline
-    const base = 34 + r * 190 + (nitroActive ? 18 : 0);
-    const k = shifting ? 0.09 : 0.03;
-    this.engineOscs[0].frequency.setTargetAtTime(base, now, k);
-    this.engineOscs[1].frequency.setTargetAtTime(base * 0.5, now, k);
-    this.engineOscs[2].frequency.setTargetAtTime(base * 1.014, now, k);
-    this.engineOscs[3]?.frequency.setTargetAtTime(base * 1.5, now, k);
-    const open = 0.38 + load * 0.62;
-    this.engineFilter.frequency.setTargetAtTime((280 + r * 2000) * open + (nitroActive ? 950 : 0), now, 0.05);
-    this.engineGain.gain.setTargetAtTime((0.042 + r * 0.036) * (0.55 + load * 0.45) * (shifting ? 0.6 : 1), now, 0.05);
-    this.whineOsc?.frequency.setTargetAtTime(base * 5.2, now, 0.05);
-    this.whineGain?.gain.setTargetAtTime(nitroActive ? 0.035 : 0.003 + 0.005 * r * load, now, 0.1);
-    this.screechGain.gain.setTargetAtTime(Math.max(0, Math.min(1, screech)) * 0.095, now, 0.04);
-    this.windFilter?.frequency.setTargetAtTime(300 + speed01 * 1500, now, 0.1);
-    this.windGain.gain.setTargetAtTime(speed01 * 0.065, now, 0.15);
+    const r = Math.max(0, Math.min(1.1, rpm01));
+    const rate = 0.72 + r * 1.38 + (nitroActive ? 0.24 : 0);
+    // Always audible at idle (~0.52), roaring strongly under throttle/redline (~0.84) and nitro (~0.94)!
+    const gain = (0.52 + r * 0.32 + (nitroActive ? 0.12 : 0)) * (0.78 + load * 0.22) * (shifting ? 0.8 : 1);
+    this.engineCh.targetRate = rate;
+    this.engineCh.targetGain = gain;
+    this.skidCh.targetGain = Math.max(0, Math.min(1, screech)) * 0.62;
+    this.windCh.targetGain = speed01 * 0.14;
+
+    this.maybeStartLoop('engine_v8');
+    this.maybeStartLoop('tire_skid');
+    this.maybeStartLoop('wind_loop');
+
+    this.engineCh.src?.playbackRate.setTargetAtTime(rate, now, shifting ? 0.07 : 0.04);
+    this.engineCh.filter?.frequency.setTargetAtTime(1500 + r * 4000 * (0.65 + load * 0.35) + (nitroActive ? 1500 : 0), now, 0.05);
+    this.engineCh.gain?.gain.setTargetAtTime(gain, now, 0.05);
+    this.skidCh.src?.playbackRate.setTargetAtTime(0.9 + speed01 * 0.34, now, 0.05);
+    this.skidCh.gain?.gain.setTargetAtTime(this.skidCh.targetGain, now, 0.04);
+    this.windCh.gain?.gain.setTargetAtTime(this.windCh.targetGain, now, 0.14);
+    this.exposeDebug();
   }
 
-  /** proximity 0..1 (1 = cop right behind you). */
   public updateSiren(proximity: number) {
-    if (!this.ctx || !this.sirenGain) return;
-    this.sirenGain.gain.setTargetAtTime(Math.max(0, Math.min(1, proximity)) * 0.045, this.ctx.currentTime, 0.2);
+    this.sirenCh.targetGain = Math.max(0, Math.min(1, proximity)) * 0.2;
+    if (!this.ctx || !this.sirenCh.gain) return;
+    this.maybeStartLoop('police_siren');
+    this.sirenCh.gain.gain.setTargetAtTime(this.sirenCh.targetGain, this.ctx.currentTime, 0.2);
   }
 
   public setRain(level: number) {
-    if (!this.ctx || !this.rainGain) return;
-    this.rainGain.gain.setTargetAtTime(level * 0.07, this.ctx.currentTime, 0.5);
+    this.rainCh.targetGain = Math.max(0, Math.min(1, level)) * 0.22;
+    if (!this.ctx || !this.rainCh.gain) return;
+    this.maybeStartLoop('rain_loop');
+    this.rainCh.gain.gain.setTargetAtTime(this.rainCh.targetGain, this.ctx.currentTime, 0.45);
   }
 
-  // ── One-shot helpers ──
   private ready(): AudioContext | null {
     if (this.muted) return null;
     this.unlock();
     return this.ctx && this.master ? this.ctx : null;
   }
 
-  private tone(type: OscillatorType, f0: number, f1: number, dur: number, vol: number, delay = 0) {
+  private playSample(key: SfxKey, gain = 0.75, rate = 1, delay = 0, pan = 0, bus: MixBus = 'sfx'): AudioBufferSourceNode | null {
     const ctx = this.ready();
-    if (!ctx) return;
+    const targetBus = bus === 'scream' ? this.screamBus : bus === 'engine' ? this.engineBus : this.sfxBus;
+    if (!ctx || !targetBus) return null;
+    const buf = this.buffers.get(key);
+    if (!buf) {
+      this.decodeOne(key);
+      return null;
+    }
     const t = ctx.currentTime + delay;
-    const o = ctx.createOscillator();
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = Math.max(0.55, Math.min(1.65, rate));
     const g = ctx.createGain();
-    o.type = type;
-    o.frequency.setValueAtTime(f0, t);
-    o.frequency.exponentialRampToValueAtTime(Math.max(1, f1), t + dur);
-    g.gain.setValueAtTime(vol, t);
-    g.gain.exponentialRampToValueAtTime(0.0008, t + dur);
-    o.connect(g);
-    g.connect(this.master!);
-    o.start(t);
-    o.stop(t + dur + 0.02);
+    g.gain.setValueAtTime(gain, t);
+    src.connect(g);
+    if (typeof ctx.createStereoPanner === 'function' && Math.abs(pan) > 0.02) {
+      const p = ctx.createStereoPanner();
+      p.pan.value = Math.max(-0.85, Math.min(0.85, pan));
+      g.connect(p);
+      p.connect(targetBus);
+    } else {
+      g.connect(targetBus);
+    }
+    src.start(t);
+    this.playedCounts[key] = (this.playedCounts[key] ?? 0) + 1;
+    this.exposeDebug();
+    return src;
   }
 
-  private noise(dur: number, vol: number, type: BiquadFilterType, f0: number, f1: number, q = 1, delay = 0) {
-    const ctx = this.ready();
-    if (!ctx) return;
-    const t = ctx.currentTime + delay;
-    const n = this.noiseSource(false);
-    const f = ctx.createBiquadFilter();
-    f.type = type;
-    f.Q.value = q;
-    f.frequency.setValueAtTime(f0, t);
-    f.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(vol, t);
-    g.gain.exponentialRampToValueAtTime(0.0008, t + dur);
-    n.connect(f);
-    f.connect(g);
-    g.connect(this.master!);
-    n.start(t, Math.random());
-    n.stop(t + dur + 0.02);
+  private pick<T>(arr: readonly T[]): T {
+    return arr[Math.floor(Math.random() * arr.length)];
   }
 
   public playCoin(combo = 1) {
-    const p = 880 + Math.min(700, combo * 60);
-    this.tone('triangle', p, p, 0.07, 0.07);
-    this.tone('triangle', p * 1.5, p * 1.5, 0.16, 0.06, 0.06);
+    this.playSample('coin_pickup', 0.48, 0.95 + Math.min(0.35, combo * 0.04));
   }
 
   public playJump() {
-    this.noise(0.5, 0.09, 'bandpass', 400, 2400, 2);
-    this.tone('sine', 180, 520, 0.3, 0.06);
+    this.playSample('ramp_jump', 0.72, 0.95 + Math.random() * 0.15);
   }
 
   public playNitro() {
-    this.noise(0.7, 0.14, 'bandpass', 300, 3200, 1.5);
-    this.tone('sawtooth', 120, 460, 0.45, 0.06);
+    this.playSample('nitro_fire', 0.85, 0.92 + Math.random() * 0.16, 0, 0, 'engine');
   }
 
   public playCrash(heavy = false) {
-    this.noise(heavy ? 0.5 : 0.25, heavy ? 0.32 : 0.18, 'lowpass', heavy ? 2200 : 3200, 180, 0.8);
-    this.tone('square', heavy ? 180 : 260, heavy ? 60 : 110, heavy ? 0.35 : 0.18, heavy ? 0.06 : 0.04);
-    this.tone('triangle', 1170, 1100, 0.3, heavy ? 0.035 : 0.02);
-    this.tone('triangle', 1730, 1650, 0.22, heavy ? 0.025 : 0.015);
+    const r = 0.88 + Math.random() * 0.24;
+    this.playSample(this.pick(CRASH_METAL), heavy ? 0.92 : 0.68, r, 0, (Math.random() - 0.5) * 0.4);
+    this.playSample(this.pick(CRASH_HIT), heavy ? 0.86 : 0.58, 0.9 + Math.random() * 0.2, 0.02);
+    if (heavy) this.playSample(this.pick(GLASS_BREAK), 0.72, 0.92 + Math.random() * 0.2, 0.04);
   }
 
   public playGlass() {
-    for (let i = 0; i < 5; i++) this.tone('sine', 2400 + Math.random() * 2600, 2000, 0.18 + Math.random() * 0.2, 0.025, i * 0.025);
-    this.noise(0.25, 0.08, 'highpass', 4000, 6000, 0.7);
+    this.playSample(this.pick(GLASS_BREAK), 0.72, 0.92 + Math.random() * 0.22);
+  }
+
+  public playSmash(heavy = false) {
+    this.playSample(this.pick(CRASH_HIT), heavy ? 0.78 : 0.55, 0.9 + Math.random() * 0.28);
+    if (heavy) this.playSample(this.pick(CRASH_METAL), 0.55, 0.95 + Math.random() * 0.2, 0.02);
   }
 
   public playSplat(clean = false) {
     if (clean) {
-      this.tone('sine', 520, 180, 0.18, 0.09);
-      this.tone('triangle', 1300, 1300, 0.08, 0.03, 0.04);
+      this.playSample('crash_hit1', 0.5, 1.25);
       return;
     }
-    this.noise(0.22, 0.2, 'lowpass', 900, 120, 1.2);
-    this.tone('sine', 140, 50, 0.2, 0.12);
+    this.playSample(this.pick(GORE_WET), 0.58, 0.88 + Math.random() * 0.28, 0, 0, 'scream');
   }
 
-  /** Formant-synthesized horror/arcade vocal screams (5 distinct variations: shriek, guttural yell, panic wail, manic horror, gasp). */
-  public playScream(manic = false) {
+  /** Strictly polyphony-capped (max 2 overlapping) + 280ms cooldown so screams NEVER drown out the car engine! */
+  public playScream(manic = false, gender?: 'female' | 'male', pan = 0) {
     const ctx = this.ready();
     if (!ctx) return;
     const now = ctx.currentTime;
-    if (now - this.lastScreamAt < 0.085) return;
+    if (now - this.lastScreamAt < SCREAM_COOLDOWN_SEC) {
+      this.screamsBlockedByCap++;
+      return;
+    }
+    if (this.activeScreams >= MAX_SCREAM_POLYPHONY) {
+      this.screamsBlockedByCap++;
+      return;
+    }
     this.lastScreamAt = now;
 
-    const variant = Math.floor(Math.random() * 5);
-    const presets: [number, number, number, number, number, number][] = [
-      // [f0, f1, formant1, formant2, dur, vibHz]
-      [620, 440, 1150, 2650, 0.55, 16], // high-pitched terrified shriek
-      [230, 155, 760, 1850, 0.5, 12],   // deep guttural agony yell
-      [480, 740, 1020, 2350, 0.62, 22], // frantic rising terror wail
-      [740, 320, 1320, 2850, 0.42, 18], // sudden blood-curdling horror yelp
-      [350, 210, 900, 2100, 0.68, 14],  // long agonizing Carmageddon scream
-    ];
-    const [baseF0, baseF1, form1, form2, dur, vibHz] = presets[variant];
-    const pitchJitter = 0.88 + Math.random() * 0.28 + (manic ? 0.12 : 0);
-
-    const src = ctx.createOscillator();
-    src.type = variant % 2 === 0 ? 'sawtooth' : 'square';
-    src.frequency.setValueAtTime(baseF0 * pitchJitter, now);
-    src.frequency.exponentialRampToValueAtTime(Math.max(80, baseF1 * pitchJitter), now + dur);
-
-    // Vocal vibrato / panic quiver
-    const vib = ctx.createOscillator();
-    vib.frequency.value = vibHz;
-    const vibG = ctx.createGain();
-    vibG.gain.value = baseF0 * 0.065;
-    vib.connect(vibG);
-    vibG.connect(src.frequency);
-
-    // Dual parallel vocal formant filters + breathy scream noise
-    const env = ctx.createGain();
-    env.gain.setValueAtTime(0.001, now);
-    env.gain.linearRampToValueAtTime(0.16, now + 0.035);
-    env.gain.exponentialRampToValueAtTime(0.0008, now + dur);
-
-    for (const [ff, q, gAmt] of [[form1, 4.5, 0.7], [form2, 6.0, 0.45]] as const) {
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(ff * (0.94 + Math.random() * 0.14), now);
-      bp.Q.value = q;
-      const fg = ctx.createGain();
-      fg.gain.value = gAmt;
-      src.connect(bp);
-      bp.connect(fg);
-      fg.connect(env);
+    const pool = gender === 'female' ? SCREAM_FEMALE : gender === 'male' ? SCREAM_MALE : SCREAM_ALL;
+    const key = this.pick(pool);
+    const rate = 0.92 + Math.random() * 0.18 + (manic ? 0.05 : 0);
+    const src = this.playSample(key, manic ? 0.42 : 0.34, rate, 0, pan, 'scream');
+    if (src) {
+      this.activeScreams++;
+      src.onended = () => {
+        this.activeScreams = Math.max(0, this.activeScreams - 1);
+        this.exposeDebug();
+      };
+      this.exposeDebug();
     }
-    // Raspy glottal shriek noise layer
-    const rasp = this.noiseSource(false);
-    const rbp = ctx.createBiquadFilter();
-    rbp.type = 'bandpass';
-    rbp.frequency.value = form2;
-    rbp.Q.value = 3;
-    const rg = ctx.createGain();
-    rg.gain.value = 0.22;
-    rasp.connect(rbp);
-    rbp.connect(rg);
-    rg.connect(env);
-
-    env.connect(this.master!);
-    src.start(now);
-    vib.start(now);
-    rasp.start(now, Math.random());
-    src.stop(now + dur + 0.03);
-    vib.stop(now + dur + 0.03);
-    rasp.stop(now + dur + 0.03);
   }
 
-  /** Distinct animal vocalizations on scatter or impact (horse, cow, sheep, dog, cat, rat, pigeon). */
-  public playAnimal(kind: 'horse' | 'cow' | 'sheep' | 'dog' | 'cat' | 'rat' | 'pigeon') {
+  /** Subtle background fleeing shout — shares the same strict 2-voice cap and 3.4s cooldown. */
+  public playPanicShout(gender?: 'female' | 'male', pan = 0) {
     const ctx = this.ready();
     if (!ctx) return;
     const now = ctx.currentTime;
-    if (now - this.lastAnimalAt < 0.08) return;
-    this.lastAnimalAt = now;
-
-    if (kind === 'cow') {
-      // Resonant farm cow moo (low sawtooth through nasal formant)
-      const o = ctx.createOscillator();
-      o.type = 'sawtooth';
-      o.frequency.setValueAtTime(145, now);
-      o.frequency.exponentialRampToValueAtTime(92, now + 0.62);
-      const f = ctx.createBiquadFilter();
-      f.type = 'bandpass';
-      f.frequency.setValueAtTime(420, now);
-      f.frequency.linearRampToValueAtTime(280, now + 0.62);
-      f.Q.value = 4.2;
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.001, now);
-      g.gain.linearRampToValueAtTime(0.24, now + 0.06);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.65);
-      o.connect(f);
-      f.connect(g);
-      g.connect(this.master!);
-      o.start(now);
-      o.stop(now + 0.68);
-    } else if (kind === 'horse') {
-      // Panic horse whinny/neigh with rapid vibrato drop
-      const o = ctx.createOscillator();
-      o.type = 'sawtooth';
-      o.frequency.setValueAtTime(920, now);
-      o.frequency.exponentialRampToValueAtTime(340, now + 0.55);
-      const lfo = ctx.createOscillator();
-      lfo.frequency.value = 18;
-      const lg = ctx.createGain();
-      lg.gain.value = 85;
-      lfo.connect(lg);
-      lg.connect(o.frequency);
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.value = 1400;
-      bp.Q.value = 3.5;
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.001, now);
-      g.gain.linearRampToValueAtTime(0.18, now + 0.04);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.58);
-      o.connect(bp);
-      bp.connect(g);
-      g.connect(this.master!);
-      o.start(now);
-      lfo.start(now);
-      o.stop(now + 0.6);
-      lfo.stop(now + 0.6);
-    } else if (kind === 'sheep') {
-      // Fast tremolo sheep bleat
-      const o = ctx.createOscillator();
-      o.type = 'sawtooth';
-      o.frequency.setValueAtTime(420, now);
-      o.frequency.linearRampToValueAtTime(370, now + 0.42);
-      const lfo = ctx.createOscillator();
-      lfo.frequency.value = 26;
-      const lg = ctx.createGain();
-      lg.gain.value = 38;
-      lfo.connect(lg);
-      lg.connect(o.frequency);
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.value = 1150;
-      bp.Q.value = 4.5;
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.16, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.44);
-      o.connect(bp);
-      bp.connect(g);
-      g.connect(this.master!);
-      o.start(now);
-      lfo.start(now);
-      o.stop(now + 0.46);
-      lfo.stop(now + 0.46);
-    } else if (kind === 'dog') {
-      // Startled bark/yelp
-      this.tone('sawtooth', 580, 230, 0.16, 0.14);
-      this.noise(0.12, 0.12, 'bandpass', 1200, 600, 2.5);
-    } else if (kind === 'cat') {
-      this.tone('sawtooth', 1100, 1680, 0.12, 0.1);
-      this.tone('sawtooth', 1680, 720, 0.24, 0.09, 0.11);
-    } else if (kind === 'rat') {
-      this.tone('sine', 3300, 5100, 0.08, 0.08);
-      this.tone('sine', 4600, 2900, 0.07, 0.07, 0.07);
-    } else {
-      this.noise(0.24, 0.09, 'bandpass', 1600, 900, 2);
+    if (now - this.lastPanicAt < PANIC_COOLDOWN_SEC || this.activeScreams >= MAX_SCREAM_POLYPHONY) return;
+    this.lastPanicAt = now;
+    const pool = gender === 'female' ? SCREAM_FEMALE : SCREAM_MALE;
+    const src = this.playSample(this.pick(pool), 0.22, 0.98 + Math.random() * 0.14, 0, pan, 'scream');
+    if (src) {
+      this.activeScreams++;
+      src.onended = () => {
+        this.activeScreams = Math.max(0, this.activeScreams - 1);
+        this.exposeDebug();
+      };
+      this.exposeDebug();
     }
   }
 
-  /** Visceral multi-layer wet crunch + arterial splat + bone snap; intensity 0..1. */
-  public playGore(intensity = 0.5) {
-    const k = Math.max(0.25, Math.min(1, intensity));
-    // Wet meaty crunch + low sub impact
-    this.noise(0.22 + k * 0.3, 0.22 + k * 0.22, 'lowpass', 950, 95, 1.5);
-    this.tone('sine', 125, 34, 0.26, 0.19 * k);
-    // Crisp bone-crack transients
-    this.noise(0.045, 0.18 * k, 'bandpass', 2800, 1400, 6.5, 0.015);
-    this.noise(0.04, 0.14 * k, 'bandpass', 3600, 1900, 8, 0.065);
-    // Liquid splatter & visceral squelch
-    this.noise(0.36, 0.16 * k, 'bandpass', 1400, 320, 2.2, 0.04);
-    if (k > 0.65) {
-      this.noise(0.45, 0.18, 'lowpass', 620, 100, 2.4, 0.08);
-    }
+  public playGore(intensity = 0.65, pan = 0) {
+    const ctx = this.ready();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    if (now - this.lastGoreAt < 0.09) return;
+    this.lastGoreAt = now;
+
+    const k = Math.max(0.35, Math.min(1, intensity));
+    this.playSample(this.pick(GORE_CRUNCH), 0.52 + k * 0.24, 0.88 + Math.random() * 0.24, 0, pan, 'scream');
+    this.playSample(this.pick(GORE_WET), 0.46 + k * 0.22, 0.85 + Math.random() * 0.3, 0.025, pan, 'scream');
   }
 
   public playExplosion(size = 1) {
-    this.noise(1.6 * size, 0.44, 'lowpass', 1600, 60, 0.7);
-    this.tone('sine', 90, 28, 0.9 * size, 0.3);
-    this.noise(0.18, 0.22, 'highpass', 2000, 900, 0.5);
+    this.playSample('explosion_1', Math.min(1.0, 0.78 * size), 0.85 + Math.random() * 0.2);
+    this.playSample(this.pick(COLLAPSE_BOOMS), Math.min(0.92, 0.68 * size), 0.9, 0.04);
   }
 
-  /** Thunderous building collapse + cascading structural cracks + shattering glass booms! */
   public playCollapse() {
-    this.noise(2.9, 0.46, 'lowpass', 720, 38, 0.65);
-    this.tone('sine', 62, 22, 2.4, 0.32);
-    this.playGlass();
-    this.noise(0.35, 0.24, 'highpass', 3200, 6500, 0.8, 0.12);
-    for (let i = 0; i < 8; i++) {
-      this.noise(0.32, 0.16, 'bandpass', 280 + Math.random() * 680, 110, 2.2, 0.16 + i * 0.22);
-    }
-    window.setTimeout(() => this.playGlass(), 240);
+    this.playSample('collapse_1', 0.95, 0.82 + Math.random() * 0.14, 0);
+    this.playSample('collapse_2', 0.85, 0.75 + Math.random() * 0.12, 0.08);
+    this.playSample(this.pick(GLASS_BREAK), 0.78, 0.9 + Math.random() * 0.16, 0.05);
+    this.playSample(this.pick(CRASH_METAL), 0.78, 0.78, 0.16);
   }
 
   public playHydrant() {
-    this.noise(1.4, 0.12, 'bandpass', 2400, 1800, 0.8);
-    this.tone('square', 220, 120, 0.12, 0.04);
+    this.playSample('hydrant_spray', 0.68, 0.95 + Math.random() * 0.15);
+    this.playSample(this.pick(CRASH_METAL), 0.5, 1.15);
   }
 
   public playHeal() {
-    [523, 659, 784, 1046].forEach((f, i) => this.tone('triangle', f, f, 0.16, 0.06, i * 0.06));
+    this.playSample('heal_pickup', 0.65, 1.05);
   }
 
   public playCheckpoint() {
-    [523, 659, 784, 1046, 1318].forEach((f, i) => this.tone('square', f, f, 0.15, 0.04, i * 0.055));
-    this.noise(0.8, 0.05, 'highpass', 6000, 9000, 0.5, 0.1);
+    this.playSample('checkpoint_ding', 0.68, 1.0);
   }
 
   public playThunder() {
-    this.noise(3.5, 0.35, 'lowpass', 900, 50, 0.6, 0.15);
-    this.noise(0.4, 0.2, 'lowpass', 3000, 400, 0.5);
+    this.playSample('thunder_1', 0.78, 0.9 + Math.random() * 0.18);
   }
 
   public playWallHit() {
-    this.tone('square', 140, 70, 0.14, 0.05);
-    this.noise(0.18, 0.18, 'lowpass', 1800, 300, 0.7);
+    this.playSample(this.pick(CRASH_HIT), 0.82, 0.85 + Math.random() * 0.2);
+    this.playSample(this.pick(CRASH_METAL), 0.62, 0.9, 0.02);
   }
 }
 

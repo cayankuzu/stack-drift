@@ -68,10 +68,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
             </div>
           </div>
 
-          {/* Volume */}
+          {/* Volume & Per-Category Audio Mix */}
           <div className="setting-group">
             <span className="setting-label">
-              {settings.muted ? <VolumeX size={13} /> : <Volume2 size={13} />} Ses{' '}
+              {settings.muted ? <VolumeX size={13} /> : <Volume2 size={13} />} Genel Ses{' '}
               <em>{settings.muted ? 'Kapalı' : `%${Math.round(settings.volume * 100)}`}</em>
             </span>
             <div className="volume-row">
@@ -89,12 +89,54 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
                 max={100}
                 step={5}
                 className="clean-slider"
+                aria-label="Genel Ses"
                 value={settings.muted ? 0 : Math.round(settings.volume * 100)}
                 onChange={(e) => {
                   const v = Number(e.target.value) / 100;
                   onChange({ volume: v, muted: v === 0 });
                 }}
               />
+            </div>
+            <div className="mix-grid">
+              <label className="mix-item">
+                <span>Motor & Sürüş <em>%{Math.round(settings.engineVolume * 100)}</em></span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  className="clean-slider"
+                  aria-label="Motor ve Sürüş Sesi"
+                  value={Math.round(settings.engineVolume * 100)}
+                  onChange={(e) => onChange({ engineVolume: Number(e.target.value) / 100 })}
+                />
+              </label>
+              <label className="mix-item">
+                <span>Çarpışma & Yıkım <em>%{Math.round(settings.sfxVolume * 100)}</em></span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  className="clean-slider"
+                  aria-label="Çarpışma ve Yıkım Sesi"
+                  value={Math.round(settings.sfxVolume * 100)}
+                  onChange={(e) => onChange({ sfxVolume: Number(e.target.value) / 100 })}
+                />
+              </label>
+              <label className="mix-item">
+                <span>Çığlıklar & Ezilme <em>%{Math.round(settings.screamVolume * 100)}</em></span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  className="clean-slider"
+                  aria-label="Çığlıklar ve Ezilme Sesi"
+                  value={Math.round(settings.screamVolume * 100)}
+                  onChange={(e) => onChange({ screamVolume: Number(e.target.value) / 100 })}
+                />
+              </label>
             </div>
           </div>
 

@@ -23,6 +23,8 @@ export interface DriverFaceProps {
   hp: number;
   maxHp: number;
   violence: ViolenceLevel;
+  /** True while the driver is actively speaking a gritty horror voice line (syncs jaw & mouth animation). */
+  talking?: boolean;
 }
 
 type Brow = 'flat' | 'angry' | 'up' | 'mad';
@@ -476,6 +478,13 @@ export function drawDriverPortrait(ctx: CanvasRenderingContext2D, p: DriverFaceP
   const skullCrack = clamp01((0.42 - hpK) / 0.34);
   const sweat = ex.sweat || hpK < 0.32 ? 1 : 0;
   const G = geoOf(ex, L, p.driverId);
+  // Lip-sync talking mouth animation whenever the horror driver is shouting a voice line!
+  if (p.talking && !dead) {
+    const syllable = Math.abs(Math.sin(t * 17.5) * 0.72 + Math.sin(t * 29.3) * 0.28);
+    G.open = Math.max(G.open * 0.45, 0.22 + syllable * 0.85);
+    G.jaw = G.open * 4.4;
+    G.wide = Math.max(G.wide, 0.55 + syllable * 0.45);
+  }
 
   const img = ctx.createImageData(W, H);
   const buf = img.data;
@@ -1416,7 +1425,7 @@ export function DriverFace(props: DriverFaceProps) {
   const ch = getDriverById(props.driverId);
   return (
     <div
-      className={`driver-face ${props.wantedStars > 0 ? 'is-wanted' : ''} ${props.hp / Math.max(1, props.maxHp) < 0.3 ? 'is-critical' : ''}`}
+      className={`driver-face ${props.wantedStars > 0 ? 'is-wanted' : ''} ${props.hp / Math.max(1, props.maxHp) < 0.3 ? 'is-critical' : ''} ${props.talking ? 'is-talking' : ''}`}
       role="img"
       aria-label={ch.name}
     >

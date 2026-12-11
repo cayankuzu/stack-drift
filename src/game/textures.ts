@@ -210,179 +210,169 @@ export function getFacade(kind: FacadeKind, style: TexStyle, variant = 0): Facad
       }
     }
   } else if (kind === 'office') {
-    const hasPhoto = !pixel && tileImage(c, concreteImage, W, H, 256, variant % 2 ? '#c9c2b3' : '#a7b0b8', 0.45);
+    const hasPhoto = !pixel && tileImage(c, concreteImage, W, H, 256, variant % 2 ? '#585550' : '#4a5058', 0.58);
     if (!hasPhoto) {
-      c.fillStyle = variant % 2 ? '#bdb6a7' : '#9aa4ad';
+      c.fillStyle = variant % 2 ? '#52504c' : '#454b52';
       c.fillRect(0, 0, W, H);
-      noiseFill(c, W, H, rnd, 0.08, px(2));
+      noiseFill(c, W, H, rnd, 0.14, px(2));
     }
     r.fillStyle = '#d8d8d8';
     r.fillRect(0, 0, W, H);
     for (let f = 0; f < floors; f++) {
       const y0 = f * fh;
-      // Horizontal ribbon windows
       const wy = y0 + fh * 0.18;
       const wh = fh * 0.5;
-      c.fillStyle = '#1b2733';
+      c.fillStyle = '#0d131a';
       c.fillRect(0, wy, W, wh);
       const gg = c.createLinearGradient(0, wy, 0, wy + wh);
-      gg.addColorStop(0, 'rgba(160,190,220,0.45)');
-      gg.addColorStop(1, 'rgba(20,30,40,0.1)');
+      gg.addColorStop(0, 'rgba(90,105,120,0.32)');
+      gg.addColorStop(1, 'rgba(10,12,16,0.12)');
       c.fillStyle = gg;
       c.fillRect(0, wy, W, wh);
       r.fillStyle = '#1a1a1a';
       r.fillRect(0, wy, W, wh);
-      for (let b = 0; b < bays * 2; b++) litWindow(b * (bw / 2) + px(2), wy + px(2), bw / 2 - px(4), wh - px(4), 0.45);
-      c.fillStyle = 'rgba(40,40,40,0.9)';
+      for (let b = 0; b < bays * 2; b++) litWindow(b * (bw / 2) + px(2), wy + px(2), bw / 2 - px(4), wh - px(4), 0.34);
+      c.fillStyle = 'rgba(20,20,22,0.92)';
       for (let x = 0; x <= W; x += bw / 2) c.fillRect(x - px(1), wy, px(2), wh);
-      // Ledge shadow
-      c.fillStyle = 'rgba(0,0,0,0.25)';
-      c.fillRect(0, wy + wh, W, px(4));
+      // Grimy concrete rain streak under ledge
+      c.fillStyle = 'rgba(0,0,0,0.38)';
+      c.fillRect(0, wy + wh, W, px(7));
     }
   } else if (kind === 'brick' || kind === 'apartment') {
     const isBrick = kind === 'brick';
-    const tint = isBrick ? (variant % 2 ? '#8a3b2a' : '#9c5236') : variant % 2 ? '#d9c7a3' : '#c9a98a';
-    const hasPhoto = !pixel && tileImage(c, isBrick ? brickImage : concreteImage, W, H, isBrick ? 128 : 256, tint, isBrick ? 0.25 : 0.55);
+    const tint = isBrick ? (variant % 2 ? '#4d1f19' : '#59291e') : variant % 2 ? '#595247' : '#4d443b';
+    const hasPhoto = !pixel && tileImage(c, isBrick ? brickImage : concreteImage, W, H, isBrick ? 128 : 256, tint, isBrick ? 0.45 : 0.62);
     if (!hasPhoto) {
       c.fillStyle = tint;
       c.fillRect(0, 0, W, H);
       if (isBrick) {
-        c.fillStyle = 'rgba(0,0,0,0.18)';
+        c.fillStyle = 'rgba(0,0,0,0.28)';
         const bh = px(6);
         for (let y = 0; y < H; y += bh) {
           c.fillRect(0, y, W, Math.max(1, px(1)));
           const off = (y / bh) % 2 ? px(8) : 0;
           for (let x = off; x < W; x += px(16)) c.fillRect(x, y, Math.max(1, px(1)), bh);
         }
-      } else noiseFill(c, W, H, rnd, 0.1, px(2));
+      } else noiseFill(c, W, H, rnd, 0.14, px(2));
     }
     r.fillStyle = '#e0e0e0';
     r.fillRect(0, 0, W, H);
-    // Floor cornice lines
-    c.fillStyle = 'rgba(255,255,255,0.18)';
-    for (let f = 0; f < floors; f++) c.fillRect(0, f * fh, W, px(3));
+    // Soot & moisture stains dripping down decayed facades
+    for (let i = 0; i < 20; i++) {
+      c.fillStyle = `rgba(10,8,8,${0.12 + rnd() * 0.18})`;
+      c.fillRect(rnd() * W, rnd() * H * 0.6, px(4 + rnd() * 8), H * (0.2 + rnd() * 0.45));
+    }
+    c.fillStyle = 'rgba(0,0,0,0.3)';
+    for (let f = 0; f < floors; f++) c.fillRect(0, f * fh, W, px(4));
     for (let f = 0; f < floors; f++) {
       for (let b = 0; b < bays; b++) {
         const wx = b * bw + bw * 0.24;
         const wy = f * fh + fh * 0.2;
         const ww = bw * 0.52;
         const wh = fh * 0.58;
-        // Lintel + sill
-        c.fillStyle = isBrick ? '#d6cfc2' : '#efe6d6';
+        // Weathered dark concrete lintel + sill
+        c.fillStyle = isBrick ? '#4e4842' : '#57524a';
         c.fillRect(wx - px(4), wy - px(5), ww + px(8), px(5));
         c.fillRect(wx - px(5), wy + wh, ww + px(10), px(5));
-        // Frame + glass
-        c.fillStyle = '#f2efe8';
+        // Dark grimy frame + glass
+        c.fillStyle = '#33302c';
         c.fillRect(wx - px(2), wy - px(1), ww + px(4), wh + px(2));
         const gg = c.createLinearGradient(wx, wy, wx + ww, wy + wh);
-        gg.addColorStop(0, '#2a3946');
-        gg.addColorStop(0.5, '#3f5466');
-        gg.addColorStop(1, '#1b2630');
+        gg.addColorStop(0, '#161e26');
+        gg.addColorStop(0.5, '#24303a');
+        gg.addColorStop(1, '#0d1218');
         c.fillStyle = gg;
         c.fillRect(wx, wy, ww, wh);
-        c.fillStyle = '#f2efe8';
+        c.fillStyle = '#2e2c28';
         c.fillRect(wx + ww / 2 - px(1), wy, px(2), wh);
         c.fillRect(wx, wy + wh * 0.4, ww, px(2));
         r.fillStyle = '#202020';
         r.fillRect(wx, wy, ww, wh);
-        litWindow(wx, wy, ww, wh, 0.48);
+        litWindow(wx, wy, ww, wh, 0.36);
         e.fillStyle = '#000';
         e.fillRect(wx + ww / 2 - px(1), wy, px(2), wh);
-        // Shutters on apartments
         if (!isBrick && (b + f + variant) % 3 === 0) {
-          c.fillStyle = variant % 2 ? '#2f6b4f' : '#7a4a2a';
+          c.fillStyle = variant % 2 ? '#1e362a' : '#3d2417';
           c.fillRect(wx - px(12), wy, px(9), wh);
           c.fillRect(wx + ww + px(3), wy, px(9), wh);
         }
-        // AC unit / flower box
         if ((b * 3 + f + variant) % 5 === 0) {
-          c.fillStyle = '#d4d8dc';
+          c.fillStyle = '#474c52';
           c.fillRect(wx + ww * 0.15, wy + wh + px(6), ww * 0.45, px(14));
-          c.fillStyle = '#8f969c';
+          c.fillStyle = '#24272b';
           c.fillRect(wx + ww * 0.2, wy + wh + px(9), ww * 0.35, px(2));
-        } else if ((b + f * 2) % 4 === 1) {
-          c.fillStyle = '#5b3a24';
-          c.fillRect(wx - px(2), wy + wh + px(4), ww + px(4), px(7));
-          c.fillStyle = '#d94a6b';
-          for (let k = 0; k < 6; k++) c.fillRect(wx + (k * ww) / 6, wy + wh + px(1), px(4), px(4));
         }
       }
     }
   } else if (kind === 'warehouse') {
-    const hasPhoto = !pixel && tileImage(c, metalImage, W, H, 256, variant % 2 ? '#5f6b73' : '#76695a', 0.35);
+    const hasPhoto = !pixel && tileImage(c, metalImage, W, H, 256, variant % 2 ? '#3b4248' : '#4a4036', 0.5);
     if (!hasPhoto) {
-      c.fillStyle = variant % 2 ? '#5f6b73' : '#76695a';
+      c.fillStyle = variant % 2 ? '#3b4248' : '#4a4036';
       c.fillRect(0, 0, W, H);
       for (let x = 0; x < W; x += px(8)) {
-        c.fillStyle = 'rgba(0,0,0,0.22)';
+        c.fillStyle = 'rgba(0,0,0,0.28)';
         c.fillRect(x, 0, px(3), H);
-        c.fillStyle = 'rgba(255,255,255,0.08)';
+        c.fillStyle = 'rgba(255,255,255,0.04)';
         c.fillRect(x + px(4), 0, px(2), H);
       }
     }
     r.fillStyle = '#9a9a9a';
     r.fillRect(0, 0, W, H);
-    // Clerestory window strip
     for (let b = 0; b < bays; b++) {
       const wx = b * bw + bw * 0.12;
       const wy = fh * 0.3;
-      c.fillStyle = '#1d2a33';
+      c.fillStyle = '#121920';
       c.fillRect(wx, wy, bw * 0.76, fh * 0.35);
-      litWindow(wx, wy, bw * 0.76, fh * 0.35, 0.35);
+      litWindow(wx, wy, bw * 0.76, fh * 0.35, 0.28);
     }
-    // Rust streaks
-    for (let i = 0; i < 14; i++) {
-      c.fillStyle = `rgba(120,60,20,${0.08 + rnd() * 0.12})`;
-      c.fillRect(rnd() * W, rnd() * H * 0.5, px(3), H * (0.2 + rnd() * 0.5));
+    for (let i = 0; i < 20; i++) {
+      c.fillStyle = `rgba(92,32,12,${0.14 + rnd() * 0.18})`;
+      c.fillRect(rnd() * W, rnd() * H * 0.5, px(4), H * (0.25 + rnd() * 0.5));
     }
   } else {
-    // Storefront podium: 4 shop bays with lit display windows + sign band
-    c.fillStyle = '#1f232a';
+    // Gritty seedy urban storefront podium
+    c.fillStyle = '#14161b';
     c.fillRect(0, 0, W, H);
     r.fillStyle = '#909090';
     r.fillRect(0, 0, W, H);
-    const signCols = ['#e63946', '#2a9d8f', '#f4a261', '#3a86ff', '#8338ec', '#ffbe0b'];
+    const signCols = ['#7f131b', '#523415', '#1d3c3b', '#4d172d', '#5c1f14', '#2a3442'];
     for (let b = 0; b < bays; b++) {
       const x0 = b * bw;
       const sc = signCols[Math.floor(rnd() * signCols.length)];
-      // Sign band
       c.fillStyle = sc;
       c.fillRect(x0 + px(4), H * 0.04, bw - px(8), H * 0.18);
-      e.fillStyle = shade(sc, 0.1);
+      e.fillStyle = shade(sc, 0.05);
       e.fillRect(x0 + px(4), H * 0.04, bw - px(8), H * 0.18);
-      c.fillStyle = 'rgba(255,255,255,0.85)';
+      c.fillStyle = 'rgba(220,210,195,0.68)';
       for (let k = 0; k < 4; k++) c.fillRect(x0 + bw * 0.2 + k * bw * 0.16, H * 0.09, bw * 0.1, H * 0.08);
-      // Display window
       const wy = H * 0.3;
       const wh = H * 0.62;
       const door = b % 2 === 0;
       const ww = door ? bw * 0.58 : bw - px(14);
       const g = c.createLinearGradient(0, wy, 0, wy + wh);
-      g.addColorStop(0, '#2c3c48');
-      g.addColorStop(1, '#121a20');
+      g.addColorStop(0, '#1a232b');
+      g.addColorStop(1, '#0a0f14');
       c.fillStyle = g;
       c.fillRect(x0 + px(7), wy, ww, wh);
       r.fillStyle = '#151515';
       r.fillRect(x0 + px(7), wy, ww, wh);
-      const lit = rnd() < 0.85;
+      const lit = rnd() < 0.7;
       if (lit) {
         const lg = e.createLinearGradient(0, wy, 0, wy + wh);
-        lg.addColorStop(0, '#fff2d6');
-        lg.addColorStop(1, '#c98d4a');
+        lg.addColorStop(0, '#c99352');
+        lg.addColorStop(1, '#6b3f1a');
         e.fillStyle = lg;
         e.fillRect(x0 + px(7), wy, ww, wh);
-        // Goods silhouettes
-        e.fillStyle = 'rgba(0,0,0,0.45)';
+        e.fillStyle = 'rgba(0,0,0,0.58)';
         for (let k = 0; k < 5; k++) e.fillRect(x0 + px(10) + k * (ww / 5), wy + wh * (0.45 + rnd() * 0.3), ww / 8, wh * 0.4);
       }
       if (door) {
-        c.fillStyle = '#3d2a1e';
+        c.fillStyle = '#291c14';
         c.fillRect(x0 + bw * 0.68, wy, bw * 0.24, wh + H * 0.08);
-        c.fillStyle = '#c9a227';
+        c.fillStyle = '#997a1f';
         c.fillRect(x0 + bw * 0.71, wy + wh * 0.5, px(3), px(3));
       }
-      // Pilaster
-      c.fillStyle = '#3b4048';
+      c.fillStyle = '#262930';
       c.fillRect(x0, 0, px(6), H);
     }
   }
@@ -408,8 +398,8 @@ function shade(hex: string, amt: number): string {
 // ─────────────────────────────────────────────────────────────────────────────
 // NEON SIGNS / BILLBOARDS
 // ─────────────────────────────────────────────────────────────────────────────
-export const SIGN_WORDS = ['OTEL', 'KEBAP 24', 'BAR', 'SİNEMA', 'DİSKO', 'PİZZA', 'KUMARHANE', 'MARKET', 'SUSHİ', 'GARAJ', 'NEON', 'KULÜP', 'DÖNER', 'ECZANE'];
-export const SIGN_COLORS = ['#ff2bd6', '#22e1ff', '#ffd23f', '#ff4d6d', '#7cff6b', '#a855f7', '#ff8c1a'];
+export const SIGN_WORDS = ['OTEL', 'KEBAP 24', 'BAR', 'KASAP', 'MORG', 'PİZZA', 'KUMARHANE', 'GARAJ', 'KULÜP', 'KAHVE', 'ECZANE', 'OTO YIKIM'];
+export const SIGN_COLORS = ['#dc2626', '#b91c1c', '#d97706', '#e11d48', '#0891b2', '#9333ea', '#ea580c'];
 const signCache = new Map<string, THREE.Texture>();
 
 export function getSignTexture(word: string, color: string, style: TexStyle): THREE.Texture {
@@ -819,37 +809,37 @@ export function paintSkyCanvas(kind: SkyKind, style: TexStyle): HTMLCanvasElemen
   const rnd = mulberry32(2024);
   const stops: Record<SkyKind, [number, string][]> = {
     night: [
-      [0, '#03050d'],
-      [0.32, '#081026'],
-      [0.46, '#1a1840'],
-      [0.5, '#3b2152'],
-      [0.53, '#121022'],
-      [1, '#05060a'],
+      [0, '#04050d'],
+      [0.28, '#0b0c1c'],
+      [0.43, '#171127'],
+      [0.495, '#140d1b'],
+      [0.54, '#140d1b'],
+      [1, '#09070f'],
     ],
     rain: [
-      [0, '#06080c'],
-      [0.35, '#10151d'],
-      [0.48, '#1f2630'],
-      [0.5, '#2a2e36'],
-      [0.53, '#0c0e12'],
-      [1, '#05060a'],
+      [0, '#06080d'],
+      [0.32, '#0e131b'],
+      [0.44, '#181f29'],
+      [0.495, '#13181f'],
+      [0.54, '#13181f'],
+      [1, '#0a0d12'],
     ],
     fog: [
-      [0, '#0c0f0d'],
-      [0.35, '#1b211d'],
-      [0.48, '#2c342e'],
-      [0.5, '#353d36'],
-      [0.53, '#1d221e'],
-      [1, '#0b0d0b'],
+      [0, '#0d1013'],
+      [0.32, '#181c20'],
+      [0.44, '#22262b'],
+      [0.495, '#222428'],
+      [0.54, '#222428'],
+      [1, '#15171a'],
     ],
     sunset: [
-      [0, '#0c1230'],
-      [0.25, '#273a78'],
-      [0.4, '#8a4a8c'],
-      [0.47, '#f08a4b'],
-      [0.5, '#ffc47a'],
-      [0.53, '#3a2a35'],
-      [1, '#120e14'],
+      [0, '#060409'],
+      [0.2, '#14080e'],
+      [0.35, '#2b0f15'],
+      [0.45, '#4c1619'],
+      [0.495, '#2a1419'],
+      [0.535, '#221218'],
+      [1, '#120a0e'],
     ],
   };
   const g = ctx.createLinearGradient(0, 0, 0, H);
@@ -858,93 +848,69 @@ export function paintSkyCanvas(kind: SkyKind, style: TexStyle): HTMLCanvasElemen
   ctx.fillRect(0, 0, W, H);
 
   if (kind === 'night' || kind === 'sunset') {
-    const n = pixel ? 220 : 1600;
+    const n = pixel ? 220 : 1400;
     for (let i = 0; i < n; i++) {
-      const y = rnd() * H * 0.42;
-      const a = (1 - y / (H * 0.45)) * (0.35 + rnd() * 0.65) * (kind === 'sunset' ? 0.35 : 1);
+      const y = rnd() * H * 0.4;
+      const a = (1 - y / (H * 0.42)) * (0.3 + rnd() * 0.65) * (kind === 'sunset' ? 0.3 : 1);
       ctx.fillStyle = `rgba(${220 + rnd() * 35},${225 + rnd() * 30},255,${a})`;
       const s = pixel ? 1 : rnd() < 0.05 ? 2 : 1;
       ctx.fillRect(rnd() * W, y, s, s);
     }
   }
   if (kind === 'night') {
-    // Moon with halo
+    // Moon with subtle halo
     const mx = W * 0.7;
     const my = H * 0.2;
     const mr = pixel ? 5 : 16;
     const halo = ctx.createRadialGradient(mx, my, mr, mx, my, mr * 8);
-    halo.addColorStop(0, 'rgba(200,215,255,0.35)');
-    halo.addColorStop(1, 'rgba(200,215,255,0)');
+    halo.addColorStop(0, 'rgba(185,200,245,0.32)');
+    halo.addColorStop(1, 'rgba(185,200,245,0)');
     ctx.fillStyle = halo;
     ctx.fillRect(mx - mr * 8, my - mr * 8, mr * 16, mr * 16);
-    ctx.fillStyle = '#f4f1e4';
+    ctx.fillStyle = '#ece9dc';
     ctx.beginPath();
     ctx.arc(mx, my, mr, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = 'rgba(180,175,160,0.5)';
-    ctx.beginPath();
-    ctx.arc(mx - mr * 0.3, my - mr * 0.2, mr * 0.25, 0, Math.PI * 2);
-    ctx.arc(mx + mr * 0.35, my + mr * 0.3, mr * 0.18, 0, Math.PI * 2);
-    ctx.fill();
   }
-  if (kind === 'rain' || kind === 'fog') {
-    // Heavy cloud banks
-    for (let i = 0; i < (pixel ? 60 : 260); i++) {
+  if (kind === 'rain' || kind === 'fog' || kind === 'sunset') {
+    // Smooth moody volumetric ash & storm cloud bands
+    for (let i = 0; i < (pixel ? 60 : 340); i++) {
       const x = rnd() * W;
-      const y = H * (0.08 + rnd() * 0.38);
-      const rr = (pixel ? 10 : 40) + rnd() * (pixel ? 30 : 140);
+      const y = H * (0.05 + rnd() * 0.41);
+      const rr = (pixel ? 14 : 65) + rnd() * (pixel ? 35 : 175);
       const cg = ctx.createRadialGradient(x, y, 0, x, y, rr);
-      const v = kind === 'fog' ? '70,82,72' : '58,64,76';
-      cg.addColorStop(0, `rgba(${v},${0.12 + rnd() * 0.12})`);
+      const v = kind === 'fog' ? '58,64,70' : kind === 'sunset' ? '64,22,26' : '42,48,58';
+      cg.addColorStop(0, `rgba(${v},${0.15 + rnd() * 0.16})`);
       cg.addColorStop(1, `rgba(${v},0)`);
       ctx.fillStyle = cg;
       ctx.fillRect(x - rr, y - rr, rr * 2, rr * 2);
     }
   }
   if (kind === 'sunset') {
+    // Brooding blood-red dying sun glow behind smog clouds
     const sx = W * 0.28;
-    const sy = H * 0.49;
-    const sg = ctx.createRadialGradient(sx, sy, 0, sx, sy, H * 0.25);
-    sg.addColorStop(0, 'rgba(255,230,170,0.95)');
-    sg.addColorStop(0.15, 'rgba(255,170,90,0.55)');
-    sg.addColorStop(1, 'rgba(255,120,80,0)');
+    const sy = H * 0.46;
+    const sg = ctx.createRadialGradient(sx, sy, 0, sx, sy, H * 0.24);
+    sg.addColorStop(0, 'rgba(215,58,38,0.62)');
+    sg.addColorStop(0.25, 'rgba(145,26,24,0.34)');
+    sg.addColorStop(1, 'rgba(72,14,18,0)');
     ctx.fillStyle = sg;
     ctx.fillRect(0, 0, W, H);
   }
 
-  // Distant 360° skyline silhouette with lit windows + city light-pollution glow
+  // Smooth atmospheric horizon haze band seamlessly matching 3D scene fog (NO cheap blocky 2D skyline wall!)
   const horizon = H * 0.5;
-  const glow = ctx.createLinearGradient(0, horizon - H * 0.12, 0, horizon);
-  const glowCol = kind === 'fog' ? '120,140,110' : kind === 'sunset' ? '255,150,90' : '255,120,170';
-  glow.addColorStop(0, `rgba(${glowCol},0)`);
-  glow.addColorStop(1, `rgba(${glowCol},${kind === 'sunset' ? 0.25 : 0.3})`);
-  ctx.fillStyle = glow;
-  ctx.fillRect(0, horizon - H * 0.12, W, H * 0.12);
+  const fogHex = kind === 'fog' ? '#222428' : kind === 'sunset' ? '#221218' : kind === 'rain' ? '#13181f' : '#140d1b';
+  const hazeRgb = kind === 'fog' ? '34,36,40' : kind === 'sunset' ? '34,18,24' : kind === 'rain' ? '19,24,31' : '20,13,27';
+  const haze = ctx.createLinearGradient(0, horizon - H * 0.12, 0, horizon + H * 0.06);
+  haze.addColorStop(0, `rgba(${hazeRgb},0)`);
+  haze.addColorStop(0.55, `rgba(${hazeRgb},0.78)`);
+  haze.addColorStop(0.78, `rgba(${hazeRgb},1)`);
+  haze.addColorStop(1, fogHex);
+  ctx.fillStyle = haze;
+  ctx.fillRect(0, horizon - H * 0.12, W, H * 0.18);
 
-  const unit = pixel ? 1 : 4;
-  let x = 0;
-  while (x < W) {
-    const bw = (4 + Math.floor(rnd() * 10)) * unit;
-    const bh = (6 + Math.floor(Math.pow(rnd(), 2) * 34)) * unit * (pixel ? 1 : 0.9);
-    const shadeV = kind === 'sunset' ? 18 + rnd() * 14 : 8 + rnd() * 10;
-    ctx.fillStyle = `rgb(${shadeV},${shadeV + 2},${shadeV + 10})`;
-    ctx.fillRect(x, horizon - bh, bw, bh + 2);
-    if (rnd() < 0.3) {
-      ctx.fillRect(x + bw * 0.4, horizon - bh - 6 * unit, unit, 6 * unit);
-      ctx.fillStyle = '#ff3b3b';
-      ctx.fillRect(x + bw * 0.4, horizon - bh - 6 * unit, unit, unit);
-    }
-    for (let wy = horizon - bh + 2 * unit; wy < horizon - unit; wy += 3 * unit) {
-      for (let wx = x + unit; wx < x + bw - unit; wx += 2 * unit) {
-        if (rnd() < (kind === 'sunset' ? 0.12 : 0.28)) {
-          ctx.fillStyle = rnd() < 0.8 ? 'rgba(255,214,140,0.85)' : 'rgba(150,200,255,0.85)';
-          ctx.fillRect(wx, wy, unit, unit);
-        }
-      }
-    }
-    x += bw + Math.floor(rnd() * 3) * unit;
-  }
-  ctx.fillStyle = kind === 'sunset' ? '#151018' : '#06070b';
-  ctx.fillRect(0, horizon, W, H - horizon);
+  ctx.fillStyle = fogHex;
+  ctx.fillRect(0, horizon + H * 0.04, W, H - (horizon + H * 0.04));
   return c;
 }

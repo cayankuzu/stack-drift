@@ -108,15 +108,15 @@ export function nightGlow(color: number, day: number, night: number, key = ''): 
   });
 }
 
-export function glass(tint = 0x0d1520, key = ''): THREE.MeshStandardMaterial {
+export function glass(tint = 0x080d14, key = ''): THREE.MeshStandardMaterial {
   return cachedMat(`glass_${tint}_${key}`, () => {
     return new THREE.MeshStandardMaterial({
       color: tint,
-      roughness: 0.04,
-      metalness: 0.9,
+      roughness: 0.14,
+      metalness: 0.65,
       transparent: true,
-      opacity: 0.86,
-      envMapIntensity: 1.6,
+      opacity: 0.9,
+      envMapIntensity: 0.45,
     });
   });
 }

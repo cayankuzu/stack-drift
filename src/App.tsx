@@ -126,6 +126,8 @@ const INITIAL_HUD: HudSnapshot = {
   checkpointRelAngle: 0,
   districtName: 'MERKEZ GÖKDELENLER',
   lastEvent: null,
+  driverSpeech: null,
+  hitFlash: 0,
   cameraMode: 'chase',
   realInterior: false,
   heading: 0,
@@ -192,7 +194,13 @@ function Radar({ hud }: { hud: HudSnapshot }) {
                     <circle r={3} className="blip-cp" />
                   </g>
                 );
-              if (b.kind === 'medkit') return <rect key={i} x={x - 2.3} y={y - 2.3} width={4.6} height={4.6} className="blip-med" />;
+              if (b.kind === 'medkit')
+                return (
+                  <g key={i} transform={`translate(${x.toFixed(1)} ${y.toFixed(1)})`}>
+                    <circle r={4.4} className="blip-med-glow" />
+                    <path d="M-2.7 -0.9 H-0.9 V-2.7 H0.9 V-0.9 H2.7 V0.9 H0.9 V2.7 H-0.9 V0.9 H-2.7 Z" className="blip-med" />
+                  </g>
+                );
               return <circle key={i} cx={x} cy={y} r={b.kind === 'swat' ? 3.8 : 3} className={`blip-cop ${i % 2 ? 'alt' : ''}`} />;
             })}
           </g>
@@ -249,11 +257,14 @@ export function App() {
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [driverPickerOpen, setDriverPickerOpen] = useState(false);
+  const [carPickerOpen, setCarPickerOpen] = useState(false);
   const [loading, setLoading] = useState<{ p: number; done: boolean }>({ p: 0, done: false });
   const [eventBanner, setEventBanner] = useState<HudSnapshot['lastEvent']>(null);
+  const [activeSpeech, setActiveSpeech] = useState<HudSnapshot['driverSpeech']>(null);
   const [lastRun, setLastRun] = useState<(RunResult & { isNewBest: boolean; isNewBestTime: boolean }) | null>(null);
   const [copied, setCopied] = useState(false);
   const [hasTouch] = useState(() => isTouchDevice());
+  const [qaMode] = useState(() => typeof window !== 'undefined' && window.location.search.includes('qa=1'));
 
   const saveRef = useRef(save);
   saveRef.current = save;
@@ -285,10 +296,28 @@ export function App() {
     engineRef.current?.applySettings(settings);
   }, [settings]);
 
-  // Pause run when Settings or Driver Picker modal is open
   useEffect(() => {
-    if (hud.phase === 'playing') engineRef.current?.setPaused(settingsOpen || driverPickerOpen);
-  }, [settingsOpen, driverPickerOpen, hud.phase]);
+    engineRef.current?.setDriver(save.selectedDriverId);
+  }, [save.selectedDriverId]);
+
+  // Unlock WebAudio & start decoding all 66 real .mp3 buffers on the very first user gesture anywhere
+  useEffect(() => {
+    arcadeSound.preload();
+    const unlockOnce = () => arcadeSound.unlock();
+    window.addEventListener('pointerdown', unlockOnce, { once: true, capture: true });
+    window.addEventListener('keydown', unlockOnce, { once: true, capture: true });
+    window.addEventListener('touchstart', unlockOnce, { once: true, capture: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlockOnce, { capture: true });
+      window.removeEventListener('keydown', unlockOnce, { capture: true });
+      window.removeEventListener('touchstart', unlockOnce, { capture: true });
+    };
+  }, []);
+
+  // Pause run when Settings, Driver Picker, or In-Game Car Picker modal is open
+  useEffect(() => {
+    if (hud.phase === 'playing') engineRef.current?.setPaused(settingsOpen || driverPickerOpen || carPickerOpen);
+  }, [settingsOpen, driverPickerOpen, carPickerOpen, hud.phase]);
 
   // Brief arcade event banner
   useEffect(() => {
@@ -298,6 +327,20 @@ export function App() {
     const t = window.setTimeout(() => setEventBanner((cur) => (cur?.id === id ? null : cur)), 1450);
     return () => window.clearTimeout(t);
   }, [hud.lastEvent?.id]);
+
+  // Live horror driver speech subtitle directly underneath the pixel portrait
+  useEffect(() => {
+    if (hud.phase !== 'playing') {
+      setActiveSpeech(null);
+      return;
+    }
+    if (!hud.driverSpeech) return;
+    setActiveSpeech(hud.driverSpeech);
+    const id = hud.driverSpeech.id;
+    const ms = Math.max(1850, Math.min(4200, Math.round(hud.driverSpeech.duration * 1000)));
+    const t = window.setTimeout(() => setActiveSpeech((cur) => (cur?.id === id ? null : cur)), ms);
+    return () => window.clearTimeout(t);
+  }, [hud.driverSpeech?.id, hud.phase]);
 
   // Mount WebGL Realistic PBR engine once
   useEffect(() => {
@@ -320,6 +363,7 @@ export function App() {
       (p, done) => setLoading({ p, done })
     );
     engine.setCar(selectedCarRef.current);
+    engine.setDriver(saveRef.current.selectedDriverId);
     engine.startLoop();
     engineRef.current = engine;
     if (import.meta.env.DEV) (window as unknown as { __engine?: StackDriftEngine }).__engine = engine;
@@ -334,9 +378,12 @@ export function App() {
 
   const handleStart = () => {
     if (!loading.done) return;
+    arcadeSound.unlock();
     setLastRun(null);
     setSettingsOpen(false);
     setDriverPickerOpen(false);
+    setCarPickerOpen(false);
+    engineRef.current?.setDriver(saveRef.current.selectedDriverId);
     engineRef.current?.startRun(selectedCarRef.current);
   };
   const handleStartRef = useRef(handleStart);
@@ -344,15 +391,19 @@ export function App() {
 
   const handleReset = () => {
     if (!loading.done) return;
+    arcadeSound.unlock();
     setLastRun(null);
     setSettingsOpen(false);
     setDriverPickerOpen(false);
+    setCarPickerOpen(false);
+    engineRef.current?.setDriver(saveRef.current.selectedDriverId);
     engineRef.current?.startRun(selectedCarRef.current);
   };
 
   const handleOpenGarage = () => {
     setSettingsOpen(false);
     setDriverPickerOpen(false);
+    setCarPickerOpen(false);
     setLastRun(null);
     engineRef.current?.returnToMenu();
   };
@@ -363,12 +414,13 @@ export function App() {
       const eng = engineRef.current;
       if (!eng) return;
       if (e.code === 'Escape' || e.code === 'KeyP') {
-        if (driverPickerOpen) setDriverPickerOpen(false);
+        if (carPickerOpen) setCarPickerOpen(false);
+        else if (driverPickerOpen) setDriverPickerOpen(false);
         else if (hud.phase === 'playing') setSettingsOpen((o) => !o);
         else if (settingsOpen) setSettingsOpen(false);
         return;
       }
-      if (settingsOpen || driverPickerOpen) return;
+      if (settingsOpen || driverPickerOpen || carPickerOpen) return;
       if (e.code === 'KeyC') {
         updateSettings({ cameraMode: nextCameraMode(settingsRef.current.cameraMode) });
         return;
@@ -412,13 +464,14 @@ export function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [hud.phase, settingsOpen, driverPickerOpen]);
+  }, [hud.phase, settingsOpen, driverPickerOpen, carPickerOpen]);
 
-  const handleSelectCar = (car: CarSpec) => {
+  const handleSelectCar = (car: CarSpec, closeInGamePicker = false) => {
     const isUnlocked = save.unlockedIds.includes(car.id) || car.unlockCoins === 0;
     if (isUnlocked) {
       setSave((s) => ({ ...s, selectedCarId: car.id }));
       engineRef.current?.setCar(car);
+      if (closeInGamePicker) setCarPickerOpen(false);
       return;
     }
     if (save.totalCoins >= car.unlockCoins) {
@@ -431,11 +484,14 @@ export function App() {
       engineRef.current?.setCar(car);
       arcadeSound.unlock();
       arcadeSound.playCoin(4);
+      if (closeInGamePicker) setCarPickerOpen(false);
     }
   };
 
   const handleSelectDriver = (id: DriverId) => {
+    arcadeSound.unlock();
     setSave((s) => ({ ...s, selectedDriverId: id }));
+    engineRef.current?.setDriver(id);
     setDriverPickerOpen(false);
   };
 
@@ -606,6 +662,11 @@ export function App() {
         </div>
       )}
 
+      {/* IMPACT DAMAGE CRIMSON FLASH */}
+      {hud.phase === 'playing' && hud.hitFlash > 0.02 && (
+        <div className="hit-flash-overlay" style={{ opacity: Math.min(0.75, hud.hitFlash * 0.72) }} aria-hidden="true" />
+      )}
+
       {/* SCREEN-EDGE BLOOD SPLATTER OVERLAY (Chase / 2.5D) */}
       {hud.phase === 'playing' && !isCockpit && hud.splatterAlpha > 0.05 && (
         <svg
@@ -693,7 +754,7 @@ export function App() {
               </div>
             </div>
 
-            {/* TOP-CENTER: Iconic Horrifying Pixel-Art Driver Portrait */}
+            {/* TOP-CENTER: Iconic Horrifying Pixel-Art Driver Portrait + Live Speech Subtitle */}
             <div className="hud-center">
               <button
                 type="button"
@@ -715,19 +776,37 @@ export function App() {
                   hp={hud.hp}
                   maxHp={hud.maxHp}
                   violence={hud.violence}
+                  talking={Boolean(activeSpeech)}
                 />
               </button>
+              {activeSpeech && (
+                <div key={activeSpeech.id} className="driver-subtitle" role="status" aria-live="polite">
+                  “{activeSpeech.text}”
+                </div>
+              )}
             </div>
 
-            {/* TOP-RIGHT: Compact Icon Controls (Garage / Driver / Camera / Audio / Reset / Settings) */}
+            {/* TOP-RIGHT: Compact Icon Controls (In-Game Car Swap / Driver Swap / Camera / Audio / Reset / Settings) */}
             <div className="hud-right">
-              <button type="button" className="hud-icon-btn" onClick={handleOpenGarage} aria-label="Garaj" title="Garaj">
+              <button
+                type="button"
+                className={`hud-icon-btn ${carPickerOpen ? 'is-active-icon' : ''}`}
+                onClick={() => {
+                  setDriverPickerOpen(false);
+                  setCarPickerOpen((o) => !o);
+                }}
+                aria-label="Araç Değiştir"
+                title="Araç Değiştir (Oyun Bozulmadan)"
+              >
                 <Car size={15} />
               </button>
               <button
                 type="button"
                 className={`hud-icon-btn ${driverPickerOpen ? 'is-active-icon' : ''}`}
-                onClick={() => setDriverPickerOpen((o) => !o)}
+                onClick={() => {
+                  setCarPickerOpen(false);
+                  setDriverPickerOpen((o) => !o);
+                }}
                 aria-label="Sürücü"
                 title="Sürücü Seç"
               >
@@ -760,6 +839,49 @@ export function App() {
             </div>
           </header>
 
+          {/* QUICK IN-GAME 12-CAR HOT-SWAP PICKER (NO RESET / NO MENU KICK!) */}
+          {carPickerOpen && (
+            <div className="driver-popover-backdrop" onClick={() => setCarPickerOpen(false)}>
+              <div className="driver-popover car-popover" onClick={(e) => e.stopPropagation()}>
+                <div className="car-popover-head">
+                  <span>ARAÇ DEĞİŞTİR ({CARS.length})</span>
+                  <strong>{selectedCar.name}</strong>
+                </div>
+                <div className="garage-grid car-popover-grid">
+                  {CARS.map((car) => {
+                    const unlocked = save.unlockedIds.includes(car.id) || car.unlockCoins === 0;
+                    const active = selectedCar.id === car.id;
+                    const canBuy = !unlocked && save.totalCoins >= car.unlockCoins;
+                    return (
+                      <button
+                        key={car.id}
+                        type="button"
+                        className={`car-card ${active ? 'is-selected' : ''} ${!unlocked ? 'is-locked' : ''}`}
+                        onClick={() => handleSelectCar(car, true)}
+                      >
+                        <span className="car-swatch" style={{ background: car.bodyColor }} />
+                        <div className="car-info">
+                          <div className="car-head">
+                            <strong>{car.name}</strong>
+                            {!unlocked && (
+                              <span className={`unlock-pill ${canBuy ? 'can-buy' : ''}`}>
+                                <Lock size={9} /> {car.unlockCoins}
+                              </span>
+                            )}
+                          </div>
+                          <div className="car-stats">
+                            <i style={{ width: `${Math.min(100, ((car.maxSpeed - 280) / 95) * 100)}%` }} />
+                            <i style={{ width: `${Math.min(100, (car.maxHp / 245) * 100)}%` }} className="is-armor" />
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* QUICK IN-GAME 6-DRIVER PIXEL PICKER */}
           {driverPickerOpen && (
             <div className="driver-popover-backdrop" onClick={() => setDriverPickerOpen(false)}>
@@ -786,6 +908,24 @@ export function App() {
 
           <Radar hud={hud} />
           {settings.showFps && <div className="fps-pill">{hud.fps} FPS</div>}
+          {qaMode && (() => {
+            const p = (window as unknown as { __stackDriftPerf?: Record<string, number | string> }).__stackDriftPerf;
+            const s = (window as unknown as { __sfx?: { state: string; total: number; fetched: number; decoded: number; zeroOscillators: boolean; enginePlaying?: boolean; engineGain?: number; engineRate?: number; activeScreams?: number; maxScreams?: number; screamsCapped?: number; mix?: { master: number; engine: number; sfx: number; scream: number }; playedCounts: Record<string, number> } }).__sfx;
+            const played = s?.playedCounts ? Object.entries(s.playedCounts).map(([k, v]) => `${k}:${v}`).join(',') : '';
+            const mixStr = s?.mix ? `${s.mix.master}/${s.mix.engine}/${s.mix.sfx}/${s.mix.scream}` : '?';
+            return (
+              <div
+                id="qa-telemetry"
+                style={{
+                  position: 'fixed', left: 6, top: 96, zIndex: 99, pointerEvents: 'none',
+                  background: 'rgba(0,0,0,0.82)', color: '#bef264', font: '700 10px monospace',
+                  padding: '4px 6px', borderRadius: 4, maxWidth: 400, wordBreak: 'break-all',
+                }}
+              >
+                {`FPS=${p?.fps ?? hud.fps} DC=${p?.drawCalls ?? '?'} CELLS=${p?.cellsLoaded ?? '?'} MK=${p?.medkitsRadar ?? 0} LIV=${p?.livingVisible ?? '?'}/${p?.livingTotal ?? '?'} BLDG=${p?.buildingsDestroyed ?? 0} HP=${hud.hp}/${hud.maxHp} SCORE=${hud.score} SPLATS=${hud.splats} POS=${Math.round(hud.px)},${Math.round(hud.py)} CAR=${selectedCar.id} DRV=${save.selectedDriverId} SFX=${s?.state ?? '?'}:${s?.decoded ?? 0}/${s?.total ?? 0} MIX=${mixStr} ENG=${s?.enginePlaying ? 'ON' : 'OFF'}(g=${s?.engineGain ?? 0},r=${s?.engineRate ?? 0}) SCR=${s?.activeScreams ?? 0}/${s?.maxScreams ?? 2}(cap=${s?.screamsCapped ?? 0}) ZERO_OSC=${s?.zeroOscillators ?? '?'} PLAYED=${played}`}
+              </div>
+            );
+          })()}
           {!isCockpit && <Speedometer hud={hud} accent={selectedCar.bodyColor} />}
           {hpPct < 30 && <div className="damage-vignette" />}
           {hud.airborne && <div className="air-tag">HAVADA!</div>}

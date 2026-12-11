@@ -3134,7 +3134,246 @@ button {
 }
 @media (prefers-reduced-motion: reduce) {
   .wanted-row.is-searching .star-on,
-  .driver-face.is-wanted {
+  .driver-face.is-wanted,
+  .driver-face.is-talking {
     animation: none;
+  }
+}
+
+/* ── v12: Dark Blood-Dusk Horror UI, Talking Pixel Driver Subtitle & Impact Hit-Flash ── */
+.hit-flash-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 21;
+  background: radial-gradient(circle at center, rgba(127, 12, 16, 0) 36%, rgba(165, 14, 20, 0.72) 82%, rgba(92, 4, 8, 0.94) 100%);
+  transition: opacity 0.08s linear;
+}
+
+.driver-face.is-talking {
+  border-color: #ef4444;
+  box-shadow: 0 0 20px rgba(220, 38, 38, 0.72), 0 8px 24px rgba(0, 0, 0, 0.78);
+  animation: driverTalkPulse 0.28s ease-in-out infinite alternate;
+}
+
+@keyframes driverTalkPulse {
+  from {
+    box-shadow: 0 0 12px rgba(220, 38, 38, 0.55), 0 8px 22px rgba(0, 0, 0, 0.75);
+  }
+  to {
+    box-shadow: 0 0 24px rgba(248, 113, 113, 0.9), 0 8px 26px rgba(0, 0, 0, 0.85);
+  }
+}
+
+/* Gritty horror live driver subtitle right below the 80x92 pixel portrait */
+.driver-subtitle {
+  margin-top: 2px;
+  max-width: min(84vw, 340px);
+  padding: 5px 12px;
+  border-radius: 7px;
+  background: rgba(11, 5, 7, 0.92);
+  border: 1.5px solid rgba(220, 38, 38, 0.72);
+  border-left: 4px solid #dc2626;
+  color: #fee2e2;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  line-height: 1.25;
+  text-align: center;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.72), 0 0 14px rgba(185, 28, 28, 0.35);
+  pointer-events: none;
+  animation: subtitlePop 0.16s ease-out;
+}
+
+@keyframes subtitlePop {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Shift event callout / drift meter cleanly below the driver subtitle */
+.event-callout {
+  top: calc(max(10px, env(safe-area-inset-top)) + 190px);
+}
+.drift-meter {
+  top: calc(max(10px, env(safe-area-inset-top)) + 230px);
+}
+.air-tag {
+  top: calc(max(10px, env(safe-area-inset-top)) + 286px);
+}
+
+/* Gritty Carmageddon dark-obsidian & arterial-crimson menu & HUD styling */
+.menu-backdrop {
+  background: radial-gradient(circle at center, rgba(22, 8, 11, 0.56), rgba(6, 3, 5, 0.84));
+}
+
+.clean-menu-card,
+.gameover-card {
+  background: rgba(13, 8, 10, 0.95);
+  border: 1.5px solid rgba(220, 38, 38, 0.38);
+  box-shadow: 0 26px 70px rgba(0, 0, 0, 0.82), 0 0 32px rgba(153, 27, 27, 0.22);
+}
+
+.title-block h1 {
+  background: linear-gradient(135deg, #f8fafc 12%, #f87171 58%, #991b1b 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  filter: drop-shadow(0 3px 10px rgba(185, 28, 28, 0.45));
+}
+
+.btn-play {
+  background: linear-gradient(135deg, #991b1b 0%, #dc2626 55%, #b91c1c 100%);
+  color: #fff5f5;
+  border: 1.5px solid rgba(252, 165, 165, 0.48);
+  box-shadow: 0 10px 28px rgba(185, 28, 28, 0.45);
+}
+
+.btn-play:hover {
+  background: linear-gradient(135deg, #b91c1c 0%, #ef4444 55%, #dc2626 100%);
+}
+
+.car-card.is-selected,
+.quick-cam-chip.is-active {
+  border-color: #dc2626;
+  background: rgba(185, 28, 28, 0.24);
+  color: #fff1f2;
+}
+
+.hp-box,
+.wanted-row,
+.compass-pill,
+.hud-icon-btn {
+  background: rgba(12, 7, 9, 0.86);
+  border-color: rgba(248, 113, 113, 0.28);
+}
+
+.compass-pill {
+  color: #fca5a5;
+}
+
+.car-popover {
+  max-width: min(94vw, 450px);
+}
+
+.car-popover-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  color: #fca5a5;
+}
+
+.car-popover-head strong {
+  font-size: 12px;
+  color: #ffffff;
+  letter-spacing: 0;
+}
+
+.car-popover-grid {
+  max-height: min(52dvh, 320px);
+  overflow-y: auto;
+  padding-right: 3px;
+  touch-action: pan-y;
+}
+
+/* Compact 3-channel audio mixer sliders inside Settings */
+.mix-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 11px;
+  background: rgba(15, 7, 10, 0.72);
+  border: 1px solid rgba(248, 113, 113, 0.22);
+}
+
+.mix-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.mix-item > span {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+
+.mix-item > span em {
+  font-style: normal;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  color: #f87171;
+}
+
+@media (max-width: 520px) {
+  .mix-grid {
+    grid-template-columns: 1fr;
+    gap: 7px;
+  }
+}
+
+/* Bright glowing emerald Repair Point (+) cross on minimap */
+.blip-med-glow {
+  fill: rgba(34, 197, 94, 0.32);
+}
+.blip-med {
+  fill: #4ade80;
+  stroke: #052e16;
+  stroke-width: 0.45;
+}
+
+@media (max-width: 1024px) {
+  .event-callout {
+    top: calc(max(10px, env(safe-area-inset-top)) + 166px);
+  }
+  .drift-meter {
+    top: calc(max(10px, env(safe-area-inset-top)) + 204px);
+  }
+}
+
+@media (max-width: 760px) {
+  .driver-subtitle {
+    font-size: 10px;
+    padding: 4px 8px;
+    max-width: 58vw;
+  }
+  .event-callout {
+    top: calc(max(10px, env(safe-area-inset-top)) + 136px);
+  }
+  .drift-meter {
+    top: calc(max(10px, env(safe-area-inset-top)) + 170px);
+  }
+}
+
+@media (max-height: 520px) and (orientation: landscape) {
+  .driver-subtitle {
+    font-size: 9.5px;
+    padding: 3px 8px;
+    max-width: 52vw;
+  }
+  .event-callout {
+    top: calc(max(6px, env(safe-area-inset-top)) + 104px);
+  }
+  .drift-meter {
+    top: calc(max(6px, env(safe-area-inset-top)) + 134px);
   }
 }

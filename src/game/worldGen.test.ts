@@ -16,25 +16,34 @@ import {
 } from './worldGen';
 
 describe('worldGen: endless rolling hills, 6 districts, 100% destructible buildings & 4-sided ramps', () => {
-  it('generates deterministic city blocks with destructible buildings, dense crowds, and animals', () => {
+  it('generates deterministic city blocks with destructible buildings and massive human-only crowds', () => {
     const a = generateCityCell(0, 0);
     const b = generateCityCell(0, 0);
     expect(a).toEqual(b);
     expect(a.hasFountain).toBe(true);
     expect(a.fountainDestroyed).toBe(false);
-    expect(a.livingSpawns.length).toBeGreaterThanOrEqual(18);
+    // Massive packed human crowds + street groups (topluluklar) — 100+ humans per cell, ZERO animals!
+    expect(a.livingSpawns.length).toBeGreaterThanOrEqual(95);
+    expect(a.livingSpawns.every((lv) => lv.kind === 'human')).toBe(true);
+    expect(a.livingSpawns.filter((lv) => lv.idle).length).toBeGreaterThanOrEqual(45);
+    expect(a.medkits.length).toBeGreaterThanOrEqual(2);
     expect(a.lamps.length).toBe(4);
     expect(a.trafficLights.length).toBe(2);
   });
 
-  it('produces all 6 distinct non-repetitive districts with 100% destructible building HP & farm animals', () => {
+  it('produces all 6 distinct non-repetitive districts with 100% destructible building HP, dense repair points & ZERO animals', () => {
     const districts = new Set<DistrictType>();
     const species = new Set<string>();
     let totalBuildings = 0;
+    let totalMedkits = 0;
+    let cellCount = 0;
     for (let cx = -12; cx <= 12; cx += 2) {
       for (let cy = -12; cy <= 12; cy += 2) {
+        cellCount++;
         const cell = generateCityCell(cx, cy);
         districts.add(cell.district);
+        expect(cell.medkits.length).toBeGreaterThanOrEqual(1);
+        totalMedkits += cell.medkits.length;
         for (const b of cell.buildings) {
           totalBuildings++;
           expect(b.hp).toBeGreaterThanOrEqual(1);
@@ -44,6 +53,7 @@ describe('worldGen: endless rolling hills, 6 districts, 100% destructible buildi
         for (const lv of cell.livingSpawns) species.add(lv.kind);
       }
     }
+    expect(totalMedkits / cellCount).toBeGreaterThanOrEqual(1.5);
     expect(districts.has('downtown')).toBe(true);
     expect(districts.has('industrial')).toBe(true);
     expect(districts.has('farm')).toBe(true);
@@ -51,11 +61,7 @@ describe('worldGen: endless rolling hills, 6 districts, 100% destructible buildi
     expect(districts.has('plaza')).toBe(true);
     expect(districts.has('neonstrip')).toBe(true);
     expect(totalBuildings).toBeGreaterThan(30);
-    expect(species.has('human')).toBe(true);
-    expect(species.has('horse')).toBe(true);
-    expect(species.has('cow')).toBe(true);
-    expect(species.has('sheep')).toBe(true);
-    expect(species.has('dog')).toBe(true);
+    expect(Array.from(species)).toEqual(['human']);
   });
 
   it('supports 4-SIDED launch ramps driveable cleanly from ALL 4 sides (+X, -X, +Y, -Y)', () => {

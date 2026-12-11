@@ -21,6 +21,12 @@ export interface GameSettings {
   muted: boolean;
   /** Master volume 0..1. */
   volume: number;
+  /** Engine & tire driving audio level 0..1. */
+  engineVolume: number;
+  /** Crashes, explosions & world effects level 0..1. */
+  sfxVolume: number;
+  /** Human screams level 0..1 (capped so they never drown out engine/impacts). */
+  screamVolume: number;
   /** 0 = pure simulation, 1 = full traction/stability assist. */
   drivingAssist: number;
   /** Automatic throttle (recommended on mobile/tablet; optional on desktop). */
@@ -54,40 +60,40 @@ export interface QualityProfile {
 
 export const QUALITY_PROFILES: Record<QualityPreset, QualityProfile> = {
   low: {
-    dpr: 0.85,
+    dpr: 1.0,
     gridRadius: 1,
     shadowMapSize: 0,
     softShadows: false,
-    particleLimit: 160,
-    envMapIntensity: 0.9,
+    particleLimit: 140,
+    envMapIntensity: 0.75,
     msaa: 0,
-    rainDrops: 500,
-    animDistance: 320,
-    fogScale: 0.82,
+    rainDrops: 450,
+    animDistance: 280,
+    fogScale: 0.85,
   },
   medium: {
-    dpr: 1.1,
-    gridRadius: 1,
+    dpr: 1.25,
+    gridRadius: 2,
     shadowMapSize: 1024,
     softShadows: false,
-    particleLimit: 240,
-    envMapIntensity: 1.1,
+    particleLimit: 200,
+    envMapIntensity: 0.9,
     msaa: 0,
-    rainDrops: 1000,
-    animDistance: 420,
-    fogScale: 0.92,
+    rainDrops: 850,
+    animDistance: 360,
+    fogScale: 0.96,
   },
   high: {
-    dpr: 1.4,
+    dpr: 1.5,
     gridRadius: 2,
-    shadowMapSize: 2048,
+    shadowMapSize: 1536,
     softShadows: true,
-    particleLimit: 340,
-    envMapIntensity: 1.35,
-    msaa: 4,
-    rainDrops: 1600,
-    animDistance: 560,
-    fogScale: 1.05,
+    particleLimit: 280,
+    envMapIntensity: 1.05,
+    msaa: 0,
+    rainDrops: 1200,
+    animDistance: 440,
+    fogScale: 1.0,
   },
 };
 
@@ -118,11 +124,14 @@ export const DEFAULT_SETTINGS: GameSettings = {
   qualityPreset: 'high',
   shadows: true,
   hdrReflections: true,
-  bloom: true,
+  bloom: false,
   atmosphere: 'sunset',
   violence: 'extreme',
   muted: false,
   volume: 0.85,
+  engineVolume: 0.85,
+  sfxVolume: 0.8,
+  screamVolume: 0.5,
   drivingAssist: 0.6,
   autoGas: false,
   autoOptimize: true,
@@ -155,6 +164,9 @@ export function sanitizeSettings(p: Record<string, unknown>, base: GameSettings 
     violence: pick(p.violence, ['extreme', 'high', 'arcade', 'clean'] as const, base.violence),
     muted: typeof p.muted === 'boolean' ? p.muted : base.muted,
     volume: num(p.volume, 0, 1, base.volume),
+    engineVolume: num(p.engineVolume, 0, 1, base.engineVolume),
+    sfxVolume: num(p.sfxVolume, 0, 1, base.sfxVolume),
+    screamVolume: num(p.screamVolume, 0, 1, base.screamVolume),
     drivingAssist: num(p.drivingAssist, 0, 1, base.drivingAssist),
     autoGas: typeof p.autoGas === 'boolean' ? p.autoGas : base.autoGas,
     autoOptimize: typeof p.autoOptimize === 'boolean' ? p.autoOptimize : base.autoOptimize,
@@ -197,8 +209,8 @@ export function applyQualityPreset(preset: QualityPreset): Partial<GameSettings>
     qualityPreset: preset,
     shadows: preset !== 'low',
     hdrReflections: preset !== 'low',
-    bloom: preset === 'high',
-    renderScale: preset === 'low' ? 0.78 : preset === 'medium' ? 0.92 : 1.0,
+    bloom: false,
+    renderScale: preset === 'low' ? 0.85 : preset === 'medium' ? 0.95 : 1.0,
   };
 }
 
@@ -215,10 +227,10 @@ export const QUALITY_LABELS: Record<QualityPreset, string> = {
 };
 
 export const ATMOSPHERE_LABELS: Record<Atmosphere, string> = {
-  sunset: 'Gün Batımı',
-  neon: 'Neon Gece',
-  rain: 'Yağmur',
-  fog: 'Sisli',
+  sunset: 'Kanlı Akşam',
+  neon: 'Gece Kabusu',
+  rain: 'Kanlı Yağmur',
+  fog: 'Sisli Dehşet',
 };
 
 export const VIOLENCE_LABELS: Record<ViolenceLevel, string> = {

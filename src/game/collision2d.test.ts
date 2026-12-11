@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { calculateCrashArmorDamage, calculateVehicleCollisionDamage, evaluateBuildingImpact } from './buildingPhysics';
+import { UNITS_PER_M } from './carPhysics';
 import { obbContact, rectObb, resolveContact, type Body } from './collision2d';
+import type { BuildingRect } from './worldGen';
 
 const body = (x: number, y: number, vx: number, vy: number, mass: number, inertia = mass * 60): Body => ({ x, y, vx, vy, w: 0, mass, inertia });
 
@@ -56,5 +59,67 @@ describe('collision2d', () => {
     expect(r.closing).toBe(0);
     expect(a.vx).toBe(-50);
     expect(b.x - a.x).toBeGreaterThan(25.5);
+  });
+});
+
+describe('buildingPhysics: solid push-out, two-stage shatter & reliable armor damage', () => {
+  const makeBuilding = (hp = 120): BuildingRect => ({
+    id: 'b_test',
+    x: 100,
+    y: 0,
+    halfW: 40,
+    halfH: 40,
+    height: 110,
+    hp,
+    maxHp: hp,
+    destroyed: false,
+    variant: 0,
+    district: 'downtown',
+    hasNeonSign: false,
+    hasAwning: false,
+  });
+
+  it('solidly pushes car completely OUTSIDE an intact building on low/medium speed hit, cracks building HP, and drops armor HP', () => {
+    const b = makeBuilding(140);
+    // Car nose penetrating 2 units into the building face at 14 m/s (~50 km/h)
+    const car = body(48, 0, 14 * UNITS_PER_M, 0, 1450);
+    const obb = { x: car.x, y: car.y, angle: 0, hl: 13.5, hw: 6.2 };
+    const res = evaluateBuildingImpact(car, obb, b, { massKg: 1450, heavy: false, hasSpikes: false, nitroActive: false });
+    expect(res.hit).toBe(true);
+    expect(res.demolished).toBe(false);
+    expect(b.hp).toBeLessThan(140);
+    expect(res.armorDmg).toBeGreaterThan(0);
+    // Car is pushed completely outside building box (zero phasing!)
+    expect(car.vx).toBeLessThanOrEqual(0);
+    const afterObb = { x: car.x, y: car.y, angle: 0, hl: 13.5, hw: 6.2 };
+    expect(obbContact(afterObb, rectObb(b.x, b.y, b.halfW + 0.8, b.halfH + 0.8))).toBeNull();
+  });
+
+  it('instantly demolishes a building on high-speed ram with physical momentum drag and armor damage', () => {
+    const b = makeBuilding(140);
+    // High-speed 36 m/s (~130 km/h) ram into skyscraper
+    const car = body(48, 0, 36 * UNITS_PER_M, 0, 1500);
+    const obb = { x: car.x, y: car.y, angle: 0, hl: 13.5, hw: 6.2 };
+    const res = evaluateBuildingImpact(car, obb, b, { massKg: 1500, heavy: false, hasSpikes: false, nitroActive: false });
+    expect(res.hit).toBe(true);
+    expect(res.demolished).toBe(true);
+    expect(b.hp).toBe(0);
+    // Physical drag slows car cleanly (feels heavy, not ghosted air)
+    expect(car.vx).toBeGreaterThan(0);
+    expect(car.vx).toBeLessThan(36 * UNITS_PER_M * 0.7);
+    expect(res.armorDmg).toBeGreaterThan(0);
+  });
+
+  it('reliably deals armor damage both when ramming walls/cars and when T-boned by police (fault = 0)', () => {
+    const wallDmg = calculateCrashArmorDamage(16 * UNITS_PER_M, false, false, false);
+    const nitroWallDmg = calculateCrashArmorDamage(16 * UNITS_PER_M, false, false, true);
+    expect(wallDmg).toBeGreaterThan(8);
+    // Nitro reduces crash damage without granting 100% god-mode
+    expect(nitroWallDmg).toBeGreaterThan(0);
+    expect(nitroWallDmg).toBeLessThan(wallDmg);
+
+    // Police ramming player from behind/side (fault = 0) MUST deal real armor damage
+    const policeRamDmg = calculateVehicleCollisionDamage(15 * UNITS_PER_M, 0, false, false, false, true);
+    expect(policeRamDmg).toBeGreaterThan(5);
   });
 });

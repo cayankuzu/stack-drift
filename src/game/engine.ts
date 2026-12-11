@@ -6,8 +6,12 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { calculateCrashArmorDamage, calculateVehicleCollisionDamage, evaluateBuildingImpact } from './buildingPhysics';
 import { CARS, CarSpec } from './cars';
 import { CarState, createCarState, stepCar, UNITS_PER_M } from './carPhysics';
+import { InstancedCrowd } from './crowd';
+import { DriverLineCategory, pickDriverLine } from './driverLines';
+import type { DriverId } from './drivers';
 import {
   buildBarrelMesh,
   buildBuildingMesh,
@@ -19,7 +23,6 @@ import {
   buildMedkitMesh,
   buildRampMesh,
   buildRubbleMesh,
-  buildSkyBirds,
   buildSmashPropMesh,
   buildStreetLampMesh,
   buildTrafficLightRig,
@@ -29,10 +32,9 @@ import {
   signalMats,
   TrafficLightRig,
 } from './cityBuilder';
-import { buildLivingRig, LivingRig } from './creatures';
 import { disposeUncached, setNightFactor, setShadows } from './materials';
 import { FxSystem } from './particles';
-import { GoreSegment, goreFleshBackface, realisticAssets, SEVER_BONES, useSirenMaterials } from './realisticAssets';
+import { GoreSegment, realisticAssets, SEVER_BONES, useSirenMaterials } from './realisticAssets';
 import { GoreSystem } from './gore';
 import { Body, Contact, obbContact, OBB, rectObb, resolveContact } from './collision2d';
 import {
@@ -58,7 +60,6 @@ import {
   getTerrainSlope,
   groundHeightAt,
   HALF_ROAD,
-  LivingKind,
   RAMP_H,
   RAMP_HL,
   rampDeckHeightLocal,
@@ -109,6 +110,12 @@ export interface FaceEvent {
   power: number;
 }
 
+export interface DriverSpeechEvent {
+  id: number;
+  text: string;
+  duration: number;
+}
+
 export interface HudSnapshot {
   phase: 'menu' | 'playing' | 'gameover';
   paused: boolean;
@@ -145,6 +152,8 @@ export interface HudSnapshot {
   districtName: string;
   lastEvent: HudEventCallout | null;
   face: FaceEvent | null;
+  driverSpeech: DriverSpeechEvent | null;
+  hitFlash: number;
   cameraMode: CameraMode;
   realInterior: boolean;
   heading: number;
@@ -283,10 +292,9 @@ interface ActiveLiving {
   vy: number;
   vz: number;
   angle: number;
-  kind: LivingKind;
   patrolAxis: 'x' | 'y';
   dir: number;
-  /** Standing still in a crowd / flock until something scares it. */
+  /** Standing still in a dense crowd / topluluk until scared. */
   idle: boolean;
   face: number;
   animPhase: number;
@@ -295,8 +303,12 @@ interface ActiveLiving {
   flying: number;
   spinX: number;
   spinZ: number;
-  rig: LivingRig;
-  action: THREE.AnimationAction | null;
+  rotX: number;
+  rotZ: number;
+  archetypeIdx: number;
+  scale: number;
+  tint: THREE.Color;
+  gender: 'female' | 'male';
   dead?: 'flying' | 'corpse' | 'shredded' | 'vanish';
   corpseAge?: number;
   severed?: Set<string>;
@@ -355,28 +367,28 @@ interface AtmosDef {
 
 const ATMOS: Record<Atmosphere, AtmosDef> = {
   sunset: {
-    sky: 'sunset', night: 0.3, fog: 0x8d5f6c, fogNear: 420, fogFar: 1500,
-    hemiSky: 0xffd9bd, hemiGround: 0x3b2c35, hemi: 0.95, sun: 0xffb072, sunI: 3.1, sunDir: [-0.72, 0.4, 0.56],
-    env: 0.95, exposure: 0.95, bloom: 0.28, bloomThreshold: 1.12, wet: 0.05, rain: 0, headlight: 0.3,
+    sky: 'sunset', night: 0.72, fog: 0x221218, fogNear: 290, fogFar: 1180,
+    hemiSky: 0x7c484c, hemiGround: 0x181014, hemi: 0.64, sun: 0xd96846, sunI: 1.95, sunDir: [-0.72, 0.36, 0.56],
+    env: 0.52, exposure: 0.94, bloom: 0.28, bloomThreshold: 1.12, wet: 0.45, rain: 0, headlight: 1.0,
   },
   neon: {
-    sky: 'night', night: 1, fog: 0x1f1838, fogNear: 330, fogFar: 1350,
-    hemiSky: 0x7d86d8, hemiGround: 0x1d1226, hemi: 0.62, sun: 0xa9bcff, sunI: 0.95, sunDir: [0.45, 0.8, -0.38],
-    env: 0.36, exposure: 1.1, bloom: 0.85, bloomThreshold: 0.86, wet: 0.32, rain: 0, headlight: 1,
+    sky: 'night', night: 1, fog: 0x140d1b, fogNear: 230, fogFar: 1040,
+    hemiSky: 0x5c5b9e, hemiGround: 0x140c18, hemi: 0.58, sun: 0x8998db, sunI: 0.92, sunDir: [0.45, 0.8, -0.38],
+    env: 0.34, exposure: 1.04, bloom: 0.75, bloomThreshold: 0.88, wet: 0.55, rain: 0, headlight: 1,
   },
   rain: {
-    sky: 'rain', night: 1, fog: 0x1b2330, fogNear: 200, fogFar: 1050,
-    hemiSky: 0x62748f, hemiGround: 0x0f141c, hemi: 0.58, sun: 0x8ea4c8, sunI: 0.55, sunDir: [0.3, 0.85, 0.42],
-    env: 0.42, exposure: 1.12, bloom: 0.95, bloomThreshold: 0.8, wet: 1, rain: 1, headlight: 1,
+    sky: 'rain', night: 1, fog: 0x13181f, fogNear: 185, fogFar: 900,
+    hemiSky: 0x4f5f75, hemiGround: 0x0c1016, hemi: 0.54, sun: 0x788cab, sunI: 0.58, sunDir: [0.3, 0.85, 0.42],
+    env: 0.36, exposure: 1.04, bloom: 0.82, bloomThreshold: 0.84, wet: 1, rain: 1, headlight: 1,
   },
   fog: {
-    sky: 'fog', night: 0.85, fog: 0x2a2e34, fogNear: 60, fogFar: 620,
-    hemiSky: 0x8d949e, hemiGround: 0x1a1c20, hemi: 0.62, sun: 0xb4bcc8, sunI: 0.45, sunDir: [0.2, 0.9, 0.3],
-    env: 0.3, exposure: 1.05, bloom: 0.75, bloomThreshold: 0.82, wet: 0.5, rain: 0, headlight: 1,
+    sky: 'fog', night: 0.9, fog: 0x222428, fogNear: 95, fogFar: 640,
+    hemiSky: 0x6f757e, hemiGround: 0x16181c, hemi: 0.56, sun: 0x9aa2ae, sunI: 0.48, sunDir: [0.2, 0.9, 0.3],
+    env: 0.28, exposure: 0.98, bloom: 0.65, bloomThreshold: 0.86, wet: 0.55, rain: 0, headlight: 1,
   },
 };
 
-const TRAFFIC_COLORS = [0xe9edf2, 0x101317, 0x5c6470, 0x9aa3ad, 0x1d3f8f, 0x8c1c1c, 0x1f5a3d, 0xc8b28a, 0x6b2d7c, 0xd9d4c7];
+const TRAFFIC_COLORS = [0x1d2229, 0x3b414a, 0x661a1d, 0x1b304f, 0x253e2f, 0x5c4a36, 0x45224d, 0x313438, 0x7a2b1c, 0x4d5259];
 const TRAFFIC_KINDS: [VehicleKind, number][] = [
   ['sedan', 30],
   ['hatch', 18],
@@ -522,6 +534,7 @@ export class StackDriftEngine {
   private paused = false;
   private settings: GameSettings = { ...DEFAULT_SETTINGS };
   private selectedCar: CarSpec = CARS[0];
+  private selectedDriverId: DriverId = 'butcher';
   private worldReady = false;
   private disposed = false;
 
@@ -539,11 +552,12 @@ export class StackDriftEngine {
   private lightningTimer = 8;
   private skyTextures = new Map<string, THREE.Texture>();
   private rain: THREE.LineSegments | null = null;
-  private skyBirds: THREE.Group | null = null;
+  private horizonFloor: THREE.Mesh;
 
   // World groups
   private worldGroup = new THREE.Group();
   private entityGroup = new THREE.Group();
+  private crowd = new InstancedCrowd();
   private fx = new FxSystem();
   private gore = new GoreSystem();
 
@@ -621,6 +635,13 @@ export class StackDriftEngine {
   private faceEvent: FaceEvent | null = null;
   private faceCounter = 0;
   private faceFrame = -1;
+  private driverSpeech: DriverSpeechEvent | null = null;
+  private speechCounter = 0;
+  private lastCaptionAt = 0;
+  private cruiseLineTimer = 8.5;
+  private hitFlash = 0;
+  private buildingsDestroyed = 0;
+  private lastVisibleLiving = 0;
   private frameNo = 0;
 
   // Crazy Taxi checkpoint
@@ -658,6 +679,7 @@ export class StackDriftEngine {
   private elapsed = 0;
   private tmpV = new THREE.Vector3();
   private tmpV2 = new THREE.Vector3();
+  private tmpV3 = new THREE.Vector3();
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -671,39 +693,50 @@ export class StackDriftEngine {
     this.onLoading = onLoading;
     if (initial) this.settings = { ...initial };
 
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false });
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', stencil: false });
     this.renderer.setPixelRatio(1);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.0;
+    this.renderer.toneMappingExposure = 0.96;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     setMaxAnisotropy(Math.min(8, this.renderer.capabilities.getMaxAnisotropy()));
 
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.Fog(0x1f1838, 330, 1350);
-    this.camera = new THREE.PerspectiveCamera(54, 16 / 9, 0.6, 3200);
+    this.scene.fog = new THREE.Fog(0x221218, 240, 1080);
+    this.camera = new THREE.PerspectiveCamera(54, 16 / 9, 0.6, 2600);
 
-    this.hemi = new THREE.HemisphereLight(0x7d86d8, 0x1d1226, 0.6);
+    // Continuous distant dark ground skirt underneath streamed 5x5 city blocks so the road/world NEVER ends in a black void cliff!
+    this.horizonFloor = new THREE.Mesh(
+      new THREE.PlaneGeometry(7000, 7000).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0x180d12 })
+    );
+    this.horizonFloor.position.set(0, -36, 0);
+    this.horizonFloor.frustumCulled = false;
+    this.scene.add(this.horizonFloor);
+
+    this.hemi = new THREE.HemisphereLight(0x7c484c, 0x181014, 0.64);
     this.sun = new THREE.DirectionalLight(0xffffff, 1);
     this.sun.shadow.camera.near = 10;
-    this.sun.shadow.camera.far = 1500;
+    this.sun.shadow.camera.far = 1100;
     this.sun.shadow.bias = -0.00035;
     this.sun.shadow.normalBias = 0.55;
-    this.headlight = new THREE.SpotLight(0xfff1d6, 0, 320, 0.42, 0.85, 2);
+    this.headlight = new THREE.SpotLight(0xfff1d6, 0, 340, 0.44, 0.85, 1.8);
     this.copRed = new THREE.PointLight(0xff2020, 0, 170, 1.5);
     this.copBlue = new THREE.PointLight(0x2050ff, 0, 170, 1.5);
     this.flashLight = new THREE.PointLight(0xffa048, 0, 420, 1.3);
-    this.cpLight = new THREE.PointLight(0x22d3ee, 0, 220, 1.4);
+    this.cpLight = new THREE.PointLight(0xdc2626, 0, 220, 1.4);
     this.scene.add(this.hemi, this.sun, this.sun.target, this.headlight, this.headlight.target, this.copRed, this.copBlue, this.flashLight, this.cpLight);
 
-    this.scene.add(this.worldGroup, this.entityGroup, this.fx.group, this.gore.group);
+    this.scene.add(this.worldGroup, this.entityGroup, this.crowd.group, this.fx.group, this.gore.group);
     useSirenMaterials(sirenMats);
 
     this.buildComposer();
     this.applyQuality();
     this.applyAtmosphere();
+    arcadeSound.preload();
     arcadeSound.setMuted(this.settings.muted);
     arcadeSound.setVolume(this.settings.volume);
+    arcadeSound.setMix(this.settings.engineVolume, this.settings.sfxVolume, this.settings.screamVolume);
     this.updateResolution();
 
     const finishLoading = () => {
@@ -745,6 +778,9 @@ export class StackDriftEngine {
     this.settings = { ...next };
     if (prev.muted !== next.muted) arcadeSound.setMuted(next.muted);
     if (prev.volume !== next.volume) arcadeSound.setVolume(next.volume);
+    if (prev.engineVolume !== next.engineVolume || prev.sfxVolume !== next.sfxVolume || prev.screamVolume !== next.screamVolume) {
+      arcadeSound.setMix(next.engineVolume, next.sfxVolume, next.screamVolume);
+    }
     if (prev.qualityPreset !== next.qualityPreset) {
       this.dynScale = 1.0;
       this.autoBloomOff = false;
@@ -791,15 +827,15 @@ export class StackDriftEngine {
         this.sun.shadow.map?.dispose();
         (this.sun.shadow as { map: THREE.WebGLRenderTarget | null }).map = null;
       }
-      const ext = size >= 2048 ? 300 : 240;
+      const ext = size >= 1536 ? 175 : 140;
       const cam = this.sun.shadow.camera;
       cam.left = -ext;
       cam.right = ext;
       cam.top = ext;
       cam.bottom = -ext;
       cam.updateProjectionMatrix();
-      this.sun.shadow.radius = p.softShadows ? 3.2 : 1;
-      this.sun.shadow.blurSamples = p.softShadows ? 12 : 4;
+      this.sun.shadow.radius = p.softShadows ? 2.4 : 1;
+      this.sun.shadow.blurSamples = p.softShadows ? 8 : 4;
     }
     this.fx.setParticleLimit(p.particleLimit);
     this.bloomPass.enabled = this.settings.bloom;
@@ -832,6 +868,7 @@ export class StackDriftEngine {
     this.scene.backgroundIntensity = 1;
     const fog = this.scene.fog as THREE.Fog;
     fog.color.setHex(a.fog);
+    (this.horizonFloor.material as THREE.MeshBasicMaterial).color.setHex(a.fog).multiplyScalar(0.72);
     const hasEnv = this.settings.hdrReflections && !!realisticAssets.bundle.envMap;
     this.scene.environment = hasEnv ? realisticAssets.bundle.envMap : null;
     this.scene.environmentIntensity = a.env * p.envMapIntensity;
@@ -866,11 +903,11 @@ export class StackDriftEngine {
     const a = ATMOS[this.settings.atmosphere];
     const p = this.profile;
     const fog = this.scene.fog as THREE.Fog;
-    const cap = 140 + BLOCK_SIZE * (p.gridRadius + 0.1);
-    const iso = this.settings.cameraMode === 'isometric' ? 260 : 0;
+    const cap = 220 + BLOCK_SIZE * (p.gridRadius + 0.15);
+    const iso = this.settings.cameraMode === 'isometric' ? 280 : 0;
     const far = Math.min(a.fogFar * p.fogScale, cap) + iso;
     fog.far = far;
-    fog.near = Math.min(a.fogNear * p.fogScale + iso, far * 0.55);
+    fog.near = Math.min(a.fogNear * p.fogScale + iso, far * 0.45);
   }
 
   public updateResolution() {
@@ -922,10 +959,42 @@ export class StackDriftEngine {
   }
 
   public setCar(spec: CarSpec) {
+    const prevRatio = this.maxHp > 0 ? this.hp / this.maxHp : 1;
     this.selectedCar = spec;
     this.maxHp = spec.maxHp;
-    if (this.phase !== 'playing') this.hp = spec.maxHp;
+    this.hp = this.phase === 'playing' ? Math.max(1, Math.round(spec.maxHp * prevRatio)) : spec.maxHp;
     if (this.worldReady) this.rebuildPlayerCar();
+    this.emitHud();
+  }
+
+  public setDriver(id: DriverId) {
+    const changed = this.selectedDriverId !== id;
+    this.selectedDriverId = id;
+    if (changed && this.phase === 'playing') {
+      this.speak('start', true);
+      this.emitHud();
+    }
+  }
+
+  /** Text-only grotesque driver caption directly under the pixel portrait (ZERO driver voice audio!). */
+  private speak(category: DriverLineCategory, urgent = false) {
+    const nowSec = typeof performance !== 'undefined' ? performance.now() / 1000 : this.elapsed;
+    const minGap = urgent ? 1.6 : 3.2;
+    if (nowSec - this.lastCaptionAt < minGap) return;
+    this.lastCaptionAt = nowSec;
+    this.cruiseLineTimer = 9.0 + Math.random() * 6.0;
+    const res = pickDriverLine(this.selectedDriverId, category);
+    this.speechCounter++;
+    this.driverSpeech = { id: this.speechCounter, text: res.text, duration: res.duration };
+  }
+
+  private panFor(worldX: number, worldY: number): number {
+    const dx = worldX - this.px;
+    const dy = worldY - this.py;
+    const d = Math.hypot(dx, dy) || 1;
+    const rightX = -Math.sin(this.pAngle);
+    const rightY = Math.cos(this.pAngle);
+    return Math.max(-0.85, Math.min(0.85, (dx * rightX + dy * rightY) / d));
   }
 
   private rebuildPlayerCar() {
@@ -965,6 +1034,7 @@ export class StackDriftEngine {
       arcadeSound.playNitro();
       this.pushEvent('NİTRO PATLAMASI!', 'cyan');
       this.face('nitro');
+      this.speak('nitro');
       this.addShake(0.22, 3.5);
     }
   }
@@ -980,7 +1050,7 @@ export class StackDriftEngine {
     for (const p of this.police) this.entityGroup.remove(p.rig.root);
     this.police = [];
     this.gore.clear();
-    for (const lv of this.living) this.entityGroup.remove(lv.rig.root);
+    this.crowd.clear();
     this.living = [];
     for (const t of this.traffic) this.entityGroup.remove(t.rig.root);
     this.traffic = [];
@@ -994,9 +1064,7 @@ export class StackDriftEngine {
     this.checkpoint = buildCheckpointGate();
     this.scene.add(this.checkpoint.group);
     this.positionCheckpoint();
-    if (this.skyBirds) this.scene.remove(this.skyBirds);
-    this.skyBirds = buildSkyBirds();
-    if (this.skyBirds) this.scene.add(this.skyBirds);
+    this.crowd.initFromAssets();
     this.worldReady = true;
     this.rebuildPlayerCar();
     this.streamChunks();
@@ -1056,6 +1124,11 @@ export class StackDriftEngine {
     this.wantedStars = 0;
     this.lastEvent = null;
     this.faceEvent = null;
+    this.driverSpeech = null;
+    this.lastCaptionAt = -10;
+    this.cruiseLineTimer = 8.0;
+    this.hitFlash = 0;
+    this.buildingsDestroyed = 0;
     this.policeSpawnTimer = 2.6;
     this.collectedIds.clear();
 
@@ -1067,6 +1140,8 @@ export class StackDriftEngine {
     }
     this.placeNextCheckpoint(true);
     this.snapCameraImmediate();
+    arcadeSound.setHorrorAmbience(1);
+    this.speak('start', true);
     this.emitHud();
   }
 
@@ -1089,6 +1164,9 @@ export class StackDriftEngine {
       this.streamChunks();
     }
     arcadeSound.updateSiren(0);
+    arcadeSound.setHorrorAmbience(0);
+    this.hitFlash = 0;
+    this.driverSpeech = null;
     this.snapCameraImmediate();
     this.emitHud();
   }
@@ -1151,6 +1229,7 @@ export class StackDriftEngine {
     arcadeSound.updateDrive(0, false, false, false);
     arcadeSound.updateSiren(0);
     arcadeSound.setRain(0);
+    arcadeSound.setHorrorAmbience(0);
     this.composer.dispose();
     this.renderer.dispose();
   }
@@ -1381,14 +1460,14 @@ export class StackDriftEngine {
             this.fx.sparks(c.cx, c.cy, 5, Math.min(26, hit.closing * 0.08));
             this.fx.sprite('glow', c.cx, c.cy, 6, 0, 0, 0, 28, 0.18, 0xffd8a0);
             for (let k = 0; k < this.fx.n(hit.closing > 120 ? 6 : 2); k++)
-              this.fx.chunk(c.cx, c.cy, 6, c.nx * 50 + (Math.random() - 0.5) * 110, c.ny * 50 + (Math.random() - 0.5) * 110, 50 + Math.random() * 80, k % 2 ? 0xbfd8ea : 0x2a2d33, 0.9 + Math.random());
+              this.fx.chunk(c.cx, c.cy, 6, c.nx * 50 + (Math.random() - 0.5) * 110, c.ny * 50 + (Math.random() - 0.5) * 110, 50 + Math.random() * 80, k % 2 ? 0x4b5c6b : 0x22252b, 0.9 + Math.random());
             this.addShake(Math.min(0.24, 0.06 + hit.dvA * 0.0012), Math.min(5, 1.5 + hit.dvA * 0.02));
             this.kerbJolt = Math.min(1, this.kerbJolt + Math.min(0.8, hit.dvA * 0.006));
             if (hit.closing > 110) this.pushEvent(`TRAFİK ÇARPIŞMASI! +${pts}`, 'gold');
-            const dmg = this.ownCrashDamage(hit.dvA, hit.fault);
-            if (dmg > 0 && !this.nitroActive && this.invulnTimer <= 0) {
+            const dmg = this.ownCrashDamage(hit.dvA, hit.fault, false);
+            if (dmg > 0 && this.invulnTimer <= 0) {
               this.applyPlayerDamage(dmg);
-              this.invulnTimer = 0.3;
+              this.invulnTimer = 0.28;
             }
           } else if (hit.closing > 12) {
             this.fx.sparks(c.cx, c.cy, 4, 4);
@@ -1405,15 +1484,19 @@ export class StackDriftEngine {
     const r = this.profile.gridRadius;
     const needed = new Set<string>();
     const livingNeeded = new Set<string>();
+    const orderedOffsets: [number, number][] = [];
     for (let dx = -r; dx <= r; dx++) {
-      for (let dy = -r; dy <= r; dy++) {
-        const cx = pcx + dx;
-        const cy = pcy + dy;
-        const key = `${cx},${cy}`;
-        needed.add(key);
-        if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1) livingNeeded.add(key);
-        if (!this.cells.has(key)) this.mountCell(cx, cy, key);
-      }
+      for (let dy = -r; dy <= r; dy++) orderedOffsets.push([dx, dy]);
+    }
+    // Mount & populate the player's own cell FIRST so immediate roads are always swarming!
+    orderedOffsets.sort((a, b) => a[0] * a[0] + a[1] * a[1] - (b[0] * b[0] + b[1] * b[1]));
+    for (const [dx, dy] of orderedOffsets) {
+      const cx = pcx + dx;
+      const cy = pcy + dy;
+      const key = `${cx},${cy}`;
+      needed.add(key);
+      if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1) livingNeeded.add(key);
+      if (!this.cells.has(key)) this.mountCell(cx, cy, key);
     }
     for (const [key, rt] of this.cells.entries()) {
       if (!needed.has(key)) {
@@ -1423,20 +1506,19 @@ export class StackDriftEngine {
         this.collapses = this.collapses.filter((c) => c.rt !== rt);
       }
     }
-    for (const key of livingNeeded) {
-      if (!this.livingCells.has(key)) {
-        const rt = this.cells.get(key);
-        if (rt) this.spawnLivingForCell(rt);
-        this.livingCells.add(key);
-      }
-    }
     for (const key of [...this.livingCells]) {
       if (!livingNeeded.has(key)) this.livingCells.delete(key);
     }
     for (let i = this.living.length - 1; i >= 0; i--) {
       if (!livingNeeded.has(this.living[i].cellKey)) {
-        this.entityGroup.remove(this.living[i].rig.root);
         this.living.splice(i, 1);
+      }
+    }
+    for (const key of livingNeeded) {
+      if (!this.livingCells.has(key)) {
+        const rt = this.cells.get(key);
+        if (rt) this.spawnLivingForCell(rt);
+        this.livingCells.add(key);
       }
     }
   }
@@ -1511,6 +1593,7 @@ export class StackDriftEngine {
     const smashMeshes = new Map<string, THREE.Group>();
     for (const sp of cell.smashProps) {
       const m = buildSmashPropMesh(sp.kind, sp.x, sp.y, sp.rot, sp.accentColor, groundHeightAt(sp.x, sp.y));
+      setShadows(m, false, false);
       group.add(m);
       smashMeshes.set(sp.id, m);
     }
@@ -1518,7 +1601,7 @@ export class StackDriftEngine {
     const parkedRigs = new Map<string, CarRig>();
     for (const pc of cell.parkedCars) {
       const rig = buildTrafficCar(pc.kind, pc.color);
-      setShadows(rig.root, true, false);
+      setShadows(rig.root, false, false);
       rig.root.position.set(pc.x, getTerrainHeight(pc.x, pc.y), pc.y);
       this.alignToTerrain(rig.root, pc.x, pc.y, pc.angle);
       group.add(rig.root);
@@ -1532,6 +1615,7 @@ export class StackDriftEngine {
         continue;
       }
       const m = buildHydrantMesh(h.x, h.y, groundHeightAt(h.x, h.y));
+      setShadows(m, false, false);
       group.add(m);
       hydrantMeshes.set(h.id, m);
     }
@@ -1543,6 +1627,7 @@ export class StackDriftEngine {
         continue;
       }
       const m = buildBarrelMesh(br.x, br.y, br.isGasPump, groundHeightAt(br.x, br.y));
+      setShadows(m, false, false);
       group.add(m);
       barrelMeshes.set(br.id, m);
     }
@@ -1554,6 +1639,7 @@ export class StackDriftEngine {
         continue;
       }
       const m = buildMedkitMesh(mk.x, mk.y);
+      setShadows(m, false, false);
       m.position.y = groundHeightAt(mk.x, mk.y);
       group.add(m);
       medkitMeshes.set(mk.id, m);
@@ -1567,32 +1653,57 @@ export class StackDriftEngine {
   }
 
   private spawnLivingForCell(rt: CellRuntime) {
-    // Streets are packed on high/ultra; lighter profiles (phones) keep a stable share of the crowd.
-    const keep = this.profile.gridRadius >= 2 ? 1 : this.profile.particleLimit <= 120 ? 0.6 : 0.8;
-    rt.cell.livingSpawns.forEach((ls, i) => {
-      if (keep < 1 && ((i * 7919) % 100) / 100 >= keep) return;
-      if (this.collectedIds.has(ls.id)) return;
-      const rig = buildLivingRig(ls);
-      setShadows(rig.root, false, false);
-      // Skinned meshes get a bind-pose bounding sphere → cheap per-character frustum culling.
-      rig.root.traverse((o) => {
-        if ((o as THREE.Mesh).isMesh) o.frustumCulled = true;
-      });
-      rig.root.position.set(ls.x, groundHeightAt(ls.x, ls.y), ls.y);
-      this.entityGroup.add(rig.root);
+    // MASSIVE GPU-instanced human-only crowds & groups (topluluklar) — 30 draw calls TOTAL at 60 FPS!
+    const preset = this.settings.qualityPreset;
+    const maxLiving = preset === 'high' ? 320 : preset === 'medium' ? 230 : 160;
+    const perCellCap = preset === 'high' ? 84 : preset === 'medium' ? 60 : 42;
+    const spawns = [...rt.cell.livingSpawns].sort(
+      (a, b) => Math.hypot(a.x - this.px, a.y - this.py) - Math.hypot(b.x - this.px, b.y - this.py)
+    );
+    const archCount = Math.max(1, this.crowd.archetypeCount);
+    let spawned = 0;
+    for (const ls of spawns) {
+      if (spawned >= perCellCap || this.living.length >= maxLiving) break;
+      if (this.collectedIds.has(ls.id)) continue;
+      let h = 2166136261;
+      for (let ci = 0; ci < ls.id.length; ci++) h = Math.imul(h ^ ls.id.charCodeAt(ci), 16777619);
+      h = h >>> 0;
+      const archetypeIdx = h % archCount;
+      // Subtle gritty clothing/lighting tint variation per human so every group of 15 looks organic & diverse
+      const tint = new THREE.Color(0xffffff).lerp(new THREE.Color(ls.primaryColor), 0.24);
+      const shade = 0.86 + ((h >> 8) % 100) * 0.0022;
+      tint.multiplyScalar(shade);
       this.living.push({
-        id: ls.id, cellKey: rt.key, x: ls.x, y: ls.y, z: 0, ox: ls.x, oy: ls.y, vx: 0, vy: 0, vz: 0,
+        id: ls.id,
+        cellKey: rt.key,
+        x: ls.x,
+        y: ls.y,
+        z: 0,
+        ox: ls.x,
+        oy: ls.y,
+        vx: 0,
+        vy: 0,
+        vz: 0,
         angle: ls.idle ? ls.face ?? 0 : ls.patrolAxis === 'x' ? (ls.dir > 0 ? 0 : Math.PI) : ls.dir > 0 ? Math.PI / 2 : -Math.PI / 2,
-        kind: ls.kind, patrolAxis: ls.patrolAxis, dir: ls.dir, idle: !!ls.idle, face: ls.face ?? 0, animPhase: Math.random() * Math.PI * 2,
-        fleeing: false, alive: true, flying: 0, spinX: 0, spinZ: 0, rig, action: rig.anim?.walk ?? null,
+        patrolAxis: ls.patrolAxis,
+        dir: ls.dir,
+        idle: !!ls.idle,
+        face: ls.face ?? 0,
+        animPhase: Math.random() * Math.PI * 2,
+        fleeing: false,
+        alive: true,
+        flying: 0,
+        spinX: 0,
+        spinZ: 0,
+        rotX: 0,
+        rotZ: 0,
+        archetypeIdx,
+        scale: 0.92 + ((h >> 4) % 9) * 0.022,
+        tint,
+        gender: this.crowd.getGender(archetypeIdx),
       });
-      if (ls.idle && rig.anim?.idle) {
-        rig.anim.walk?.stop();
-        rig.anim.idle.play();
-        rig.anim.idle.time = Math.random() * rig.anim.idle.getClip().duration;
-        this.living[this.living.length - 1].action = rig.anim.idle;
-      }
-    });
+      spawned++;
+    }
   }
 
   // ───────────────────────────── Destruction & chaos ─────────────────────────────
@@ -1651,47 +1762,55 @@ export class StackDriftEngine {
     if (depth < 4) for (const c of chain) this.detonateBarrel(c.x, c.y, depth + 1);
   }
 
-  private demolishBuilding(rt: CellRuntime, b: BuildingRect) {
+  private demolishBuilding(rt: CellRuntime, b: BuildingRect, impactVx = 0, impactVy = 0) {
     if (b.destroyed) return;
     b.destroyed = true;
+    this.buildingsDestroyed++;
     this.crime(b.isContainer || b.isBarn ? 18 : 65);
     this.collectedIds.add(b.id);
     const baseY = groundHeightAt(b.x, b.y);
     const mesh = rt.buildingMeshes.get(b.id);
     rt.buildingMeshes.delete(b.id);
+    // INSTANT SHATTER: immediately swap intact building out for low rubble pile (ZERO ghosted sinking skyscraper!)
     if (mesh) {
-      const dur = b.isContainer || b.isBarn ? 0.65 : b.isGasStation ? 0.85 : Math.min(2.4, 0.95 + b.height / 150);
-      this.collapses.push({ rt, b, mesh, baseY, t: 0, dur, dustTimer: 0 });
+      rt.group.remove(mesh);
+      disposeUncached(mesh);
     }
+    rt.group.add(buildRubbleMesh(b));
     arcadeSound.playCollapse();
-    this.addHitStop(0.045);
+    this.addHitStop(0.048);
     this.face('demolish', 1);
+    this.speak('building_smash', true);
     if (b.isGasStation || b.isContainer || b.isSilo) {
       arcadeSound.playExplosion(b.isGasStation ? 1.5 : 1.0);
       this.fx.explosion(b.x, b.y, baseY + 10, true);
       this.flash(b.x, b.y, baseY + 34, 1.5);
     }
-    this.addShake(0.68, 11.5);
-    this.fx.dustBurst(b.x, b.y, baseY + 6, 38, Math.max(b.halfW, b.halfH) * 2.0, b.isBarn ? 0x7c4a32 : 0x8a8072);
+    this.addShake(0.68, 12.0);
+    this.fx.dustBurst(b.x, b.y, baseY + 6, 44, Math.max(b.halfW, b.halfH) * 2.2, b.isBarn ? 0x5c3726 : 0x56504b);
     const rubbleColors = b.isContainer
-      ? [b.containerColor ?? 0xb91c1c, 0x334155, 0x1f2937]
+      ? [b.containerColor ?? 0x7c1d1d, 0x262c36, 0x181c22]
       : b.isBarn
-        ? [0x8f1d1d, 0x6b4a2b, 0xf1ede4, 0x3b3532]
-        : [0x6b7280, 0x9ca3af, 0x7c5b4a, 0x93c5fd, 0x4b5563];
-    // Massive exploding concrete / brick / glass debris chunks from bottom to top of the collapsing structure!
-    for (let i = 0; i < this.fx.n(56); i++) {
+        ? [0x5c1515, 0x4a311e, 0x6f6659, 0x2a2422]
+        : [0x4c515a, 0x686e78, 0x5e4236, 0x6488a8, 0x323740];
+    // Massive exploding 3D concrete / brick / glass slabs blasted along the impact vector!
+    const impSpd = Math.hypot(impactVx, impactVy);
+    const dirX = impSpd > 10 ? impactVx / impSpd : 0;
+    const dirY = impSpd > 10 ? impactVy / impSpd : 0;
+    for (let i = 0; i < this.fx.n(64); i++) {
       const ang = Math.random() * Math.PI * 2;
-      const spd = 65 + Math.random() * 210;
+      const spd = 70 + Math.random() * 210;
+      const fwdPush = Math.min(180, impSpd * 0.55) * (0.4 + Math.random() * 0.6);
       this.fx.chunk(
-        b.x + (Math.random() - 0.5) * b.halfW * 1.7,
-        b.y + (Math.random() - 0.5) * b.halfH * 1.7,
-        baseY + 8 + Math.random() * Math.min(95, b.height * 0.75),
-        Math.cos(ang) * spd,
-        Math.sin(ang) * spd,
-        95 + Math.random() * 210,
+        b.x + (Math.random() - 0.5) * b.halfW * 1.75,
+        b.y + (Math.random() - 0.5) * b.halfH * 1.75,
+        baseY + 6 + Math.random() * Math.min(95, b.height * 0.78),
+        Math.cos(ang) * spd + dirX * fwdPush,
+        Math.sin(ang) * spd + dirY * fwdPush,
+        105 + Math.random() * 220,
         rubbleColors[i % rubbleColors.length],
-        2.6 + Math.random() * 5.2,
-        3.6
+        2.8 + Math.random() * 5.6,
+        3.8
       );
     }
     // Collapse shockwave blasts nearby cops & pedestrians!
@@ -1717,7 +1836,7 @@ export class StackDriftEngine {
           ? `SİLO PATLADI! +${pts}`
           : b.isGasStation
             ? `BENZİNLİK UÇTU! +${pts}`
-            : `BİNA YIKILDI! +${pts}`;
+            : `BİNA PARÇALANDI! +${pts}`;
     this.pushEvent(msg, 'gold');
   }
 
@@ -1760,12 +1879,13 @@ export class StackDriftEngine {
     this.flash(cop.x, cop.y, gy + 18, 1.3);
     for (let k = 0; k < this.fx.n(14); k++) {
       const a = Math.random() * Math.PI * 2;
-      this.fx.chunk(cop.x, cop.y, gy + 8, Math.cos(a) * 160, Math.sin(a) * 160, 120 + Math.random() * 140, k % 3 === 0 ? 0xf1f5f9 : 0x111827, 1.5 + Math.random() * 2.4);
+      this.fx.chunk(cop.x, cop.y, gy + 8, Math.cos(a) * 160, Math.sin(a) * 160, 120 + Math.random() * 140, k % 3 === 0 ? 0x3b4048 : 0x141820, 1.3 + Math.random() * 1.9);
     }
     this.entityGroup.remove(cop.rig.root);
     this.police.splice(i, 1);
     this.wreckedPolice++;
     this.face('police-kill');
+    this.speak('police_kill', true);
     this.crime(95);
     this.score += 350 * this.combo;
     this.nitro = Math.min(100, this.nitro + 24);
@@ -1776,14 +1896,14 @@ export class StackDriftEngine {
     this.addShake(0.32, 7.5);
   }
 
-  /** Pedestrian / animal impact: visceral Carmageddon arcade gore, dramatic screams/animal cries, blood pools & hit-stop! */
+  /** Human crowd impact: visceral Carmageddon gore, real human screams, dismemberment, blood pools & hit-stop! */
   private hitLiving(lv: ActiveLiving, fromCar: boolean, srcX: number, srcY: number, force: number) {
     if (!lv.alive) return;
     lv.alive = false;
     lv.dead = 'flying';
     lv.corpseAge = 0;
     this.collectedIds.add(lv.id);
-    this.crime(lv.kind === 'human' ? 48 : lv.kind === 'pigeon' || lv.kind === 'rat' ? 2 : lv.kind === 'horse' || lv.kind === 'cow' ? 24 : 14);
+    this.crime(48);
     const v = this.settings.violence;
     const dx = lv.x - srcX;
     const dy = lv.y - srcY;
@@ -1796,69 +1916,57 @@ export class StackDriftEngine {
     lv.vz = 16 + Math.min(54, kmh * 0.48) * (0.7 + Math.random() * 0.55);
     lv.spinX = (Math.random() - 0.5) * 16 * throwK;
     lv.spinZ = (5 + Math.random() * 9) * throwK;
-    if (lv.rig.anim) lv.rig.anim.mixer.stopAllAction();
-    lv.rig.root.rotation.order = 'YXZ';
 
-    // Dramatic horror vocal scream or animal cry on impact!
-    if (lv.kind === 'human') arcadeSound.playScream(kmh > 85 || this.combo >= 4);
-    else arcadeSound.playAnimal(lv.kind);
+    // Dramatic REAL recorded human female/male scream on impact!
+    const pan = this.panFor(lv.x, lv.y);
+    arcadeSound.playScream(kmh > 85 || this.combo >= 4, lv.gender, pan);
 
     const gy = groundHeightAt(lv.x, lv.y);
-    const h = gy + (lv.kind === 'human' || lv.kind === 'cow' || lv.kind === 'horse' ? 6.5 : 2.8);
+    const h = gy + 6.5;
     const impactAngle = Math.atan2(lv.vy, lv.vx);
     if (v === 'clean') {
       for (let i = 0; i < this.fx.n(8); i++)
         this.fx.sprite('star', lv.x, lv.y, h + 4, (Math.random() - 0.5) * 80, (Math.random() - 0.5) * 80, 60 + Math.random() * 50, 5, 0.7, 0xfff1a8, 120);
-      if (lv.kind === 'pigeon')
-        for (let i = 0; i < this.fx.n(10); i++)
-          this.fx.sprite('feather', lv.x, lv.y, h, (Math.random() - 0.5) * 70, (Math.random() - 0.5) * 70, 30 + Math.random() * 40, 3.5, 1.8, 0xd5dbe2, 30);
       arcadeSound.playSplat(true);
       lv.dead = 'vanish';
     } else if (v === 'arcade') {
-      for (let i = 0; i < this.fx.n(lv.kind === 'human' || lv.kind === 'cow' ? 24 : 12); i++) {
+      for (let i = 0; i < this.fx.n(24); i++) {
         const a = Math.random() * Math.PI * 2;
         const s = 35 + Math.random() * 110;
         this.fx.sprite('blood', lv.x, lv.y, h, Math.cos(a) * s + this.pvx * 0.25, Math.sin(a) * s + this.pvy * 0.25, 45 + Math.random() * 125, 3.0, 0.9, 0x990a0d, 320);
       }
-      const sz = lv.kind === 'human' || lv.kind === 'cow' ? 20 : 12;
-      this.fx.decal('splat', lv.x, lv.y, sz, sz * 1.4, Math.random() * Math.PI * 2, 0x72080a);
-      arcadeSound.playGore(0.65);
+      this.fx.decal('splat', lv.x, lv.y, 20, 28, Math.random() * Math.PI * 2, 0x72080a);
+      arcadeSound.playGore(0.65, pan);
       lv.dead = 'vanish';
     } else {
-      this.goreImpact(lv, fromCar, force, kmh, impactAngle, v === 'extreme');
+      this.goreImpact(lv, fromCar, force, kmh, impactAngle, v === 'extreme', pan);
     }
 
     if (fromCar && v !== 'clean') {
-      this.bloodTireTimer = 6.0;
-      const big = lv.kind === 'human' || lv.kind === 'cow' || lv.kind === 'horse' ? (v === 'extreme' ? 0.58 : 0.42) : 0.26;
+      this.bloodTireTimer = 9.0;
+      const big = v === 'extreme' ? 0.64 : 0.48;
       this.splatterAlpha = Math.min(1, this.splatterAlpha + big);
     }
 
     this.splats++;
     this.bumpCombo();
-    this.nitro = Math.min(100, this.nitro + (lv.kind === 'human' ? 10 : 7));
+    this.nitro = Math.min(100, this.nitro + 10);
     if (this.selectedCar.style === 'ambulance') this.hp = Math.min(this.maxHp, this.hp + 2);
-    const pts = (lv.kind === 'human' ? 180 : lv.kind === 'cow' || lv.kind === 'horse' ? 220 : 120) * this.combo;
+    const pts = 180 * this.combo;
     this.score += pts;
     if (fromCar) {
-      const animal = lv.kind !== 'human';
       const gory = (lv.dead as string) === 'shredded' || (lv.severed?.size ?? 0) > 0;
-      this.face(this.combo >= 5 ? 'massacre' : animal ? 'kill-animal' : gory ? 'gore' : 'kill', animal ? 0.65 : 1);
-      if (gory || this.combo >= 5 || lv.kind === 'cow' || lv.kind === 'horse') {
-        this.addHitStop(this.combo >= 5 ? 0.036 : 0.025);
+      this.face(this.combo >= 5 ? 'massacre' : gory ? 'gore' : 'kill', 1);
+      this.speak(this.combo >= 4 ? 'multi_kill' : 'kill', this.combo >= 4);
+      if (gory || this.combo >= 5) {
+        this.addHitStop(this.combo >= 5 ? 0.032 : 0.02);
       }
     }
     if (this.combo >= 5) this.pushEvent(`KATLİAM ×${this.combo}! +${pts}`, 'red');
-    else if (lv.kind === 'cow') this.pushEvent(`İNEK PARÇALANDI! +${pts}`, 'red');
-    else if (lv.kind === 'sheep') this.pushEvent(`KOYUN EZİLDİ! +${pts}`, 'red');
-    else if (lv.kind === 'pigeon') this.pushEvent(`TÜY VE KAN! +${pts}`, 'red');
-    else if (lv.kind === 'rat') this.pushEvent(`FARE EZİLDİ! +${pts}`, 'red');
-    else if (lv.kind === 'horse') this.pushEvent(`AT EZİLDİ! +${pts}`, 'red');
-    else if (lv.kind === 'dog' || lv.kind === 'cat') this.pushEvent(`HAYVAN EZİLDİ! +${pts}`, 'red');
     else if ((lv.dead as string) === 'shredded') this.pushEvent(`PARÇALANDI! +${pts}`, 'red');
     else if (lv.severed && lv.severed.size > 0) this.pushEvent(`UZUV KOPTU! +${pts}`, 'red');
     else this.pushEvent(v === 'clean' ? `ÇARPTI! +${pts}` : `EZİLDİ! +${pts}`, 'red');
-    this.addShake(lv.kind === 'human' || lv.kind === 'cow' || lv.kind === 'horse' ? 0.2 : 0.1, lv.kind === 'human' || lv.kind === 'cow' ? 4.4 : 2.2);
+    this.addShake(0.18, 4.2);
   }
 
   private static readonly SEVER_SEGMENTS: Record<keyof typeof SEVER_BONES, GoreSegment[]> = {
@@ -1874,94 +1982,59 @@ export class StackDriftEngine {
   };
 
   /** Amplified Carmageddon dismemberment, internal organs, arterial spray bursts & huge crimson blood pools. */
-  private goreImpact(lv: ActiveLiving, fromCar: boolean, force: number, kmh: number, impactAngle: number, extreme: boolean) {
-    const blood = 0x8e0609;
+  private goreImpact(lv: ActiveLiving, fromCar: boolean, force: number, kmh: number, impactAngle: number, extreme: boolean, pan = 0) {
+    const blood = 0x7a0406;
     const gy = groundHeightAt(lv.x, lv.y);
-    const anim = lv.rig.anim;
+    const model = this.crowd.getModelKey(lv.archetypeIdx);
     const n = (k: number) => this.fx.n(extreme ? k : k * 0.72);
-    const large = lv.kind === 'human' || lv.kind === 'cow' || lv.kind === 'horse';
-    // Massive directional crimson arterial spray + crimson mist cloud
-    for (let i = 0; i < n(large ? 56 : 24); i++) {
+    // Massive directional dark arterial crimson spray + crimson mist cloud
+    for (let i = 0; i < n(48); i++) {
       const a = impactAngle + (Math.random() - 0.5) * 1.7;
       const s = 48 + Math.random() * (75 + kmh * 1.9);
-      this.fx.sprite('blood', lv.x, lv.y, gy + 3 + Math.random() * 8, Math.cos(a) * s, Math.sin(a) * s, 35 + Math.random() * 130, 2.4 + Math.random() * 3.6, 0.9 + Math.random() * 0.6, Math.random() < 0.5 ? blood : 0x5c0305, 340);
+      this.fx.sprite('blood', lv.x, lv.y, gy + 3 + Math.random() * 8, Math.cos(a) * s, Math.sin(a) * s, 35 + Math.random() * 130, 2.8 + Math.random() * 3.8, 1.0 + Math.random() * 0.6, Math.random() < 0.5 ? blood : 0x450204, 340);
     }
-    for (let i = 0; i < n(large ? 11 : 4); i++)
-      this.fx.sprite('smoke', lv.x, lv.y, gy + 5, Math.cos(impactAngle) * 35 + (Math.random() - 0.5) * 35, Math.sin(impactAngle) * 35 + (Math.random() - 0.5) * 35, 12 + Math.random() * 24, 11 + Math.random() * 10, 1.0, 0x76080b, -2);
-    this.gore.spatter(this.fx, lv.x, lv.y, impactAngle, 30 + kmh * 0.65, large ? (extreme ? 36 : 20) : 12);
-
-    if (lv.kind === 'pigeon') {
-      for (let i = 0; i < this.fx.n(18); i++)
-        this.fx.sprite('feather', lv.x, lv.y, gy + 3, (Math.random() - 0.5) * 100, (Math.random() - 0.5) * 100, 35 + Math.random() * 60, 3.8, 2.2, 0xcbd2da, 30);
-      if (extreme) this.gore.spillOrgans(lv.x, lv.y, gy + 3, lv.vx * 0.3, lv.vy * 0.3, 2, 45);
-      arcadeSound.playGore(0.35);
-      lv.dead = 'vanish';
-      return;
-    }
-    if (lv.kind === 'rat') {
-      lv.dead = 'corpse';
-      lv.vx = lv.vy = lv.vz = 0;
-      lv.rig.root.scale.set(1.35, 0.12, 1.35);
-      this.gore.addPool(lv.x, lv.y, 4.5, 2);
-      this.fx.decal('splat', lv.x, lv.y, 5, 9, impactAngle, 0x620406);
-      arcadeSound.playGore(0.3);
-      return;
-    }
-    if (lv.kind === 'sheep') {
-      // Fluffy wool puffs exploding in red blood mist!
-      for (let i = 0; i < this.fx.n(14); i++)
-        this.fx.sprite('smoke', lv.x, lv.y, gy + 4, (Math.random() - 0.5) * 90, (Math.random() - 0.5) * 90, 24 + Math.random() * 55, 6 + Math.random() * 5, 1.6, 0xf1ede6, 35);
-    }
-
-    const shred = kmh > (extreme ? 78 : 115) || (!fromCar && force >= 180) || (this.nitroActive && kmh > 48) || !!this.selectedCar.hasSpikes && kmh > 65;
-    if (lv.kind !== 'human' || !anim?.model || !anim.bones) {
-      // Animals & CesiumMan: dramatic meat/organ explosion + huge crimson blood pool!
-      if (shred || kmh > 60) {
-        lv.dead = 'shredded';
-        lv.rig.root.visible = false;
-        const orgN = lv.kind === 'cow' || lv.kind === 'horse' ? (extreme ? 16 : 10) : extreme ? 9 : 5;
-        this.gore.spillOrgans(lv.x, lv.y, gy + 5, lv.vx * 0.55, lv.vy * 0.55, orgN, 95);
-        this.gore.addPool(lv.x, lv.y, lv.kind === 'cow' || lv.kind === 'horse' ? 22 : 12, 4);
-      } else {
-        this.gore.spillOrgans(lv.x, lv.y, gy + 4, lv.vx * 0.4, lv.vy * 0.4, 3, 55);
-        this.gore.addPool(lv.x + Math.cos(impactAngle) * 16, lv.y + Math.sin(impactAngle) * 16, 11, 5);
-      }
-      arcadeSound.playGore(shred ? 0.95 : 0.55);
-      return;
-    }
+    for (let i = 0; i < n(10); i++)
+      this.fx.sprite('smoke', lv.x, lv.y, gy + 5, Math.cos(impactAngle) * 35 + (Math.random() - 0.5) * 35, Math.sin(impactAngle) * 35 + (Math.random() - 0.5) * 35, 12 + Math.random() * 24, 12 + Math.random() * 10, 1.05, 0x5f0407, -2);
+    this.gore.spatter(this.fx, lv.x, lv.y, impactAngle, 34 + kmh * 0.7, extreme ? 38 : 22);
 
     lv.severed = new Set();
-    this.limpPose(lv);
+    const shred = kmh > (extreme ? 78 : 115) || (!fromCar && force >= 180) || (this.nitroActive && kmh > 48) || (!!this.selectedCar.hasSpikes && kmh > 65);
     if (shred) {
       lv.dead = 'shredded';
-      lv.rig.root.updateMatrixWorld(true);
-      const groups: GoreSegment[][] = [['head'], ['chest', 'neck'], ['pelvis'], ['upperArmL'], ['foreArmL'], ['upperArmR'], ['foreArmR'], ['thighL'], ['shinL'], ['thighR'], ['shinR']];
+      const groups: GoreSegment[][] = [['head'], ['chest', 'neck'], ['pelvis'], ['upperArmL', 'foreArmL'], ['upperArmR', 'foreArmR'], ['thighL', 'shinL'], ['thighR', 'shinR']];
       for (const segs of groups) {
-        const piece = realisticAssets.buildGorePiece(anim.model, segs);
+        const piece = realisticAssets.buildGorePiece(model, segs);
         if (!piece) continue;
-        const wp = lv.rig.root.localToWorld(piece.center.clone());
-        piece.object.quaternion.copy(lv.rig.root.quaternion);
         const a = impactAngle + (Math.random() - 0.5) * 1.5;
-        const sp = 16 + Math.random() * (24 + kmh * 0.45);
-        this.gore.throwPiece(piece.object, wp.x, wp.z, wp.y, lv.vx * 0.48 + Math.cos(a) * sp, lv.vy * 0.48 + Math.sin(a) * sp, 18 + Math.random() * 44, segs[0] === 'chest' ? 3 : 1.6, 5);
+        const sp = 18 + Math.random() * (26 + kmh * 0.45);
+        this.gore.throwPiece(
+          piece.object,
+          lv.x + (Math.random() - 0.5) * 3,
+          lv.y + (Math.random() - 0.5) * 3,
+          gy + 4 + Math.random() * 5,
+          lv.vx * 0.48 + Math.cos(a) * sp,
+          lv.vy * 0.48 + Math.sin(a) * sp,
+          20 + Math.random() * 44,
+          segs[0] === 'chest' ? 3 : 1.6,
+          5
+        );
       }
-      lv.rig.root.visible = false;
-      this.gore.spillOrgans(lv.x, lv.y, gy + 7, lv.vx * 0.6, lv.vy * 0.6, extreme ? 16 : 8, 120);
+      this.gore.spillOrgans(lv.x, lv.y, gy + 7, lv.vx * 0.6, lv.vy * 0.6, extreme ? 14 : 7, 120);
       if (Math.random() < 0.78) this.gore.burstHead(lv.x, lv.y, gy + 10, lv.vx * 0.5, lv.vy * 0.5);
-      this.gore.addPool(lv.x + Math.cos(impactAngle) * 10, lv.y + Math.sin(impactAngle) * 10, 20, 4.5);
-      for (let i = 0; i < n(42); i++)
-        this.fx.sprite('blood', lv.x, lv.y, gy + 6, (Math.random() - 0.5) * 240 + lv.vx * 0.45, (Math.random() - 0.5) * 240 + lv.vy * 0.45, 45 + Math.random() * 180, 3.4 + Math.random() * 3.4, 1.2, 0x800608, 330);
-      arcadeSound.playGore(1);
+      this.gore.addPool(lv.x + Math.cos(impactAngle) * 10, lv.y + Math.sin(impactAngle) * 10, 26, 4.5);
+      for (let i = 0; i < n(34); i++)
+        this.fx.sprite('blood', lv.x, lv.y, gy + 6, (Math.random() - 0.5) * 240 + lv.vx * 0.45, (Math.random() - 0.5) * 240 + lv.vy * 0.45, 45 + Math.random() * 180, 3.6 + Math.random() * 3.4, 1.2, 0x6b0406, 330);
+      arcadeSound.playGore(1, pan);
       arcadeSound.playSplat(false);
-      this.addShake(0.26, 6.2);
+      this.addShake(0.24, 5.8);
       return;
     }
 
     const parts: (keyof typeof SEVER_BONES)[] = [];
     const roll = Math.random;
     if (kmh > 25 || extreme) {
-      const pool: (keyof typeof SEVER_BONES)[] = kmh > 50 ? ['armL', 'armR', 'legL', 'legR', 'head'] : ['foreArmL', 'foreArmR', 'shinL', 'shinR', 'armL', 'armR'];
-      const count = kmh < 25 ? 1 : kmh < 50 ? 1 + (roll() < 0.55 ? 1 : 0) : 2 + Math.floor(roll() * 2);
+      const pool: (keyof typeof SEVER_BONES)[] = ['armL', 'armR', 'legL', 'legR'];
+      const count = kmh < 50 ? 1 : 1 + Math.floor(roll() * 2);
       for (let i = 0; i < count; i++) {
         const p = pool[Math.floor(roll() * pool.length)];
         if (!parts.includes(p)) parts.push(p);
@@ -1969,61 +2042,36 @@ export class StackDriftEngine {
     }
     for (const p of parts) this.severPart(lv, p, impactAngle, kmh);
     if (extreme && kmh > 35) {
-      this.gore.spillOrgans(lv.x, lv.y, gy + 6, lv.vx * 0.45, lv.vy * 0.45, kmh > 60 ? 8 : 4, 65);
+      this.gore.spillOrgans(lv.x, lv.y, gy + 6, lv.vx * 0.45, lv.vy * 0.45, kmh > 60 ? 7 : 4, 65);
     }
-    this.gore.addPool(lv.x, lv.y, 13, 5);
-    arcadeSound.playGore(Math.min(1, 0.45 + kmh / 100));
+    this.gore.addPool(lv.x, lv.y, 18, 5);
+    arcadeSound.playGore(Math.min(1, 0.45 + kmh / 100), pan);
   }
 
-  /** Frozen, broken pose: limbs at unnatural angles. */
-  private limpPose(lv: ActiveLiving) {
-    const b = lv.rig.anim?.bones;
-    if (!b) return;
-    const r = (k: number) => (Math.random() - 0.5) * k;
-    const set = (name: string, x: number, y: number, z: number) => {
-      const bone = b.get(name);
-      if (bone) bone.rotation.set(bone.rotation.x + x, bone.rotation.y + y, bone.rotation.z + z);
-    };
-    set('Spine', r(0.6), r(0.5), r(0.5));
-    set('Spine1', r(0.5), r(0.4), r(0.4));
-    set('Neck', r(1.2), r(1.4), r(0.8));
-    set('Head', r(0.9), r(1.2), r(0.6));
-    set('LeftArm', r(1.6), r(1.2), r(2.2));
-    set('RightArm', r(1.6), r(1.2), r(2.2));
-    set('LeftForeArm', r(0.4), r(1.8), r(0.4));
-    set('RightForeArm', r(0.4), r(1.8), r(0.4));
-    set('LeftUpLeg', r(1.0), r(0.6), r(0.9));
-    set('RightUpLeg', r(1.0), r(0.6), r(0.9));
-    set('LeftLeg', Math.random() * 1.4, 0, r(0.6));
-    set('RightLeg', Math.random() * 1.4, 0, r(0.6));
-  }
-
-  /** Detach a limb: real mesh piece flies off, the bone collapses on the body, the stump spurts. */
+  /** Detach a real sculpted GLB limb: hides it on the instanced body and blasts the limb flying across the road! */
   private severPart(lv: ActiveLiving, part: keyof typeof SEVER_BONES, impactAngle: number, kmh: number) {
-    const anim = lv.rig.anim;
-    if (!anim?.model || !anim.bones || lv.severed?.has(part)) return;
-    const bone = anim.bones.get(SEVER_BONES[part]);
-    if (!bone) return;
-    lv.severed?.add(part);
-    const piece = realisticAssets.buildGorePiece(anim.model, StackDriftEngine.SEVER_SEGMENTS[part]);
-    lv.rig.root.updateMatrixWorld(true);
+    if (lv.severed?.has(part)) return;
+    if (!lv.severed) lv.severed = new Set();
+    lv.severed.add(part);
+    const model = this.crowd.getModelKey(lv.archetypeIdx);
+    const piece = realisticAssets.buildGorePiece(model, StackDriftEngine.SEVER_SEGMENTS[part]);
+    const gy = groundHeightAt(lv.x, lv.y);
     if (piece) {
-      const wp = lv.rig.root.localToWorld(piece.center.clone());
-      piece.object.quaternion.copy(lv.rig.root.quaternion);
       const a = impactAngle + (Math.random() - 0.5) * 1.8;
       const sp = 50 + Math.random() * (30 + kmh);
-      this.gore.throwPiece(piece.object, wp.x, wp.z, wp.y, lv.vx * 0.5 + Math.cos(a) * sp, lv.vy * 0.5 + Math.sin(a) * sp, 20 + Math.random() * 45, part === 'head' ? 1.4 : 2, 5);
-      if (part === 'head' && Math.random() < 0.35) this.gore.burstHead(wp.x, wp.z, wp.y, lv.vx * 0.4, lv.vy * 0.4);
+      this.gore.throwPiece(
+        piece.object,
+        lv.x + (Math.random() - 0.5) * 2,
+        lv.y + (Math.random() - 0.5) * 2,
+        gy + lv.z + 5,
+        lv.vx * 0.5 + Math.cos(a) * sp,
+        lv.vy * 0.5 + Math.sin(a) * sp,
+        20 + Math.random() * 45,
+        part === 'head' ? 1.4 : 2,
+        5
+      );
+      if (part === 'head' && Math.random() < 0.4) this.gore.burstHead(lv.x, lv.y, gy + lv.z + 8, lv.vx * 0.4, lv.vy * 0.4);
     }
-    bone.scale.setScalar(0.0001);
-    // Show raw tissue inside the stump
-    lv.rig.root.traverse((o) => {
-      const m = o as THREE.SkinnedMesh;
-      if (!m.isSkinnedMesh || m.userData.fleshed) return;
-      m.userData.fleshed = true;
-      m.material = goreFleshBackface(m.material as THREE.MeshStandardMaterial);
-    });
-    this.gore.addSpurt(bone, new THREE.Vector3(0, 1, 0), 4 + Math.random() * 4, part === 'head' ? 1.4 : 1);
   }
 
   // ───────────────────────────── Main loop ─────────────────────────────
@@ -2096,7 +2144,12 @@ export class StackDriftEngine {
       }
     }
     if (this.invulnTimer > 0) this.invulnTimer -= dt;
+    if (this.hitFlash > 0) this.hitFlash = Math.max(0, this.hitFlash - dt * 2.4);
     if (this.rampCooldown > 0) this.rampCooldown -= dt;
+    this.cruiseLineTimer -= dt;
+    if (this.cruiseLineTimer <= 0) {
+      this.speak('cruising', false);
+    }
     if (this.bloodTireTimer > 0) this.bloodTireTimer -= dt;
     if (this.splatterAlpha > 0) this.splatterAlpha = Math.max(0, this.splatterAlpha - dt * (this.settings.atmosphere === 'rain' ? 0.3 : 0.12));
     if (this.shakeTime > 0) this.shakeTime -= dt;
@@ -2348,7 +2401,7 @@ export class StackDriftEngine {
     rig.root.visible = vis;
     const lod = rig.root.userData.lod as { small: THREE.Object3D[]; shadow: THREE.Mesh[]; level?: number } | undefined;
     if (!lod || !vis) return;
-    const level = dist < 170 ? 0 : dist < 300 ? 1 : 2;
+    const level = dist < 115 ? 0 : dist < 240 ? 1 : 2;
     if (lod.level === level) return;
     lod.level = level;
     for (const o of lod.small) o.visible = level < 2;
@@ -2365,14 +2418,13 @@ export class StackDriftEngine {
         arcadeSound.playGore(0.2);
       }
     }
-    // Keep at most 40 corpses lying around
+    // Keep at most 55 road corpses lying around
     let corpses = 0;
     for (let i = this.living.length - 1; i >= 0; i--) {
       const lv = this.living[i];
       if (lv.dead !== 'corpse') continue;
       corpses++;
-      if (corpses > 40) {
-        this.entityGroup.remove(lv.rig.root);
+      if (corpses > 55) {
         this.living.splice(i, 1);
       }
     }
@@ -2383,26 +2435,99 @@ export class StackDriftEngine {
     this.updateGore(dt);
     const xs = this.signalState('x');
     const ys = this.signalState('y');
-    const carCull = this.settings.cameraMode === 'isometric' ? 520 : 680;
+    const carCull = this.settings.cameraMode === 'isometric' ? 420 : 380;
     const camX = this.camera.position.x;
     const camZ = this.camera.position.z;
-    for (const t of this.traffic) this.carLod(t.rig, Math.hypot(t.x - camX, t.y - camZ), carCull + 120);
-    for (const p of this.police) this.carLod(p.rig, Math.hypot(p.x - camX, p.y - camZ), carCull + 200);
+    this.camera.getWorldDirection(this.tmpV);
+    const cfx = this.tmpV.x;
+    const cfz = this.tmpV.z;
+    const cfLen = Math.hypot(cfx, cfz) || 1;
+    const fxCam = cfx / cfLen;
+    const fzCam = cfz / cfLen;
+    const inView = (wx: number, wy: number, maxD: number) => {
+      const dx = wx - camX;
+      const dz = wy - camZ;
+      const d = Math.hypot(dx, dz);
+      if (d > maxD) return false;
+      if (d < 85 || this.settings.cameraMode === 'isometric') return true;
+      return (dx * fxCam + dz * fzCam) / d > 0.08;
+    };
+    for (const t of this.traffic) this.carLod(t.rig, Math.hypot(t.x - camX, t.y - camZ), carCull);
+    for (const p of this.police) this.carLod(p.rig, Math.hypot(p.x - camX, p.y - camZ), carCull + 140);
     for (const rt of this.cells.values()) {
+      const cellCenterX = rt.cell.cx * BLOCK_SIZE + BLOCK_SIZE * 0.5;
+      const cellCenterZ = rt.cell.cy * BLOCK_SIZE + BLOCK_SIZE * 0.5;
+      const cdx = cellCenterX - camX;
+      const cdz = cellCenterZ - camZ;
+      const cDist = Math.hypot(cdx, cdz);
+      // Whole-cell frustum cull: skip cells behind the camera in ONE check so 5×5 streaming stays locked near 60 FPS!
+      const cellVisible =
+        cDist < 1550 &&
+        (cDist < 420 || this.settings.cameraMode === 'isometric' || (cdx * fxCam + cdz * fzCam) / cDist > -0.15);
+      rt.group.visible = cellVisible;
+      if (!cellVisible) continue;
+
+      for (const b of rt.cell.buildings) {
+        const bm = rt.buildingMeshes.get(b.id);
+        if (bm) bm.visible = inView(b.x, b.y, 1280 + Math.max(b.halfW, b.halfH));
+      }
       for (const pc of rt.cell.parkedCars) {
         const rig = rt.parkedRigs.get(pc.id);
-        if (rig) this.carLod(rig, Math.hypot(pc.x - camX, pc.y - camZ), carCull * 0.65);
+        if (rig) {
+          const vis = inView(pc.x, pc.y, 260);
+          rig.root.visible = vis;
+        }
       }
-      for (const cm of rt.coinMeshes.values()) cm.rotation.y += dt * 3.8;
-      for (const mk of rt.medkitMeshes.values()) {
-        const spin = mk.getObjectByName('spin');
-        if (spin) {
-          spin.rotation.y += dt * 2.2;
-          spin.position.y = 1.5 + Math.sin(this.elapsed * 4.5) * 1.5;
+      for (const l of rt.cell.lamps) {
+        const lm = rt.lampMeshes.get(l.id);
+        if (lm && !l.hit) lm.visible = inView(l.x, l.y, 300);
+      }
+      for (const t of rt.cell.trees) {
+        const tm = rt.treeMeshes.get(t.id);
+        if (tm && !t.hit) tm.visible = inView(t.x, t.y, 340);
+      }
+      for (const h of rt.cell.hydrants) {
+        const hm = rt.hydrantMeshes.get(h.id);
+        if (hm) hm.visible = inView(h.x, h.y, 210);
+      }
+      for (const br of rt.cell.barrels) {
+        const bm = rt.barrelMeshes.get(br.id);
+        if (bm) bm.visible = inView(br.x, br.y, 250);
+      }
+      for (const sp of rt.cell.smashProps) {
+        const sm = rt.smashMeshes.get(sp.id);
+        if (sm && !sp.hit) {
+          const small = STREET_PROP_BODY[sp.kind][1] < 60;
+          sm.visible = inView(sp.x, sp.y, small ? 175 : 245);
+        }
+      }
+      for (const c of rt.cell.coins) {
+        const cm = rt.coinMeshes.get(c.id);
+        if (cm) {
+          const vis = inView(c.x, c.y, 250);
+          cm.visible = vis;
+          if (vis) cm.rotation.y += dt * 3.8;
+        }
+      }
+      for (const mk of rt.cell.medkits) {
+        const m = rt.medkitMeshes.get(mk.id);
+        if (m) {
+          const vis = inView(mk.x, mk.y, 540);
+          m.visible = vis;
+          if (vis) {
+            const spin = m.getObjectByName('spin');
+            if (spin) {
+              spin.rotation.y += dt * 2.4;
+              spin.position.y = 1.6 + Math.sin(this.elapsed * 4.5) * 1.6;
+            }
+          }
         }
       }
       for (const tl of rt.trafficLights) {
         if (tl.prop.hit) continue;
+        const vis = inView(tl.prop.x, tl.prop.y, 300);
+        tl.rig.group.visible = vis;
+        if (!vis) continue;
         const s = tl.axis === 'x' ? xs : ys;
         tl.rig.redLamp.material = s === 'red' ? signalMats.redOn : signalMats.redOff;
         tl.rig.yellowLamp.material = s === 'yellow' ? signalMats.yellowOn : signalMats.yellowOff;
@@ -2431,11 +2556,6 @@ export class StackDriftEngine {
       cp.arrow.position.y = 72 + Math.sin(this.elapsed * 3) * 4;
       (cp.beam.material as THREE.MeshBasicMaterial).opacity = 0.24 + Math.sin(this.elapsed * 4) * 0.06;
     }
-    if (this.skyBirds) {
-      this.skyBirds.position.set(this.px, 0, this.py);
-      this.skyBirds.rotation.y = this.elapsed * 0.08;
-      for (const b of this.skyBirds.children) (b.userData.mixer as THREE.AnimationMixer | undefined)?.update(dt);
-    }
     if (this.rain && this.rain.visible) {
       const m = this.rain.material as THREE.ShaderMaterial;
       m.uniforms.uTime.value = this.elapsed;
@@ -2455,6 +2575,9 @@ export class StackDriftEngine {
   }
 
   private updateLights(dt: number) {
+    // Keep continuous distant ground skirt centered under the player so there is NEVER a world-edge void cliff.
+    this.horizonFloor.position.set(this.px, this.pGround - 36, this.py);
+
     // Sun / moon shadow frustum follows the player with texel snapping (no shimmering).
     const lead = this.settings.cameraMode === 'isometric' ? 0.15 : 0.35;
     const cx = this.px + this.pvx * lead;
@@ -2468,9 +2591,9 @@ export class StackDriftEngine {
     const a = Math.round((cx * r.x + cz * r.z) / texel) * texel;
     const b = Math.round((cx * u.x + cz * u.z) / texel) * texel;
     const c = cx * d.x + cz * d.z;
-    const center = new THREE.Vector3().addScaledVector(r, a).addScaledVector(u, b).addScaledVector(d, c);
+    const center = this.tmpV3.set(0, 0, 0).addScaledVector(r, a).addScaledVector(u, b).addScaledVector(d, c);
     this.sun.target.position.copy(center);
-    this.sun.position.copy(center).addScaledVector(d, 700);
+    this.sun.position.copy(center).addScaledVector(d, 520);
 
     // Lightning & explosion flashes
     if (this.lightning > 0) this.lightning = Math.max(0, this.lightning - dt * 2.8);
@@ -2530,8 +2653,9 @@ export class StackDriftEngine {
 
   // ───────────────────────────── Rigid-body contacts ─────────────────────────────
   private playerObb(): OBB {
-    const big = !!this.selectedCar.heavy;
-    return { x: this.px, y: this.py, angle: this.pAngle, hl: big ? 15.8 : 13.4, hw: big ? 7.2 : 6.0 };
+    const hl = (this.playerRig?.length ?? (this.selectedCar.heavy ? 31.6 : 26.8)) * 0.5;
+    const hw = (this.playerRig?.width ?? (this.selectedCar.heavy ? 14.4 : 12.2)) * 0.5;
+    return { x: this.px, y: this.py, angle: this.pAngle, hl, hw };
   }
 
   private playerBody(): Body {
@@ -2619,9 +2743,9 @@ export class StackDriftEngine {
         this.addShake(Math.min(0.2, 0.05 + res.dvA * 0.0012), Math.min(4.5, 1.2 + res.dvA * 0.02));
         this.kerbJolt = Math.min(1, this.kerbJolt + Math.min(0.8, res.dvA * 0.006));
         const dmg = this.crashDamage(res.dvA);
-        if (dmg > 0 && this.invulnTimer <= 0 && !this.nitroActive) {
+        if (dmg > 0 && this.invulnTimer <= 0) {
           this.applyPlayerDamage(dmg);
-          this.invulnTimer = 0.3;
+          this.invulnTimer = 0.28;
         }
       }
       return 0;
@@ -2636,9 +2760,9 @@ export class StackDriftEngine {
     this.kerbJolt = Math.min(1, this.kerbJolt + Math.min(0.8, dv * 0.008));
     this.addShake(Math.min(0.22, 0.06 + dv * 0.0015), Math.min(5, 1.4 + dv * 0.025));
     const dmg = this.crashDamage(dv);
-    if (dmg > 0 && this.invulnTimer <= 0 && !this.nitroActive) {
+    if (dmg > 0 && this.invulnTimer <= 0) {
       this.applyPlayerDamage(dmg);
-      this.invulnTimer = 0.3;
+      this.invulnTimer = 0.28;
     }
     return closing;
   }
@@ -2684,6 +2808,7 @@ export class StackDriftEngine {
         arcadeSound.playJump();
         this.pushEvent(`4 YÖNLÜ RAMPA UÇUŞU! +${bonus}`, 'cyan');
         this.face('airtime');
+        this.speak('ramp_jump');
       }
       return;
     }
@@ -2711,6 +2836,7 @@ export class StackDriftEngine {
       arcadeSound.playJump();
       this.pushEvent(`HAVA GÖSTERİSİ! +${bonus}`, 'cyan');
       this.face('airtime');
+      this.speak('ramp_jump');
     }
   }
 
@@ -2730,90 +2856,122 @@ export class StackDriftEngine {
     }
   }
 
-  /**
-   * Damage from a crash the player caused (dv = player's velocity change, units/s).
-   * Bumps below ~25 km/h of Δv are free; a 100 km/h wall hit costs ~20 HP, never more than 30.
-   */
+  /** Reliable armor damage from wall, building, pole, and hard crash impacts. */
   private crashDamage(dv: number): number {
-    const dvMs = dv / UNITS_PER_M;
-    if (dvMs < 7.5) return 0;
-    const k = this.selectedCar.heavy ? 0.48 : 0.9;
-    return Math.min(26, Math.round((dvMs - 7.5) * 0.72 * k));
+    return calculateCrashArmorDamage(dv, !!this.selectedCar.heavy, !!this.selectedCar.hasSpikes, this.nitroActive);
   }
 
-  /** Vehicle crashes: only the driver who rammed takes damage. Being hit by traffic or police is free. */
-  private ownCrashDamage(dv: number, fault: number): number {
-    if (fault < 0.5) return 0;
-    return Math.round(this.crashDamage(dv) * fault);
+  /** Vehicle crashes: BOTH ramming cars AND getting rammed by police/traffic reliably drop armor HP! */
+  private ownCrashDamage(dv: number, fault: number, attackerIsPolice = false): number {
+    return calculateVehicleCollisionDamage(dv, fault, !!this.selectedCar.heavy, !!this.selectedCar.hasSpikes, this.nitroActive, attackerIsPolice);
   }
 
   private handleWorldCollisions(dt: number, airborne: boolean) {
     const pzWorld = this.pz;
+    const pcx = Math.floor(this.px / BLOCK_SIZE);
+    const pcy = Math.floor(this.py / BLOCK_SIZE);
+    const impactOpts = {
+      massKg: this.selectedCar.physics.massKg,
+      heavy: !!this.selectedCar.heavy,
+      hasSpikes: !!this.selectedCar.hasSpikes,
+      nitroActive: this.nitroActive,
+    };
     for (const rt of this.cells.values()) {
       const cell = rt.cell;
+      if (Math.abs(cell.cx - pcx) > 1 || Math.abs(cell.cy - pcy) > 1) continue;
 
-      // 1. Destructible buildings & containers — real wall contact (oriented box vs. footprint), progressive structural damage
+      // 1. 100% Destructible Buildings — SOLID zero-phasing OBB collision + visceral 2-stage crack & instant shatter!
       for (const b of cell.buildings) {
-        if (b.destroyed || pzWorld > b.height - 6) continue;
-        if (Math.abs(this.px - b.x) > b.halfW + 20 || Math.abs(this.py - b.y) > b.halfH + 20) continue;
-        const c = obbContact(this.playerObb(), rectObb(b.x, b.y, b.halfW, b.halfH));
-        if (!c) continue;
+        if (b.destroyed || pzWorld > b.height - 4) continue;
+        const pad = b.isGasStation ? 62 : 34;
+        if (Math.abs(this.px - b.x) > b.halfW + pad || Math.abs(this.py - b.y) > b.halfH + pad) continue;
+
         const A = this.playerBody();
-        const r = resolveContact(A, { x: b.x, y: b.y, vx: 0, vy: 0, w: 0, mass: Infinity, inertia: Infinity }, c, 0.12, 0.32);
-        const closingMs = r.closing / UNITS_PER_M;
-        if (closingMs > 3.5) {
-          // 100% Destructible Buildings: heavy ram impact shatters glass, cracks concrete, and collapses ANY building!
-          const massK = this.selectedCar.physics.massKg / 1380;
-          const spikeK = this.selectedCar.hasSpikes ? 1.35 : 1;
-          const dmg = (closingMs - 2.5) * 1.45 * massK * spikeK * (this.nitroActive ? 2.2 : 1);
-          b.hp -= dmg;
-          const baseY = groundHeightAt(b.x, b.y);
-          if (b.hp <= 0) {
-            this.demolishBuilding(rt, b);
-            const keep = b.isContainer || b.isBarn ? 0.82 : 0.68;
-            this.pvx *= keep;
-            this.pvy *= keep;
-            continue;
+        const vxBefore = this.pvx;
+        const vyBefore = this.pvy;
+        let res = evaluateBuildingImpact(A, this.playerObb(), b, impactOpts);
+
+        // Also collide solidly with Gas Station canopy columns so hitting them collapses the station!
+        if (!res.hit && b.isGasStation) {
+          const canopyZ = b.y + b.halfH + 26;
+          const colX = b.halfW * 0.76;
+          const pillars: [number, number][] = [
+            [b.x - colX, canopyZ + 12],
+            [b.x + colX, canopyZ + 12],
+            [b.x - colX, canopyZ - 12],
+            [b.x + colX, canopyZ - 12],
+          ];
+          for (const [pxC, pyC] of pillars) {
+            const pc = obbContact(this.playerObb(), rectObb(pxC, pyC, 2.2, 2.2));
+            if (pc) {
+              const fakeB: BuildingRect = { ...b, x: pxC, y: pyC, halfW: 2.2, halfH: 2.2 };
+              res = evaluateBuildingImpact(A, this.playerObb(), fakeB, impactOpts);
+              b.hp = fakeB.hp;
+              break;
+            }
           }
+        }
+        if (!res.hit || !res.contact) continue;
+
+        const c = res.contact;
+        const baseY = groundHeightAt(b.x, b.y);
+        if (res.demolished) {
+          this.applyPlayerBody(A);
+          this.demolishBuilding(rt, b, vxBefore, vyBefore);
+          if (res.armorDmg > 0 && this.invulnTimer <= 0) {
+            this.applyPlayerDamage(res.armorDmg);
+            this.invulnTimer = 0.28;
+          }
+          continue;
+        }
+
+        // Solid push-out: car NEVER enters or phases through intact buildings!
+        this.applyPlayerBody(A);
+        const residual = obbContact(this.playerObb(), rectObb(b.x, b.y, b.halfW + 0.8, b.halfH + 0.8));
+        if (residual) {
+          this.px -= residual.nx * (residual.depth + 0.25);
+          this.py -= residual.ny * (residual.depth + 0.25);
+        }
+
+        if (res.structDmg > 0) {
           const bm = rt.buildingMeshes.get(b.id);
-          const frac = 1 - b.hp / b.maxHp;
+          const frac = Math.max(0, Math.min(1, 1 - b.hp / b.maxHp));
           if (bm) {
-            bm.position.y = baseY - Math.min(b.height * 0.09, frac * b.height * 0.09);
-            bm.rotation.z = (Math.random() - 0.5) * 0.04 * frac;
-            bm.rotation.x = (Math.random() - 0.5) * 0.04 * frac;
+            bm.position.y = baseY - Math.min(b.height * 0.08, frac * b.height * 0.08);
+            bm.rotation.z = (Math.random() - 0.5) * 0.035 * frac;
+            bm.rotation.x = (Math.random() - 0.5) * 0.035 * frac;
           }
-          this.fx.decal('scorch', c.cx, c.cy, 7 + closingMs * 0.5, 6 + closingMs * 0.4, Math.random() * Math.PI, 0x2a2622);
-          this.fx.dustBurst(c.cx, c.cy, baseY + 6, Math.min(14, 4 + closingMs * 0.35), 22 + closingMs * 0.9);
-          for (let k = 0; k < this.fx.n(Math.min(18, 4 + Math.round(closingMs * 0.4))); k++)
+          this.fx.decal('scorch', c.cx, c.cy, 8 + res.closingMs * 0.5, 7 + res.closingMs * 0.4, Math.random() * Math.PI, 0x221f1c);
+          this.fx.dustBurst(c.cx, c.cy, baseY + 6, Math.min(16, 5 + res.closingMs * 0.4), 24 + res.closingMs * 0.9);
+          for (let k = 0; k < this.fx.n(Math.min(20, 5 + Math.round(res.closingMs * 0.45))); k++)
             this.fx.chunk(
               c.cx,
               c.cy,
-              baseY + 6 + Math.random() * 22,
-              -c.nx * 55 + (Math.random() - 0.5) * 130,
-              -c.ny * 55 + (Math.random() - 0.5) * 130,
-              60 + Math.random() * 110,
-              k % 3 === 0 ? 0x93c5fd : b.isContainer ? b.containerColor ?? 0x8b8f96 : 0x8b8f96,
-              1.0 + Math.random() * 2.0
+              baseY + 6 + Math.random() * 24,
+              -c.nx * 65 + (Math.random() - 0.5) * 140,
+              -c.ny * 65 + (Math.random() - 0.5) * 140,
+              65 + Math.random() * 115,
+              k % 3 === 0 ? 0x7da2bf : b.isContainer ? b.containerColor ?? 0x6c727a : 0x6c727a,
+              1.1 + Math.random() * 2.2
             );
-          if (closingMs > 8) {
+          if (res.closingMs > 7) {
             arcadeSound.playGlass();
             this.crime(b.isContainer ? 4 : 8);
             const pct = Math.round(frac * 100);
             this.pushEvent(`BİNA ÇATLADI %${pct}!`, 'gold');
-            this.face('smash', 0.75);
+            this.face('smash', 0.8);
           }
         }
-        this.applyPlayerBody(A);
-        if (r.closing > 25) {
-          this.fx.sparks(c.cx, c.cy, 4, Math.min(30, r.closing * 0.12));
+
+        if (res.closingMs > 3.2) {
+          this.fx.sparks(c.cx, c.cy, 4, Math.min(30, res.closingMs * 0.9));
           arcadeSound.playWallHit();
-          this.kerbJolt = Math.min(1, this.kerbJolt + Math.min(0.9, r.dvA * 0.006));
-          this.addShake(Math.min(0.26, 0.05 + r.dvA * 0.0013), Math.min(5.5, 1.2 + r.dvA * 0.022));
-          const dmg = this.crashDamage(r.dvA);
-          if (dmg > 0 && this.invulnTimer <= 0 && !this.nitroActive) {
-            this.applyPlayerDamage(dmg);
-            this.invulnTimer = 0.3;
-            arcadeSound.playCrash(dmg > 10);
+          this.kerbJolt = Math.min(1, this.kerbJolt + Math.min(0.9, res.dvA * 0.006));
+          this.addShake(Math.min(0.28, 0.07 + res.dvA * 0.0014), Math.min(6.0, 1.5 + res.dvA * 0.024));
+          if (res.armorDmg > 0 && this.invulnTimer <= 0) {
+            this.applyPlayerDamage(res.armorDmg);
+            this.invulnTimer = 0.26;
+            arcadeSound.playCrash(res.armorDmg >= 10);
           }
         }
       }
@@ -2953,6 +3111,7 @@ export class StackDriftEngine {
           arcadeSound.playHeal();
           this.pushEvent('TAMİR KİTİ! +35 HP', 'green');
           this.face('heal');
+          this.speak('heal');
           for (let k = 0; k < this.fx.n(14); k++)
             this.fx.sprite('glow', mk.x, mk.y, 6, (Math.random() - 0.5) * 50, (Math.random() - 0.5) * 50, 50 + Math.random() * 40, 4, 0.8, 0x4ade80, 0);
         }
@@ -2993,7 +3152,10 @@ export class StackDriftEngine {
           }
           this.detonateBarrel(br.x, br.y);
           if (br.isGasPump) this.pushEvent('BENZİN İSTASYONU PATLADI!', 'gold');
-          if (!this.nitroActive && this.invulnTimer <= 0) this.applyPlayerDamage(this.selectedCar.heavy ? 3 : 6);
+          if (this.invulnTimer <= 0) {
+            this.applyPlayerDamage(this.selectedCar.heavy ? 6 : 11);
+            this.invulnTimer = 0.28;
+          }
         }
       }
 
@@ -3009,7 +3171,7 @@ export class StackDriftEngine {
         const pdy = sp.y - this.py;
         const pd2 = pdx * pdx + pdy * pdy;
         const small = STREET_PROP_BODY[sp.kind][1] < 60;
-        sm.visible = pd2 < (small ? 420 * 420 : 700 * 700);
+        sm.visible = pd2 < (small ? 240 * 240 : 380 * 380);
         if (pd2 > 60 * 60 && !sp.hit) continue;
         if (!sp.hit && !airborne) {
           const [rad, massKg] = STREET_PROP_BODY[sp.kind];
@@ -3054,9 +3216,9 @@ export class StackDriftEngine {
               this.addShake(0.14, 3.2);
               this.kerbJolt = Math.min(1, this.kerbJolt + 0.5);
               const dmg = this.crashDamage(dvCar);
-              if (dmg > 0 && !this.nitroActive && this.invulnTimer <= 0) {
+              if (dmg > 0 && this.invulnTimer <= 0) {
                 this.applyPlayerDamage(dmg);
-                this.invulnTimer = 0.3;
+                this.invulnTimer = 0.28;
               }
             } else {
               this.kerbJolt = Math.min(1, this.kerbJolt + 0.15);
@@ -3078,9 +3240,9 @@ export class StackDriftEngine {
             if (sp.kind === 'trash_can' || sp.kind === 'trash_bag') {
               // Rubbish everywhere
               for (let k = 0; k < this.fx.n(8); k++)
-                this.fx.chunk(sp.x, sp.y, 3, sp.vx * 0.6 + (Math.random() - 0.5) * 70, sp.vy * 0.6 + (Math.random() - 0.5) * 70, 20 + Math.random() * 40, k % 3 === 0 ? 0xe5e1d6 : k % 3 === 1 ? 0x2b2b2b : 0x6b5b3e, 0.5 + Math.random() * 0.8);
+                this.fx.chunk(sp.x, sp.y, 3, sp.vx * 0.6 + (Math.random() - 0.5) * 70, sp.vy * 0.6 + (Math.random() - 0.5) * 70, 20 + Math.random() * 40, k % 3 === 0 ? 0x524c44 : k % 3 === 1 ? 0x242426 : 0x4d3f2b, 0.5 + Math.random() * 0.8);
             }
-            const debrisCol = sp.kind === 'cafe_table' ? 0xe11d48 : sp.kind === 'bench' || sp.kind === 'crate' ? 0x854d0e : sp.kind === 'cement_bag' ? 0xc8c2b4 : 0x94a3b8;
+            const debrisCol = sp.kind === 'cafe_table' ? 0x991b1b : sp.kind === 'bench' || sp.kind === 'crate' ? 0x5c360c : sp.kind === 'cement_bag' ? 0x5a564e : 0x4b5563;
             for (let k = 0; k < this.fx.n(sp.kind === 'cement_bag' ? 3 : 5); k++)
               this.fx.chunk(sp.x, sp.y, 4, (Math.random() - 0.5) * 90 + this.pvx * 0.25, (Math.random() - 0.5) * 90 + this.pvy * 0.25, 30 + Math.random() * 50, debrisCol, 0.6 + Math.random() * 1.2);
             if (sp.kind === 'cement_bag') this.fx.dustBurst(sp.x, sp.y, 2, 5, 14, 0xd6d0c2);
@@ -3104,10 +3266,10 @@ export class StackDriftEngine {
               this.addShake(Math.min(0.2, 0.05 + hit.dvA * 0.001), Math.min(4.5, 1.2 + hit.dvA * 0.018));
               this.kerbJolt = Math.min(1, this.kerbJolt + Math.min(0.7, hit.dvA * 0.006));
               arcadeSound.playCrash(hit.closing > 120);
-              const dmg = this.ownCrashDamage(hit.dvA, hit.fault);
-              if (dmg > 0 && !this.nitroActive && this.invulnTimer <= 0) {
+              const dmg = this.ownCrashDamage(hit.dvA, hit.fault, false);
+              if (dmg > 0 && this.invulnTimer <= 0) {
                 this.applyPlayerDamage(dmg);
-                this.invulnTimer = 0.3;
+                this.invulnTimer = 0.28;
               }
               if (!pc.hit) {
                 pc.hit = true;
@@ -3161,26 +3323,36 @@ export class StackDriftEngine {
     obj.rotation.set(Math.min(Math.PI / 2, Math.abs(rot) * 0.6), rot, Math.sin(rot) * 0.4);
   }
 
-  // ───────────────────────────── Pedestrians & animals ─────────────────────────────
-  private setLivingAction(lv: ActiveLiving, mode: 'walk' | 'run' | 'idle') {
-    const a = lv.rig.anim;
-    if (!a) return;
-    const next = mode === 'idle' ? a.idle ?? a.walk : mode === 'run' ? a.run ?? a.walk : a.walk ?? a.run;
-    if (!next || next === lv.action) return;
-    next.reset().setEffectiveWeight(1).fadeIn(0.25).play();
-    lv.action?.fadeOut(0.25);
-    lv.action = next;
-  }
-
+  // ───────────────────────────── GPU-Instanced Human-Only Crowds (300+ packed people, 30 draw calls!) ─────────────────────────────
   private updateLiving(dt: number, collide: boolean) {
     const animDist = this.profile.animDistance;
     const airborne = this.pz > 1.5;
+    const camX = this.camera.position.x;
+    const camZ = this.camera.position.z;
+    this.camera.getWorldDirection(this.tmpV);
+    const cfLen = Math.hypot(this.tmpV.x, this.tmpV.z) || 1;
+    const cfx = this.tmpV.x / cfLen;
+    const cfz = this.tmpV.z / cfLen;
+    const iso = this.settings.cameraMode === 'isometric';
+    const maxVis = Math.min(animDist * 0.95, 420);
+    let visCount = 0;
+
+    this.crowd.beginFrame();
+
     for (let i = this.living.length - 1; i >= 0; i--) {
       const lv = this.living[i];
-      const root = lv.rig.root;
 
       if (!lv.alive) {
-        this.updateDeadLiving(lv, i, dt, collide && !airborne);
+        const keepDraw = this.updateDeadLiving(lv, i, dt, collide && !airborne);
+        if (keepDraw) {
+          const dxCam = lv.x - camX;
+          const dzCam = lv.y - camZ;
+          const camD = Math.hypot(dxCam, dzCam);
+          if (camD < 460 && (iso || camD < 75 || (dxCam * cfx + dzCam * cfz) / (camD || 1) > -0.2)) {
+            this.crowd.pushHuman(lv, groundHeightAt(lv.x, lv.y));
+            visCount++;
+          }
+        }
         continue;
       }
 
@@ -3189,40 +3361,19 @@ export class StackDriftEngine {
       const dist = Math.hypot(dx, dy);
       const wasFleeing = lv.fleeing;
 
-      if (dist < 130 && dist > 0.1 && this.phase !== 'menu') {
-        if (!wasFleeing && Math.random() < 0.22) {
-          if (lv.kind === 'human') arcadeSound.playScream(false);
-          else arcadeSound.playAnimal(lv.kind);
+      if (dist < 135 && dist > 0.1 && this.phase !== 'menu') {
+        if (!wasFleeing && Math.random() < 0.14) {
+          arcadeSound.playPanicShout(lv.gender, this.panFor(lv.x, lv.y));
         }
         lv.fleeing = true;
         lv.idle = false;
-        if (lv.kind === 'pigeon') {
-          lv.vx = (dx / dist) * 95;
-          lv.vy = (dy / dist) * 95;
-          lv.vz = Math.min(75, lv.vz + 120 * dt);
-          lv.z = Math.min(160, lv.z + lv.vz * dt);
-        } else {
-          const fleeSpd =
-            lv.kind === 'dog'
-              ? 88
-              : lv.kind === 'cat'
-                ? 96
-                : lv.kind === 'rat'
-                  ? 74
-                  : lv.kind === 'horse'
-                    ? 110
-                    : lv.kind === 'cow'
-                      ? 58
-                      : lv.kind === 'sheep'
-                        ? 68
-                        : 42;
-          const side = Math.sign(dx * -Math.sin(this.pAngle) + dy * Math.cos(this.pAngle)) || 1;
-          const ax = dx / dist + -Math.sin(this.pAngle) * side * 0.8;
-          const ay = dy / dist + Math.cos(this.pAngle) * side * 0.8;
-          const al = Math.hypot(ax, ay) || 1;
-          lv.vx = (ax / al) * fleeSpd;
-          lv.vy = (ay / al) * fleeSpd;
-        }
+        const fleeSpd = 44;
+        const side = Math.sign(dx * -Math.sin(this.pAngle) + dy * Math.cos(this.pAngle)) || 1;
+        const ax = dx / dist + -Math.sin(this.pAngle) * side * 0.8;
+        const ay = dy / dist + Math.cos(this.pAngle) * side * 0.8;
+        const al = Math.hypot(ax, ay) || 1;
+        lv.vx = (ax / al) * fleeSpd;
+        lv.vy = (ay / al) * fleeSpd;
         lv.angle = Math.atan2(lv.vy, lv.vx);
       } else {
         if (wasFleeing) {
@@ -3230,21 +3381,16 @@ export class StackDriftEngine {
           lv.oy = lv.y;
         }
         lv.fleeing = false;
-        if (lv.kind === 'pigeon' && lv.z > 0) {
-          lv.z = Math.max(0, lv.z - 42 * dt);
-          lv.vz = 0;
-        }
         if (lv.idle) {
-          // Crowd member / pecking pigeon: stays put, shifts its weight and glances around
+          // Dense crowd / topluluk member: stays put in cluster, chatting & glancing around
           lv.vx = 0;
           lv.vy = 0;
-          const ta = lv.face + Math.sin(this.elapsed * 0.4 + lv.animPhase) * 0.5;
-          lv.angle += wrapAngle(ta - lv.angle) * Math.min(1, dt * 2);
+          const ta = lv.face + Math.sin(this.elapsed * 0.45 + lv.animPhase) * 0.45;
+          lv.angle += wrapAngle(ta - lv.angle) * Math.min(1, dt * 2.2);
         } else {
-          // Dog walkers keep to their owner's pace
-          const walkSpd = lv.kind === 'pigeon' ? 10 : lv.kind === 'dog' ? (lv.id.startsWith('ldd_') ? 8.5 : 26) : lv.kind === 'cat' ? 22 : lv.kind === 'rat' ? 16 : lv.kind === 'horse' ? 11 : 8.5; // ≈ 1.4 m/s walking pace
+          const walkSpd = 9.0;
           const off = lv.patrolAxis === 'x' ? lv.x - lv.ox : lv.y - lv.oy;
-          if (off * lv.dir > 55) lv.dir = -lv.dir;
+          if (off * lv.dir > 60) lv.dir = -lv.dir;
           lv.vx = lv.patrolAxis === 'x' ? lv.dir * walkSpd : 0;
           lv.vy = lv.patrolAxis === 'y' ? lv.dir * walkSpd : 0;
           const ta = Math.atan2(lv.vy, lv.vx);
@@ -3254,7 +3400,7 @@ export class StackDriftEngine {
 
       lv.x += lv.vx * dt;
       lv.y += lv.vy * dt;
-      if (lv.fleeing && lv.kind !== 'pigeon') {
+      if (lv.fleeing) {
         const rt = this.cells.get(lv.cellKey);
         if (rt)
           for (const b of rt.cell.buildings) {
@@ -3266,78 +3412,43 @@ export class StackDriftEngine {
             }
           }
       }
-      lv.animPhase += dt * (lv.fleeing ? 18 : 8.5);
+      lv.animPhase += dt * (lv.fleeing ? 18 : lv.idle ? 2.6 : 8.5);
 
-      const g = groundHeightAt(lv.x, lv.y);
-      root.position.set(lv.x, g + lv.z + (lv.kind === 'pigeon' && !lv.fleeing && lv.z <= 0 ? Math.abs(Math.sin(lv.animPhase)) * 0.6 : 0), lv.y);
-      root.rotation.y = -lv.angle;
-      const camD = Math.hypot(lv.x - this.camera.position.x, lv.y - this.camera.position.z);
-      const visible = camD < Math.min(animDist * 0.75, lv.kind === 'human' ? 330 : 220);
-      root.visible = visible;
-      const ms = lv.rig.anim?.meshes;
-      if (ms && visible) {
-        const sh = camD < 150;
-        if (ms[0] && ms[0].castShadow !== sh) for (const m of ms) m.castShadow = sh;
+      const dxCam = lv.x - camX;
+      const dzCam = lv.y - camZ;
+      const camD = Math.hypot(dxCam, dzCam);
+      const inCone = iso || camD < 75 || (dxCam * cfx + dzCam * cfz) / (camD || 1) > -0.18;
+      if (camD < maxVis && inCone) {
+        this.crowd.pushHuman(lv, groundHeightAt(lv.x, lv.y));
+        visCount++;
       }
 
-      const anim = lv.rig.anim;
-      if (anim) {
-        if (visible && dist < animDist) {
-          if (lv.kind === 'pigeon') {
-            anim.mixer.update(dt * (lv.z > 0.5 || lv.fleeing ? 1.6 : 0.12));
-          } else {
-            this.setLivingAction(lv, lv.fleeing ? 'run' : lv.idle ? 'idle' : 'walk');
-            // Horses: one gallop clip, slowed right down for a walk
-            anim.mixer.update(lv.kind === 'horse' ? dt * (lv.fleeing ? 1.1 : lv.idle ? 0 : 0.42) : lv.idle && !anim.idle && lv.kind !== 'human' ? dt * 0.15 : dt);
-            if (lv.fleeing && anim.armL && anim.armR && anim.model === 'soldier') {
-              // Panic: both arms thrown up over the head
-              anim.armL.rotation.set(0, 0, 2.4 + Math.sin(lv.animPhase * 1.4) * 0.25);
-              anim.armR.rotation.set(0, 0, -2.4 - Math.sin(lv.animPhase * 1.4) * 0.25);
-            }
-          }
-        }
-      } else if (visible) {
-        this.animateProceduralLiving(lv);
-      }
-
-      if (collide && !airborne && lv.z < 12 && dist < 22) {
-        // Oriented-box test against the car body (not a circle): front bumper, sides and rear all count.
+      if (collide && !airborne && lv.z < 12 && dist < 24) {
         const c = Math.cos(this.pAngle);
         const sn = Math.sin(this.pAngle);
         const lx = (lv.x - this.px) * c + (lv.y - this.py) * sn;
         const ly = -(lv.x - this.px) * sn + (lv.y - this.py) * c;
-        const r = lv.kind === 'human' ? 1.8 : lv.kind === 'rat' || lv.kind === 'pigeon' ? 1.0 : lv.kind === 'horse' || lv.kind === 'cow' ? 4.8 : lv.kind === 'sheep' ? 2.5 : 1.8;
-        const halfL = (this.playerRig?.length ?? 26) / 2 + r;
-        const halfW = (this.playerRig?.width ?? 12) / 2 + r;
+        const halfL = (this.playerRig?.length ?? 26) / 2 + 2.2;
+        const halfW = (this.playerRig?.width ?? 12) / 2 + 2.2;
         if (Math.abs(lx) < halfL && Math.abs(ly) < halfW) {
           const sp = Math.hypot(this.pvx, this.pvy);
-          if (sp < 12 && lv.kind === 'human') {
+          if (sp < 12) {
             const nx = (lv.x - this.px) / (dist || 1);
             const ny = (lv.y - this.py) / (dist || 1);
             lv.x += nx * 2;
             lv.y += ny * 2;
           } else {
             this.hitLiving(lv, true, this.px, this.py, sp);
-            if (lv.kind === 'horse' || lv.kind === 'cow') {
-              const keep = this.selectedCar.heavy ? 0.86 : 0.76;
-              this.pvx *= keep;
-              this.pvy *= keep;
-              this.addShake(0.22, 4.5);
-              const dmg = this.crashDamage(sp * (1 - keep));
-              if (dmg > 0 && this.invulnTimer <= 0 && !this.nitroActive) {
-                this.applyPlayerDamage(dmg);
-                this.invulnTimer = 0.3;
-              }
-            }
           }
         }
       }
     }
+    this.crowd.endFrame();
+    this.lastVisibleLiving = visCount;
   }
 
-  /** Ragdoll flight → corpse that stays on the street (and can be run over again). */
-  private updateDeadLiving(lv: ActiveLiving, index: number, dt: number, collide: boolean) {
-    const root = lv.rig.root;
+  /** Ragdoll flight → corpse that stays on the street (and can be run over again). Returns true if still drawn. */
+  private updateDeadLiving(lv: ActiveLiving, index: number, dt: number, collide: boolean): boolean {
     lv.corpseAge = (lv.corpseAge ?? 0) + dt;
     if (lv.dead === 'vanish' || lv.dead === 'shredded') {
       lv.flying -= dt;
@@ -3352,16 +3463,15 @@ export class StackDriftEngine {
           lv.vx *= 0.55;
           lv.vy *= 0.55;
         }
-        root.position.set(lv.x, groundHeightAt(lv.x, lv.y) + lv.z, lv.y);
-        root.rotation.x += lv.spinX * dt;
-        root.rotation.z += lv.spinZ * dt;
+        lv.rotX += lv.spinX * dt;
+        lv.rotZ += lv.spinZ * dt;
       }
       if (lv.flying <= 0) {
-        if (this.settings.violence === 'clean' || lv.kind === 'pigeon') this.fx.dustBurst(lv.x, lv.y, groundHeightAt(lv.x, lv.y) + 2, 4, 14, 0xd6d3d1);
-        this.entityGroup.remove(root);
+        if (this.settings.violence === 'clean') this.fx.dustBurst(lv.x, lv.y, groundHeightAt(lv.x, lv.y) + 2, 4, 14, 0xd6d3d1);
         this.living.splice(index, 1);
+        return false;
       }
-      return;
+      return lv.dead === 'vanish';
     }
 
     const g = groundHeightAt(lv.x, lv.y);
@@ -3372,29 +3482,27 @@ export class StackDriftEngine {
       lv.y += lv.vy * dt;
       lv.z += lv.vz * dt;
       lv.vz -= 9.81 * UNITS_PER_M * 1.3 * dt;
-      root.rotation.x += lv.spinX * dt;
-      root.rotation.z += lv.spinZ * dt;
+      lv.rotX += lv.spinX * dt;
+      lv.rotZ += lv.spinZ * dt;
       if (lv.z <= 0) {
         lv.z = 0;
         if (lv.vz < -70) {
-          // Body slams into the asphalt
-          this.fx.decal('splat', lv.x, lv.y, 8 + Math.random() * 6, 10 + Math.random() * 8, Math.atan2(lv.vy, lv.vx), 0x5e0507);
+          this.fx.decal('splat', lv.x, lv.y, 9 + Math.random() * 6, 11 + Math.random() * 8, Math.atan2(lv.vy, lv.vx), 0x5e0507);
           for (let k = 0; k < this.fx.n(8); k++)
             this.fx.sprite('blood', lv.x, lv.y, g + 2, (Math.random() - 0.5) * 60, (Math.random() - 0.5) * 60, 20 + Math.random() * 50, 2.4, 0.6, 0x6a0606, 320);
-          if (lv.kind === 'human') arcadeSound.playGore(0.25);
+          arcadeSound.playGore(0.25, this.panFor(lv.x, lv.y));
           lv.vz = -lv.vz * 0.18;
           lv.spinX *= 0.35;
           lv.spinZ *= 0.35;
         } else {
           lv.vz = 0;
           lv.dead = 'corpse';
-          lv.lieZ = lv.kind === 'human' ? (Math.random() < 0.5 ? Math.PI / 2 : -Math.PI / 2) : Math.PI / 2;
+          lv.lieZ = Math.random() < 0.5 ? Math.PI / 2 : -Math.PI / 2;
           if (this.settings.violence === 'extreme' || this.settings.violence === 'high')
-            this.gore.addPool(lv.x, lv.y, lv.kind === 'human' ? 11 + Math.random() * 6 : 6, lv.kind === 'human' ? 9 : 5);
+            this.gore.addPool(lv.x, lv.y, 13 + Math.random() * 7, 9);
         }
       }
     } else {
-      // Corpse: slides to a stop, smearing blood
       lv.x += lv.vx * dt;
       lv.y += lv.vy * dt;
       const f = Math.pow(0.03, dt);
@@ -3406,78 +3514,44 @@ export class StackDriftEngine {
       lv.trail = (lv.trail ?? 0) + moved;
       if (lv.trail > 4) {
         lv.trail = 0;
-        if (this.settings.violence !== 'arcade') this.fx.decal('splat', lv.x, lv.y, 3 + Math.random() * 2, 5 + Math.random() * 4, Math.atan2(lv.vy, lv.vx), 0x560406);
+        if (this.settings.violence !== 'arcade') this.fx.decal('splat', lv.x, lv.y, 3.5 + Math.random() * 2, 6 + Math.random() * 4, Math.atan2(lv.vy, lv.vx), 0x560406);
       }
     }
-    // Settle into a lying pose (rat corpses are already flattened)
-    if (lv.dead === 'corpse' && lv.kind !== 'rat') {
+    if (lv.dead === 'corpse') {
       const k = Math.min(1, dt * 9);
-      root.rotation.x += (0 - root.rotation.x) * k * (lv.kind === 'human' ? 1 : 0);
-      if (lv.kind !== 'human') root.rotation.x += (Math.PI / 2 - root.rotation.x) * k;
-      root.rotation.z += ((lv.kind === 'human' ? lv.lieZ ?? Math.PI / 2 : 0) - root.rotation.z) * k;
+      lv.rotX += (0 - lv.rotX) * k;
+      lv.rotZ += ((lv.lieZ ?? Math.PI / 2) - lv.rotZ) * k;
     }
-    const lift = lv.dead === 'corpse' && lv.kind === 'human' ? 1.0 : lv.dead === 'corpse' ? 0.8 : 0;
-    if (lv.dead === 'corpse') root.visible = Math.hypot(lv.x - this.camera.position.x, lv.y - this.camera.position.z) < 700;
-    root.position.set(lv.x, g + lv.z + lift, lv.y);
 
-    // Running over a corpse
+    // Running over a road corpse again!
     if (lv.crushCd && lv.crushCd > 0) lv.crushCd -= dt;
     if (collide && lv.dead === 'corpse' && !(lv.crushCd && lv.crushCd > 0)) {
       const dist = Math.hypot(lv.x - this.px, lv.y - this.py);
       const sp = Math.hypot(this.pvx, this.pvy);
-      if (dist < (lv.kind === 'human' ? 12 : 7) && sp > 25) {
+      if (dist < 12 && sp > 25) {
         lv.crushCd = 0.5;
         const kmh = (sp / UNITS_PER_M) * 3.6;
         lv.vx = this.pvx * 0.35 + (Math.random() - 0.5) * 30;
         lv.vy = this.pvy * 0.35 + (Math.random() - 0.5) * 30;
-        this.kerbJolt = Math.min(1, this.kerbJolt + (lv.kind === 'human' ? 0.7 : 0.3));
-        this.bloodTireTimer = 3.5;
+        this.kerbJolt = Math.min(1, this.kerbJolt + 0.7);
+        this.bloodTireTimer = 4.5;
         if (this.settings.violence !== 'clean' && this.settings.violence !== 'arcade') {
           for (let k = 0; k < this.fx.n(12); k++)
-            this.fx.sprite('blood', lv.x, lv.y, 2, this.pvx * 0.3 + (Math.random() - 0.5) * 90, this.pvy * 0.3 + (Math.random() - 0.5) * 90, 20 + Math.random() * 60, 2.6, 0.7, 0x690606, 320);
+            this.fx.sprite('blood', lv.x, lv.y, g + 2, this.pvx * 0.3 + (Math.random() - 0.5) * 90, this.pvy * 0.3 + (Math.random() - 0.5) * 90, 20 + Math.random() * 60, 2.6, 0.7, 0x690606, 320);
           this.gore.spatter(this.fx, lv.x, lv.y, Math.atan2(this.pvy, this.pvx), 20, 8);
-          if (lv.kind === 'human' && this.settings.violence === 'extreme' && kmh > 40) {
-            const remaining = (['armL', 'armR', 'legL', 'legR', 'head'] as const).filter((p) => !lv.severed?.has(p));
+          if (this.settings.violence === 'extreme' && kmh > 40) {
+            const remaining = (['armL', 'armR', 'legL', 'legR'] as const).filter((p) => !lv.severed?.has(p));
             if (remaining.length && Math.random() < 0.6) this.severPart(lv, remaining[Math.floor(Math.random() * remaining.length)], Math.atan2(this.pvy, this.pvx), kmh);
-            if (Math.random() < 0.5) this.gore.spillOrgans(lv.x, lv.y, 2, this.pvx * 0.3, this.pvy * 0.3, 2, 40);
+            if (Math.random() < 0.5) this.gore.spillOrgans(lv.x, lv.y, g + 2, this.pvx * 0.3, this.pvy * 0.3, 2, 40);
           }
           this.splatterAlpha = Math.min(1, this.splatterAlpha + 0.08);
         }
-        arcadeSound.playGore(lv.kind === 'human' ? 0.55 : 0.3);
+        arcadeSound.playGore(0.55, this.panFor(lv.x, lv.y));
         this.addShake(0.1, 2);
         this.score += 40 * this.combo;
       }
     }
-  }
-
-  private animateProceduralLiving(lv: ActiveLiving) {
-    const r = lv.rig;
-    if (lv.kind === 'human') {
-      const swing = Math.sin(lv.animPhase) * (lv.fleeing ? 0.85 : 0.5);
-      if (r.legL) r.legL.rotation.z = swing;
-      if (r.legR) r.legR.rotation.z = -swing;
-      if (r.armL && r.armR) {
-        if (lv.fleeing) {
-          r.armL.rotation.z = 2.6 + Math.sin(lv.animPhase * 1.4) * 0.35;
-          r.armR.rotation.z = 2.6 - Math.sin(lv.animPhase * 1.4) * 0.35;
-        } else {
-          r.armL.rotation.z = -swing * 0.75;
-          r.armR.rotation.z = swing * 0.75;
-        }
-      }
-      if (r.head) r.head.position.y = 11.4 + Math.abs(Math.sin(lv.animPhase)) * 0.3;
-    } else if (lv.kind === 'dog' || lv.kind === 'cat' || lv.kind === 'horse' || lv.kind === 'cow' || lv.kind === 'sheep') {
-      const trot = Math.sin(lv.animPhase) * 0.65;
-      if (r.fl) r.fl.rotation.z = trot;
-      if (r.br) r.br.rotation.z = trot;
-      if (r.fr) r.fr.rotation.z = -trot;
-      if (r.bl) r.bl.rotation.z = -trot;
-      if (r.tail) r.tail.rotation.x = Math.sin(lv.animPhase * 1.6) * 0.55;
-    } else if (r.wingL && r.wingR) {
-      const flap = lv.z > 0.4 || lv.fleeing ? Math.sin(lv.animPhase * 2.2) * 1.05 : 0.1;
-      r.wingL.rotation.x = flap;
-      r.wingR.rotation.x = -flap;
-    }
+    return true;
   }
 
   // ───────────────────────────── Wanted level (GTA 1/2 heat) ─────────────────────────────
@@ -3506,6 +3580,7 @@ export class StackDriftEngine {
         this.policeSpawnTimer = Math.min(this.policeSpawnTimer, 3.5);
       } else this.pushEvent(`ARANMA SEVİYESİ ${'★'.repeat(this.wantedStars)}`, 'red');
       this.face('wanted', this.wantedStars / 5);
+      this.speak('police_chase', before === 0);
     }
   }
 
@@ -3700,6 +3775,9 @@ export class StackDriftEngine {
 
       cop.rig.root.position.set(cop.x, getTerrainHeight(cop.x, cop.y), cop.y);
       this.alignToTerrain(cop.rig.root, cop.x, cop.y, cop.angle);
+      if (cop.hp < (cop.kind === 'swat' ? 50 : 25) && Math.random() < dt * 8) {
+        this.fx.sprite('smoke', cop.x + Math.cos(cop.angle) * 10, cop.y + Math.sin(cop.angle) * 10, getTerrainHeight(cop.x, cop.y) + 7, (Math.random() - 0.5) * 10, (Math.random() - 0.5) * 10, 24, 10, 1.5, 0x26262a, -4);
+      }
       const fwd = cop.vx * Math.cos(cop.angle) + cop.vy * Math.sin(cop.angle);
       cop.wheelSpin += (fwd * dt) / 2.6;
       for (const w of cop.rig.wheels) {
@@ -3716,21 +3794,21 @@ export class StackDriftEngine {
           this.crime(hit.closing > 60 ? 15 : 4);
           const c = hit.contact;
           this.fx.sparks(c.cx, c.cy, 5, Math.min(24, hit.closing * 0.08));
-          // Damage scales with how hard each car was hit.
-          cop.hp -= Math.round(hit.dvB * 0.35 * (this.nitroActive ? 1.6 : 1));
+          // Consistent damage dealing to police/SWAT cruisers!
+          cop.hp -= Math.round(hit.dvB * 0.38 * (this.nitroActive ? 1.65 : 1) * (this.selectedCar.hasSpikes ? 1.3 : 1));
           if (cop.hp <= 0) {
             this.wreckPoliceAtIndex(i, 'POLİS PARÇALANDI! +350');
             continue;
           }
-          if (hit.closing > 60) {
-            arcadeSound.playCrash(hit.closing > 140);
-            if (hit.closing > 140) arcadeSound.playGlass();
-            this.addShake(Math.min(0.24, 0.06 + hit.dvA * 0.0012), Math.min(5.5, 1.5 + hit.dvA * 0.02));
+          if (hit.closing > 45) {
+            arcadeSound.playCrash(hit.closing > 120);
+            if (hit.closing > 120) arcadeSound.playGlass();
+            this.addShake(Math.min(0.26, 0.07 + hit.dvA * 0.0013), Math.min(6.0, 1.6 + hit.dvA * 0.022));
             this.kerbJolt = Math.min(1, this.kerbJolt + Math.min(0.8, hit.dvA * 0.006));
-            const dmg = this.ownCrashDamage(hit.dvA, hit.fault);
-            if (dmg > 0 && !this.nitroActive && this.invulnTimer <= 0) {
+            const dmg = this.ownCrashDamage(hit.dvA, hit.fault, true);
+            if (dmg > 0 && this.invulnTimer <= 0) {
               this.applyPlayerDamage(dmg);
-              this.invulnTimer = 0.3;
+              this.invulnTimer = 0.28;
             }
           }
         }
@@ -3765,18 +3843,24 @@ export class StackDriftEngine {
     const label = pts > 4000 ? 'EFSANE DRİFT' : pts > 1800 ? 'MÜKEMMEL DRİFT' : pts > 700 ? 'GÜZEL DRİFT' : 'DRİFT';
     this.pushEvent(`${label} +${pts.toLocaleString('tr-TR')}`, 'cyan');
     this.face('reward', 0.7);
+    if (pts >= 700) this.speak('drift');
   }
 
   private applyPlayerDamage(dmg: number) {
+    if (dmg <= 0) return;
     if (this.driftChain > 0 && dmg >= 3) {
-      // Hitting something mid-slide throws the chain away
       this.driftChain = 0;
       this.driftAccum = 0;
       this.pushEvent('DRİFT BOZULDU', 'red');
       this.face('drift-fail', 0.6);
     }
     this.hp = Math.max(0, this.hp - dmg);
-    if (dmg >= 2) this.face(dmg >= 12 ? 'crash' : 'hurt', Math.min(1, dmg / 25));
+    this.hitFlash = Math.min(1, this.hitFlash + 0.52 + Math.min(0.48, dmg * 0.025));
+    if (dmg >= 2) this.face(dmg >= 10 ? 'crash' : 'hurt', Math.min(1, dmg / 22));
+    const hpRatio = this.hp / Math.max(1, this.maxHp);
+    if (this.hp > 0 && dmg >= 6) {
+      this.speak(hpRatio < 0.3 ? 'low_hp' : 'heavy_damage', hpRatio < 0.3);
+    }
     if (this.hp <= 0 && this.phase === 'playing') {
       this.face('dead');
       this.phase = 'gameover';
@@ -3785,6 +3869,7 @@ export class StackDriftEngine {
       arcadeSound.playExplosion(1.6);
       arcadeSound.updateDrive(0, false, false, false);
       arcadeSound.updateSiren(0);
+      arcadeSound.setHorrorAmbience(0);
       this.pvx = 0;
       this.pvy = 0;
       this.nitroActive = false;
@@ -4020,8 +4105,28 @@ export class StackDriftEngine {
         if (mk.collected) continue;
         const x = mk.x - this.px;
         const y = mk.y - this.py;
-        if (Math.abs(x) < range * 0.6 && Math.abs(y) < range * 0.6) radar.push({ x, y, kind: 'medkit' });
+        if (Math.abs(x) < range * 0.96 && Math.abs(y) < range * 0.96) radar.push({ x, y, kind: 'medkit' });
       }
+
+    if (typeof window !== 'undefined') {
+      (window as unknown as { __stackDriftPerf?: unknown }).__stackDriftPerf = {
+        fps: Math.round(this.fpsEma),
+        drawCalls: this.renderer.info.render.calls,
+        triangles: this.renderer.info.render.triangles,
+        cellsLoaded: this.cells.size,
+        medkitsRadar: radar.filter((r) => r.kind === 'medkit').length,
+        livingTotal: this.living.length,
+        livingVisible: this.lastVisibleLiving,
+        buildingsDestroyed: this.buildingsDestroyed,
+        hp: Math.round(this.hp),
+        maxHp: this.maxHp,
+        score: this.score,
+        splats: this.splats,
+        phase: this.phase,
+        px: Math.round(this.px),
+        py: Math.round(this.py),
+      };
+    }
 
     this.onHud({
       phase: this.phase,
@@ -4055,6 +4160,8 @@ export class StackDriftEngine {
       districtName: DISTRICT_LABELS[curDistrict],
       lastEvent: this.lastEvent,
       face: this.faceEvent,
+      driverSpeech: this.driverSpeech,
+      hitFlash: this.hitFlash,
       cameraMode: this.settings.cameraMode,
       realInterior: !!this.playerRig?.realInterior,
       heading: this.pAngle,

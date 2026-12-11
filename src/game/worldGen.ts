@@ -204,7 +204,7 @@ export interface MedkitProp {
   collected: boolean;
 }
 
-export type LivingKind = 'human' | 'dog' | 'cat' | 'pigeon' | 'rat' | 'horse' | 'cow' | 'sheep';
+export type LivingKind = 'human';
 export type HumanStyle = 'casual' | 'business' | 'hoodie' | 'tourist' | 'punk';
 
 export interface LivingSpawn {
@@ -247,19 +247,15 @@ export interface CityCell {
 }
 
 const SHIRTS = [
-  0xe11d48, 0x2563eb, 0xf59e0b, 0x10b981, 0x8b5cf6, 0xf1f5f9, 0x0284c7, 0xd97706, 0xec4899,
-  0x14b8a6, 0xf43f5e, 0x84cc16,
+  0x591c22, 0x263547, 0x4a3b27, 0x23382c, 0x3b2c44, 0x454952, 0x2a3b45, 0x523422, 0x4d2332,
+  0x263d3a, 0x612026, 0x373c26,
 ];
-const PANTS = [0x1e293b, 0x334155, 0x1e3a8a, 0x3f3f46, 0x451a03, 0x0f172a];
-const HAIRS = [0x1c1917, 0x451a03, 0x92400e, 0xeab308, 0xd97706, 0xe2e8f0, 0xdc2626];
-const SKINS = [0xfde68a, 0xfdba74, 0xf1c27d, 0xd99b66, 0x8d5524];
-const PARKED_COLORS = [0x64748b, 0xb91c1c, 0x1d4ed8, 0x047857, 0xe2e8f0, 0xca8a04, 0x6d28d9, 0x334155, 0xea580c];
-const CONTAINER_COLORS = [0xb91c1c, 0x1d4ed8, 0x047857, 0xd97706, 0x475569];
-const UMBRELLA_COLORS = [0xe11d48, 0x2563eb, 0xf59e0b, 0x16a34a, 0x9333ea];
-const DOG_COATS = [0xd97706, 0x78350f, 0xe5e7eb, 0x3f3f46, 0xb45309, 0x92400e];
-const CAT_COATS = [0xf97316, 0x18181b, 0xf8fafc, 0x64748b];
-const COW_COATS = [0xf8fafc, 0x92400e, 0x27272a, 0xd6d3d1];
-const SHEEP_COATS = [0xf5f5f4, 0xe7e5e4, 0x44403c];
+const PANTS = [0x14181f, 0x242930, 0x182133, 0x2b2b2f, 0x2e1c10, 0x101318];
+const HAIRS = [0x171412, 0x381c0c, 0x5c3618, 0x7a6234, 0x593418, 0x52565c, 0x6b1c1c];
+const SKINS = [0xd4b28c, 0xc7986e, 0xb88960, 0x9c6e49, 0x6b4226];
+const PARKED_COLORS = [0x333a44, 0x63191e, 0x1d3154, 0x1b3d30, 0x4a4f59, 0x6b5322, 0x3b254f, 0x242930, 0x6e341d];
+const CONTAINER_COLORS = [0x6e1a1f, 0x1c3457, 0x1c402f, 0x73491b, 0x363d47];
+const UMBRELLA_COLORS = [0x6b1822, 0x1e3552, 0x6b4c1c, 0x1e4028, 0x402154];
 const HUMAN_STYLES: HumanStyle[] = ['casual', 'business', 'hoodie', 'tourist', 'punk'];
 
 export function cellHash(cx: number, cy: number, salt = 0): number {
@@ -900,17 +896,37 @@ export function generateCityCell(cx: number, cy: number): CityCell {
     );
   }
 
-  // Repair Kits / Medkits
-  if (!isSpawnZone && cellHash(cx, cy, 51) < 0.38) {
+  // Dense Repair Points / Health Pickups (Tamir Noktaları — 1 guaranteed per block + 75% second pad = ~4.5× more!)
+  // Placed cleanly in outer road lanes (never overlapping center-lane 4-sided jump ramps!)
+  if (isSpawnZone) {
+    // Clearly visible in the right lane ahead of spawn + perpendicular avenue (clear of central ramp!)
+    medkits.push(
+      { id: `mk_${cx}_${cy}_0`, x: originX + BLOCK_SIZE * 0.64, y: originY + 52, collected: false },
+      { id: `mk_${cx}_${cy}_1`, x: originX + 52, y: originY + BLOCK_SIZE * 0.56, collected: false }
+    );
+  } else {
+    const alongX = cellHash(cx, cy, 51) > 0.45;
+    const offsetA = 0.24 + cellHash(cx, cy, 52) * 0.52;
+    const laneA = (cellHash(cx, cy, 53) > 0.5 ? 1 : -1) * (44 + cellHash(cx, cy, 54) * 24);
     medkits.push({
-      id: `mk_${cx}_${cy}`,
-      x: originX + (cellHash(cx, cy, 52) > 0.5 ? BLOCK_SIZE * 0.5 : 0),
-      y: originY + (cellHash(cx, cy, 52) > 0.5 ? 0 : BLOCK_SIZE * 0.5),
+      id: `mk_${cx}_${cy}_0`,
+      x: alongX ? originX + BLOCK_SIZE * offsetA : originX + laneA,
+      y: alongX ? originY + laneA : originY + BLOCK_SIZE * offsetA,
       collected: false,
     });
+    if (cellHash(cx, cy, 55) < 0.75) {
+      const offsetB = 0.24 + cellHash(cx, cy, 56) * 0.52;
+      const laneB = (cellHash(cx, cy, 57) > 0.5 ? 1 : -1) * (44 + cellHash(cx, cy, 58) * 24);
+      medkits.push({
+        id: `mk_${cx}_${cy}_1`,
+        x: alongX ? originX + laneB : originX + BLOCK_SIZE * offsetB,
+        y: alongX ? originY + BLOCK_SIZE * offsetB : originY + laneB,
+        collected: false,
+      });
+    }
   }
 
-  // ── MASSIVELY DENSE CARMAGEDDON CROWDS & ROAMING ANIMALS (45–70+ per block!) ──
+  // ── MASSIVELY PACKED HUMAN-ONLY CROWDS & GROUPS (TOPLULUKLAR) — ZERO ANIMALS! ──
   const human = (id: string, x: number, y: number, salt: number, extra: Partial<LivingSpawn>): LivingSpawn => ({
     id,
     x,
@@ -926,202 +942,127 @@ export function generateCityCell(cx: number, cy: number): CityCell {
     ...extra,
   });
 
-  const livingCount = isSpawnZone ? 34 : 42 + Math.floor(cellHash(cx, cy, 60) * 18);
-  for (let i = 0; i < livingCount; i++) {
-    const side = i % 6; // 4 sidewalks + 2 zebra crosswalks
-    const t = 0.08 + cellHash(cx, cy, 61 + i * 3) * 0.84;
+  // 1. Dense streaming commuters, sidewalk walkers, crosswalk lines & street jaywalkers (42–52 per block!)
+  const walkerCount = isSpawnZone ? 48 : 40 + Math.floor(cellHash(cx, cy, 60) * 12);
+  for (let i = 0; i < walkerCount; i++) {
+    const side = i % 8; // 4 sidewalks + 2 zebra crosswalks + 2 chaotic jaywalking road shoulders!
+    const t = 0.05 + cellHash(cx, cy, 61 + i * 3) * 0.9;
     let px = sidewalkMinX;
     let py = sidewalkMinY;
     let axis: 'x' | 'y' = 'x';
     if (side === 0) {
       px = sidewalkMinX + (sidewalkMaxX - sidewalkMinX) * t;
-      py = sidewalkMinY - 2;
+      py = sidewalkMinY - 4 + (cellHash(cx, cy, 71 + i) - 0.5) * 8;
       axis = 'x';
     } else if (side === 1) {
       px = sidewalkMinX + (sidewalkMaxX - sidewalkMinX) * t;
-      py = sidewalkMaxY + 2;
+      py = sidewalkMaxY + 4 + (cellHash(cx, cy, 72 + i) - 0.5) * 8;
       axis = 'x';
     } else if (side === 2) {
-      px = sidewalkMinX - 2;
+      px = sidewalkMinX - 4 + (cellHash(cx, cy, 73 + i) - 0.5) * 8;
       py = sidewalkMinY + (sidewalkMaxY - sidewalkMinY) * t;
       axis = 'y';
     } else if (side === 3) {
-      px = sidewalkMaxX + 2;
+      px = sidewalkMaxX + 4 + (cellHash(cx, cy, 74 + i) - 0.5) * 8;
       py = sidewalkMinY + (sidewalkMaxY - sidewalkMinY) * t;
       axis = 'y';
     } else if (side === 4) {
-      // Crosswalk pedestrians walking right across the wide boulevard!
-      px = originX + (cellHash(cx, cy, 62 + i) - 0.5) * 110;
-      py = originY + HALF_ROAD + 4;
+      // Packed crosswalk crowd streaming across E-W boulevard
+      px = originX + (cellHash(cx, cy, 62 + i) - 0.5) * 135;
+      py = originY + (cellHash(cx, cy, 64 + i) - 0.5) * (HALF_ROAD * 1.45);
+      axis = 'y';
+    } else if (side === 5) {
+      // Packed crosswalk crowd streaming across N-S avenue
+      px = originX + (cellHash(cx, cy, 65 + i) - 0.5) * (HALF_ROAD * 1.45);
+      py = originY + (cellHash(cx, cy, 63 + i) - 0.5) * 135;
+      axis = 'x';
+    } else if (side === 6) {
+      // Street-shoulder jaywalkers along E-W road
+      px = originX + 115 + t * (BLOCK_SIZE - 150);
+      py = originY + (cellHash(cx, cy, 66 + i) > 0.5 ? 1 : -1) * (38 + cellHash(cx, cy, 67 + i) * 48);
       axis = 'x';
     } else {
-      px = originX + HALF_ROAD + 4;
-      py = originY + (cellHash(cx, cy, 63 + i) - 0.5) * 110;
+      // Street-shoulder jaywalkers along N-S road
+      px = originX + (cellHash(cx, cy, 68 + i) > 0.5 ? 1 : -1) * (38 + cellHash(cx, cy, 69 + i) * 48);
+      py = originY + 115 + t * (BLOCK_SIZE - 150);
       axis = 'y';
     }
 
-    const speciesRoll = cellHash(cx, cy, 70 + i * 5);
-    let kind: LivingKind = 'human';
-    if (speciesRoll < 0.09) kind = 'dog';
-    else if (speciesRoll < 0.14) kind = 'cat';
-    else if (speciesRoll < 0.21) kind = 'pigeon';
-    else if (speciesRoll < 0.28) kind = 'rat';
-    else if (district === 'farm' && speciesRoll < 0.42) kind = 'cow';
-    else if (district === 'farm' && speciesRoll < 0.56) kind = 'sheep';
-
-    const primaryColor =
-      kind === 'dog'
-        ? DOG_COATS[Math.floor(cellHash(cx, cy, 80 + i) * DOG_COATS.length)]
-        : kind === 'cat'
-          ? CAT_COATS[Math.floor(cellHash(cx, cy, 80 + i) * CAT_COATS.length)]
-          : kind === 'cow'
-            ? COW_COATS[Math.floor(cellHash(cx, cy, 80 + i) * COW_COATS.length)]
-            : kind === 'sheep'
-              ? SHEEP_COATS[Math.floor(cellHash(cx, cy, 80 + i) * SHEEP_COATS.length)]
-              : SHIRTS[Math.floor(cellHash(cx, cy, 80 + i) * SHIRTS.length)];
-
-    livingSpawns.push({
-      id: `lv_${cx}_${cy}_${i}`,
-      x: px,
-      y: py,
-      kind,
-      humanStyle: HUMAN_STYLES[Math.floor(cellHash(cx, cy, 84 + i) * HUMAN_STYLES.length)],
-      primaryColor,
-      secondaryColor: PANTS[Math.floor(cellHash(cx, cy, 90 + i) * PANTS.length)],
-      hairColor: HAIRS[Math.floor(cellHash(cx, cy, 92 + i) * HAIRS.length)],
-      skinColor: SKINS[Math.floor(cellHash(cx, cy, 94 + i) * SKINS.length)],
-      patrolAxis: axis,
-      dir: cellHash(cx, cy, 95 + i) > 0.5 ? 1 : -1,
-    });
+    livingSpawns.push(
+      human(`lv_${cx}_${cy}_${i}`, px, py, 80 + i * 5, {
+        patrolAxis: axis,
+        dir: cellHash(cx, cy, 95 + i) > 0.5 ? 1 : -1,
+      })
+    );
   }
 
-  // Dense street-corner & plaza pedestrian crowds!
+  // 2. HUGE PACKED STREET-CORNER, CURBSIDE & PLAZA CROWDS / TOPLULUKLAR (5–6 groups of 9–15 humans per block!)
   const busy = district === 'plaza' || district === 'downtown' || district === 'neonstrip';
-  const crowdCount = isSpawnZone ? 3 : busy ? 4 : 2;
-  for (let g = 0; g < crowdCount; g++) {
-    const spot = Math.floor(cellHash(cx, cy, 310 + g) * 8);
-    const t = cellHash(cx, cy, 320 + g);
-    const ax =
-      spot === 0 || spot === 3
-        ? sidewalkMinX + 6
-        : spot === 1 || spot === 2
-          ? sidewalkMaxX - 6
-          : spot === 4 || spot === 5
-            ? sidewalkMinX + 35 + t * (sidewalkMaxX - sidewalkMinX - 70)
-            : spot === 6
-              ? sidewalkMinX + 5
-              : sidewalkMaxX - 5;
-    const ay =
-      spot === 0 || spot === 1
-        ? sidewalkMinY + 6
-        : spot === 2 || spot === 3
-          ? sidewalkMaxY - 6
-          : spot === 4
-            ? sidewalkMinY + 5
-            : spot === 5
-              ? sidewalkMaxY - 5
-              : sidewalkMinY + 35 + t * (sidewalkMaxY - sidewalkMinY - 70);
-    const n = 6 + Math.floor(cellHash(cx, cy, 330 + g) * (busy ? 6 : 4));
+  const groupCount = isSpawnZone ? 6 : busy ? 6 : 5;
+  for (let g = 0; g < groupCount; g++) {
+    const spot = (g + Math.floor(cellHash(cx, cy, 310 + g) * 3)) % 8;
+    const t = 0.18 + cellHash(cx, cy, 320 + g) * 0.64;
+    let ax: number;
+    let ay: number;
+    if (spot === 0) {
+      ax = sidewalkMinX + 5;
+      ay = sidewalkMinY + 5;
+    } else if (spot === 1) {
+      ax = sidewalkMaxX - 5;
+      ay = sidewalkMinY + 5;
+    } else if (spot === 2) {
+      ax = sidewalkMaxX - 5;
+      ay = sidewalkMaxY - 5;
+    } else if (spot === 3) {
+      ax = sidewalkMinX + 5;
+      ay = sidewalkMaxY - 5;
+    } else if (spot === 4) {
+      ax = sidewalkMinX + t * (sidewalkMaxX - sidewalkMinX);
+      ay = sidewalkMinY - 2;
+    } else if (spot === 5) {
+      ax = sidewalkMinX + t * (sidewalkMaxX - sidewalkMinX);
+      ay = sidewalkMaxY + 2;
+    } else if (spot === 6) {
+      ax = sidewalkMinX - 2;
+      ay = sidewalkMinY + t * (sidewalkMaxY - sidewalkMinY);
+    } else {
+      ax = sidewalkMaxX + 2;
+      ay = sidewalkMinY + t * (sidewalkMaxY - sidewalkMinY);
+    }
+    // 9–15 people huddled closely together (protesting / chatting / milling right in the drift path!)
+    const n = 9 + Math.floor(cellHash(cx, cy, 330 + g) * (busy ? 7 : 5));
     for (let k = 0; k < n; k++) {
-      const a = (k / n) * Math.PI * 2 + cellHash(cx, cy, 340 + g * 10 + k) * 0.6;
-      const r = 4.5 + cellHash(cx, cy, 360 + g * 10 + k) * 4.5;
+      const ring = k < 6 ? 1 : 2;
+      const a = (k / Math.max(1, n)) * Math.PI * 2 + cellHash(cx, cy, 340 + g * 17 + k) * 0.55;
+      const r = (ring === 1 ? 3.5 : 8.2) + cellHash(cx, cy, 360 + g * 17 + k) * 5.2;
       const x = ax + Math.cos(a) * r;
       const y = ay + Math.sin(a) * r;
-      livingSpawns.push(human(`lc_${cx}_${cy}_${g}_${k}`, x, y, 400 + g * 40 + k * 5, { idle: true, face: Math.atan2(ay - y, ax - x) }));
+      livingSpawns.push(
+        human(`lc_${cx}_${cy}_${g}_${k}`, x, y, 400 + g * 50 + k * 5, {
+          idle: true,
+          face: Math.atan2(ay - y, ax - x) + (cellHash(cx, cy, 390 + g * 11 + k) - 0.5) * 0.5,
+        })
+      );
     }
   }
 
-  // Roaming livestock herds (cows, sheep, horses) in Farm Hills & scattered horses/cows/dogs citywide!
-  if (district === 'farm') {
-    // Herd of cows
-    for (let c = 0; c < 6; c++) {
-      const x = innerMinX + 32 + cellHash(cx, cy, 740 + c) * (innerMaxX - innerMinX - 64);
-      const y = innerMinY + 32 + cellHash(cx, cy, 750 + c) * (innerMaxY - innerMinY - 64);
-      livingSpawns.push({
-        ...human(`lcow_${cx}_${cy}_${c}`, x, y, 760 + c, {
-          patrolAxis: c % 2 === 0 ? 'x' : 'y',
-          dir: c % 2 === 0 ? 1 : -1,
-        }),
-        kind: 'cow',
-        primaryColor: COW_COATS[c % COW_COATS.length],
-      });
-    }
-    // Flock of sheep
-    for (let s = 0; s < 8; s++) {
-      const x = innerMinX + 26 + cellHash(cx, cy, 770 + s) * (innerMaxX - innerMinX - 52);
-      const y = innerMinY + 26 + cellHash(cx, cy, 780 + s) * (innerMaxY - innerMinY - 52);
-      livingSpawns.push({
-        ...human(`lsh_${cx}_${cy}_${s}`, x, y, 790 + s, {
-          patrolAxis: s % 2 === 0 ? 'x' : 'y',
-          dir: s % 3 === 0 ? 1 : -1,
-        }),
-        kind: 'sheep',
-        primaryColor: SHEEP_COATS[s % SHEEP_COATS.length],
-      });
-    }
-  }
-
-  // Roaming Horses (dense in farm & plaza, occasional mounted horses in downtown!)
-  const horseN = district === 'farm' ? 3 : district === 'plaza' ? 2 : cellHash(cx, cy, 705) < 0.45 ? 1 : 0;
-  for (let h = 0; h < horseN; h++) {
-    const horiz = h % 2 === 0;
-    const t = 0.15 + cellHash(cx, cy, 700 + h) * 0.7;
-    livingSpawns.push({
-      ...human(
-        `lh_${cx}_${cy}_${h}`,
-        horiz ? sidewalkMinX + (sidewalkMaxX - sidewalkMinX) * t : sidewalkMinX - 3,
-        horiz ? sidewalkMinY - 3 : sidewalkMinY + (sidewalkMaxY - sidewalkMinY) * t,
-        710 + h,
-        { patrolAxis: horiz ? 'x' : 'y', dir: cellHash(cx, cy, 720 + h) > 0.5 ? 1 : -1 }
-      ),
-      kind: 'horse',
-    });
-  }
-
-  // Roaming city cow/sheep surprises on green plazas & dog packs
-  if (district === 'plaza' || isSpawnZone) {
-    for (let k = 0; k < 2; k++) {
-      livingSpawns.push({
-        ...human(`lpc_${cx}_${cy}_${k}`, midX + (k === 0 ? -36 : 36), midY + (k === 0 ? -32 : 32), 820 + k, {
-          patrolAxis: k === 0 ? 'x' : 'y',
-          dir: 1,
-        }),
-        kind: k === 0 ? 'cow' : 'sheep',
-        primaryColor: k === 0 ? COW_COATS[0] : SHEEP_COATS[0],
-      });
-    }
-  }
-
-  // Dog walkers + pigeon flocks
-  if (cellHash(cx, cy, 500) < 0.75) {
-    const t = 0.2 + cellHash(cx, cy, 501) * 0.6;
-    const horiz = cellHash(cx, cy, 502) > 0.5;
-    const x = horiz ? sidewalkMinX + (sidewalkMaxX - sidewalkMinX) * t : sidewalkMaxX + 6;
-    const y = horiz ? sidewalkMaxY + 6 : sidewalkMinY + (sidewalkMaxY - sidewalkMinY) * t;
-    const dir = cellHash(cx, cy, 503) > 0.5 ? 1 : -1;
-    const axis = horiz ? 'x' : 'y';
-    livingSpawns.push(human(`ldw_${cx}_${cy}`, x, y, 510, { patrolAxis: axis, dir }));
-    livingSpawns.push({
-      ...human(`ldd_${cx}_${cy}`, horiz ? x : x + 4, horiz ? y + 4 : y, 520, { patrolAxis: axis, dir }),
-      kind: 'dog',
-      primaryColor: DOG_COATS[Math.floor(cellHash(cx, cy, 521) * DOG_COATS.length)],
-      idle: false,
-    });
-  }
-
-  const flocks = district === 'plaza' || district === 'farm' ? 2 : cellHash(cx, cy, 600) < 0.6 ? 1 : 0;
-  for (let f = 0; f < flocks; f++) {
-    const fx = sidewalkMinX + 12 + cellHash(cx, cy, 610 + f) * (sidewalkMaxX - sidewalkMinX - 24);
-    const fy = cellHash(cx, cy, 612 + f) > 0.5 ? sidewalkMinY + 3 : sidewalkMaxY - 3;
-    const n = 5 + Math.floor(cellHash(cx, cy, 614 + f) * 4);
-    for (let k = 0; k < n; k++) {
-      livingSpawns.push({
-        ...human(`lpf_${cx}_${cy}_${f}_${k}`, fx + (cellHash(cx, cy, 620 + k) - 0.5) * 18, fy + (cellHash(cx, cy, 630 + k) - 0.5) * 9, 640 + k, {}),
-        kind: 'pigeon',
-        idle: true,
-        face: cellHash(cx, cy, 650 + k) * Math.PI * 2,
-      });
-    }
+  // 3. Road-side protest / street mob right along the main boulevard edge so huge groups are visible immediately!
+  const mobCount = isSpawnZone ? 14 : 11;
+  const mobX = originX + BLOCK_SIZE * 0.5 + (cellHash(cx, cy, 701) - 0.5) * 140;
+  const mobY = originY + (cellHash(cx, cy, 702) > 0.5 ? 1 : -1) * (HALF_ROAD - 18);
+  for (let k = 0; k < mobCount; k++) {
+    const a = (k / mobCount) * Math.PI * 2 + cellHash(cx, cy, 710 + k) * 0.5;
+    const r = 3.2 + cellHash(cx, cy, 730 + k) * 9.5;
+    const x = mobX + Math.cos(a) * r;
+    const y = mobY + Math.sin(a) * r;
+    livingSpawns.push(
+      human(`lmob_${cx}_${cy}_${k}`, x, y, 750 + k * 5, {
+        idle: k % 3 !== 0,
+        face: Math.atan2(mobY - y, mobX - x),
+        patrolAxis: 'x',
+        dir: k % 2 === 0 ? 1 : -1,
+      })
+    );
   }
 
   return {

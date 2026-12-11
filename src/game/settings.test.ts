@@ -1,20 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import { CARS } from './cars';
+import { DRIVER_LINE_BANKS, pickDriverLine } from './driverLines';
 import { DRIVERS, getDriverById, nextDriverId } from './drivers';
 import { applyQualityPreset, DEFAULT_SETTINGS, QUALITY_PROFILES, sanitizeSettings } from './settings';
 import { BLOCK_SIZE, getTerrainHeight, groundHeightAt, HALF_ROAD, KERB_H } from './worldGen';
 
 describe('settings & roster: Realistic PBR presets, volume, 12+ cars, 6 horror drivers', () => {
-  it('maps Low/Medium/High Realistic PBR presets to render budgets and removes pixel world mode', () => {
-    expect(QUALITY_PROFILES.low).toMatchObject({ shadowMapSize: 0, gridRadius: 1, dpr: 0.85, particleLimit: 160 });
-    expect(QUALITY_PROFILES.medium).toMatchObject({ shadowMapSize: 1024, gridRadius: 1, dpr: 1.1, particleLimit: 240 });
-    expect(QUALITY_PROFILES.high).toMatchObject({ shadowMapSize: 2048, softShadows: true, gridRadius: 2, dpr: 1.4, particleLimit: 340 });
+  it('maps Low/Medium/High Realistic PBR presets to wide 5x5 streaming + 60 FPS budgets and removes pixel world mode', () => {
+    expect(QUALITY_PROFILES.low).toMatchObject({ shadowMapSize: 0, gridRadius: 1, dpr: 1.0, particleLimit: 140 });
+    expect(QUALITY_PROFILES.medium).toMatchObject({ shadowMapSize: 1024, gridRadius: 2, dpr: 1.25, particleLimit: 200 });
+    expect(QUALITY_PROFILES.high).toMatchObject({ shadowMapSize: 1536, softShadows: true, gridRadius: 2, dpr: 1.5, particleLimit: 280 });
     expect(applyQualityPreset('low')).toMatchObject({ shadows: false, hdrReflections: false, bloom: false });
-    expect(applyQualityPreset('high')).toMatchObject({ shadows: true, hdrReflections: true, bloom: true });
+    expect(applyQualityPreset('high')).toMatchObject({ shadows: true, hdrReflections: true, bloom: false });
     expect('graphicsStyle' in DEFAULT_SETTINGS).toBe(false);
   });
 
-  it('sanitizes stored settings, migrates legacy ultra preset to high, and validates volume/touchControls', () => {
+  it('sanitizes stored settings, migrates legacy ultra preset to high, and validates per-bus volume sliders', () => {
     const s = sanitizeSettings({
       atmosphere: 'rain',
       violence: 'extreme',
@@ -22,6 +23,9 @@ describe('settings & roster: Realistic PBR presets, volume, 12+ cars, 6 horror d
       buttonScale: 9,
       cameraMode: 'cockpit',
       volume: 0.65,
+      engineVolume: 0.9,
+      sfxVolume: 0.75,
+      screamVolume: 0.35,
       touchControls: 'off',
     });
     expect(s.atmosphere).toBe('rain');
@@ -30,6 +34,9 @@ describe('settings & roster: Realistic PBR presets, volume, 12+ cars, 6 horror d
     expect(s.buttonScale).toBe(DEFAULT_SETTINGS.buttonScale);
     expect(s.cameraMode).toBe('cockpit');
     expect(s.volume).toBe(0.65);
+    expect(s.engineVolume).toBe(0.9);
+    expect(s.sfxVolume).toBe(0.75);
+    expect(s.screamVolume).toBe(0.35);
     expect(s.touchControls).toBe('off');
     expect(DEFAULT_SETTINGS.atmosphere).toBe('sunset');
   });
@@ -60,5 +67,18 @@ describe('settings & roster: Realistic PBR presets, volume, 12+ cars, 6 horror d
     let cur = DRIVERS[0].id;
     for (let i = 0; i < DRIVERS.length; i++) cur = nextDriverId(cur);
     expect(cur).toBe(DRIVERS[0].id);
+
+    // Every single horror pixel driver has 30+ unique silent text lines across all categories
+    const allLines = new Set<string>();
+    for (const drv of DRIVERS) {
+      const bank = DRIVER_LINE_BANKS[drv.id];
+      const driverLines = Object.values(bank).flat();
+      expect(driverLines.length).toBeGreaterThanOrEqual(30);
+      for (const l of driverLines) allLines.add(l);
+      const picked = pickDriverLine(drv.id, 'kill');
+      expect(picked.text.length).toBeGreaterThan(5);
+      expect(picked.duration).toBeGreaterThanOrEqual(2.0);
+    }
+    expect(allLines.size).toBeGreaterThanOrEqual(180);
   });
 });

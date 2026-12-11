@@ -11,7 +11,6 @@ import {
   nightGlow,
   registerNightReactive,
   setShadows,
-  shadowBlob,
   std,
 } from './materials';
 import { PropModel, realisticAssets } from './realisticAssets';
@@ -140,16 +139,29 @@ function surfaceMat(kind: Surface): THREE.MeshStandardMaterial {
     const pbr = realisticAssets.bundle.pbr;
     const src =
       kind === 'asphalt' ? pbr.asphalt : kind === 'grass' ? pbr.grass : kind === 'cobble' ? pbr.cobble : kind === 'industrial' ? pbr.concrete : pbr.concrete;
-    const tint = kind === 'tiles' ? 0x9aa4b2 : kind === 'industrial' ? 0x8c8f93 : kind === 'roof' ? 0x6b7078 : kind === 'sidewalk' ? 0xc4c7cc : 0xffffff;
+    const tint =
+      kind === 'asphalt'
+        ? 0x62666e
+        : kind === 'tiles'
+          ? 0x565c68
+          : kind === 'industrial'
+            ? 0x52565e
+            : kind === 'roof'
+              ? 0x383c44
+              : kind === 'sidewalk'
+                ? 0x60646c
+                : kind === 'grass'
+                  ? 0x556448
+                  : 0x666058;
     m = new THREE.MeshStandardMaterial({
       color: tint,
       map: src.map ?? undefined,
       normalMap: src.normal ?? undefined,
-      normalScale: new THREE.Vector2(kind === 'asphalt' ? 0.9 : 0.7, kind === 'asphalt' ? 0.9 : 0.7),
-      roughness: kind === 'asphalt' ? 0.88 : kind === 'grass' ? 0.95 : 0.82,
-      metalness: 0.02,
+      normalScale: new THREE.Vector2(kind === 'asphalt' ? 1.0 : 0.8, kind === 'asphalt' ? 1.0 : 0.8),
+      roughness: kind === 'asphalt' ? 0.72 : kind === 'grass' ? 0.94 : 0.8,
+      metalness: kind === 'asphalt' ? 0.08 : 0.03,
     });
-    if (!src.map) m.color.set(kind === 'asphalt' ? 0x2b2f36 : kind === 'grass' ? 0x3e6b36 : 0x9a9ea5);
+    if (!src.map) m.color.set(kind === 'asphalt' ? 0x1d2026 : kind === 'grass' ? 0x2a3822 : 0x454952);
   }
   surfaceCache.set(key, m);
   applyWetness(m, kind);
@@ -158,10 +170,10 @@ function surfaceMat(kind: Surface): THREE.MeshStandardMaterial {
 
 function applyWetness(m: THREE.MeshStandardMaterial, kind: Surface) {
   if (isPixel()) return;
-  const base = kind === 'asphalt' ? 0.88 : kind === 'grass' ? 0.95 : 0.82;
-  m.roughness = THREE.MathUtils.lerp(base, kind === 'grass' ? 0.7 : 0.22, wetness);
-  m.envMapIntensity = 1 + wetness * 1.6;
-  if (kind === 'asphalt') m.color.setScalar(1 - wetness * 0.35);
+  const base = kind === 'asphalt' ? 0.72 : kind === 'grass' ? 0.94 : 0.8;
+  m.roughness = THREE.MathUtils.lerp(base, kind === 'grass' ? 0.65 : 0.18, wetness);
+  m.envMapIntensity = 0.75 + wetness * 1.3;
+  if (kind === 'asphalt') m.color.setHex(0x62666e).multiplyScalar(1 - wetness * 0.35);
 }
 
 /** 0 = dry, 1 = soaking wet (rainy night): glossy, reflective asphalt. */
@@ -531,16 +543,16 @@ function buildBarn(g: THREE.Group, w: number, h: number, d: number) {
   const wallH = h * 0.65;
   const roofH = h * 0.45;
   const parts: Part[] = [
-    [bx(w, wallH, d, 0, 0, 0), 0x8f1d1d],
-    [bx(2.2, wallH, 2.2, -w / 2, 0, -d / 2), 0xf1ede4],
-    [bx(2.2, wallH, 2.2, w / 2, 0, -d / 2), 0xf1ede4],
-    [bx(2.2, wallH, 2.2, -w / 2, 0, d / 2), 0xf1ede4],
-    [bx(2.2, wallH, 2.2, w / 2, 0, d / 2), 0xf1ede4],
-    [bx(w * 0.36, wallH * 0.72, 1.2, 0, 0, d / 2 + 0.5), 0x6b1414],
-    [bx(w * 0.38, 1.4, 1.6, 0, wallH * 0.72, d / 2 + 0.5), 0xf1ede4],
-    [bx(1.4, wallH * 0.72, 1.6, -w * 0.18, 0, d / 2 + 0.5), 0xf1ede4],
-    [bx(1.4, wallH * 0.72, 1.6, w * 0.18, 0, d / 2 + 0.5), 0xf1ede4],
-    [bx(1.4, wallH * 0.72, 1.6, 0, 0, d / 2 + 0.5), 0xf1ede4],
+    [bx(w, wallH, d, 0, 0, 0), 0x5c1515],
+    [bx(2.2, wallH, 2.2, -w / 2, 0, -d / 2), 0x7d7466],
+    [bx(2.2, wallH, 2.2, w / 2, 0, -d / 2), 0x7d7466],
+    [bx(2.2, wallH, 2.2, -w / 2, 0, d / 2), 0x7d7466],
+    [bx(2.2, wallH, 2.2, w / 2, 0, d / 2), 0x7d7466],
+    [bx(w * 0.36, wallH * 0.72, 1.2, 0, 0, d / 2 + 0.5), 0x3d0d0d],
+    [bx(w * 0.38, 1.4, 1.6, 0, wallH * 0.72, d / 2 + 0.5), 0x7d7466],
+    [bx(1.4, wallH * 0.72, 1.6, -w * 0.18, 0, d / 2 + 0.5), 0x7d7466],
+    [bx(1.4, wallH * 0.72, 1.6, w * 0.18, 0, d / 2 + 0.5), 0x7d7466],
+    [bx(1.4, wallH * 0.72, 1.6, 0, 0, d / 2 + 0.5), 0x7d7466],
   ];
   const roofShape = new THREE.Shape();
   roofShape.moveTo(-w / 2 - 3, wallH);
@@ -628,14 +640,14 @@ function buildGasStation(g: THREE.Group, w: number, h: number, d: number) {
   const canopyZ = d / 2 + 26;
   const canopy = new THREE.Mesh(
     merge([
-      [bx(w + 22, 4.6, 46, 0, 24, canopyZ), 0xf3f4f6],
-      [bx(3.2, 24, 3.2, -w * 0.38, 0, canopyZ + 12), 0xd1d5db],
-      [bx(3.2, 24, 3.2, w * 0.38, 0, canopyZ + 12), 0xd1d5db],
-      [bx(3.2, 24, 3.2, -w * 0.38, 0, canopyZ - 12), 0xd1d5db],
-      [bx(3.2, 24, 3.2, w * 0.38, 0, canopyZ - 12), 0xd1d5db],
-      [bx(w + 6, 2, d + 6, 0, h, 0), 0x2d3139],
+      [bx(w + 22, 4.6, 46, 0, 24, canopyZ), 0x3b4048],
+      [bx(3.2, 24, 3.2, -w * 0.38, 0, canopyZ + 12), 0x2d3238],
+      [bx(3.2, 24, 3.2, w * 0.38, 0, canopyZ + 12), 0x2d3238],
+      [bx(3.2, 24, 3.2, -w * 0.38, 0, canopyZ - 12), 0x2d3238],
+      [bx(3.2, 24, 3.2, w * 0.38, 0, canopyZ - 12), 0x2d3238],
+      [bx(w + 6, 2, d + 6, 0, h, 0), 0x22262d],
     ]),
-    vcMat(0.5, 0.25, 'gas')
+    vcMat(0.62, 0.3, 'gas')
   );
   g.add(canopy);
   // Neon trim band + under-canopy downlights
@@ -728,7 +740,7 @@ function treeGeo(kind: 'oak' | 'pine', variant: number): THREE.BufferGeometry {
   return cachedGeo(`tree_${kind}_${variant}_${isPixel()}`, () => {
     const det = isPixel() ? 0 : 1;
     const parts: Part[] = [];
-    const leafCols = kind === 'pine' ? [0x1f4d2b, 0x24563a, 0x2b6140] : [0x2f6b2a, 0x3d7d33, 0x4a8a3a, 0x356f2e];
+    const leafCols = kind === 'pine' ? [0x142b1c, 0x1a3322, 0x1e3826] : [0x21361c, 0x2d3d1f, 0x3b3520, 0x24331d];
     if (kind === 'pine') {
       parts.push([cyl(1.0, 1.7, 12, 8), 0x4a3221]);
       for (let i = 0; i < 4; i++) {
@@ -766,13 +778,9 @@ export function buildTreeMesh(x: number, y: number, kind: 'oak' | 'pine', scale 
   const g = new THREE.Group();
   const variant = Math.abs(Math.floor(x * 7 + y * 3)) % 3;
   const m = new THREE.Mesh(treeGeo(kind, variant), vcMat(0.9, 0, 'tree'));
-  m.castShadow = true;
+  m.castShadow = false;
   m.receiveShadow = true;
   g.add(m);
-  const blob = new THREE.Mesh(UNIT_PLANE(), shadowBlob(0.35));
-  blob.scale.set(20, 1, 20);
-  blob.position.y = 0.1;
-  g.add(blob);
   g.scale.setScalar(scale);
   g.rotation.y = (variant * Math.PI) / 3;
   g.position.set(x, groundY, y);
@@ -799,31 +807,17 @@ function lampGeo() {
 export function buildStreetLampMesh(x: number, y: number, rot: number, groundY = 0): THREE.Group {
   const g = new THREE.Group();
   const pole = new THREE.Mesh(lampGeo(), vcMat(0.45, 0.6, 'lamp'));
-  pole.castShadow = true;
+  pole.castShadow = false;
   g.add(pole);
-  const bulb = new THREE.Mesh(cachedGeo('lamp_bulb', () => new THREE.BoxGeometry(4.2, 0.4, 1.9).translate(8.6, 29.9, 0)), nightGlow(0xffd79a, 0.6, 5.0, 'lampbulb'));
+  const bulb = new THREE.Mesh(cachedGeo('lamp_bulb', () => new THREE.BoxGeometry(4.2, 0.4, 1.9).translate(8.6, 29.9, 0)), nightGlow(0xffb86c, 0.7, 4.4, 'lampbulb'));
   g.add(bulb);
-  if (!isPixel()) {
-    const beamMat = additive(getBeamTexture(), 0xffcf8a, 0.1, 'lampbeam');
-    if (!(beamMat as unknown as { _reg?: boolean })._reg) {
-      registerNightReactive(beamMat, 'opacity', 0.0, 0.11);
-      (beamMat as unknown as { _reg?: boolean })._reg = true;
-    }
-    const beam = new THREE.Mesh(
-      cachedGeo('lamp_beam', () => new THREE.CylinderGeometry(1.2, 13, 29, 16, 1, true).translate(0, 14.5, 0)),
-      beamMat
-    );
-    beam.position.set(8.6, 0.4, 0);
-    beam.renderOrder = 13;
-    g.add(beam);
-  }
-  const poolMat = additive(getLightPoolTexture(), 0xffc982, 0.5, 'lamppool');
+  const poolMat = additive(getLightPoolTexture(), 0xffad60, 0.42, 'lamppool');
   if (!(poolMat as unknown as { _reg?: boolean })._reg) {
-    registerNightReactive(poolMat, 'opacity', 0.0, 0.5);
+    registerNightReactive(poolMat, 'opacity', 0.05, 0.48);
     (poolMat as unknown as { _reg?: boolean })._reg = true;
   }
   const pool = new THREE.Mesh(UNIT_PLANE(), poolMat);
-  pool.scale.set(44, 1, 44);
+  pool.scale.set(40, 1, 40);
   pool.position.set(8.6, 0.14, 0);
   pool.renderOrder = 3;
   g.add(pool);
@@ -1072,9 +1066,9 @@ function getRampMat(): THREE.MeshStandardMaterial {
     const s = isPixel() ? 64 : 256;
     c.width = c.height = s;
     const ctx = c.getContext('2d')!;
-    ctx.fillStyle = '#f2b705';
+    ctx.fillStyle = '#b58410';
     ctx.fillRect(0, 0, s, s);
-    ctx.fillStyle = '#16181c';
+    ctx.fillStyle = '#141518';
     const k = s / 64;
     for (let i = -64; i < 128; i += 16) {
       ctx.beginPath();
@@ -1123,10 +1117,10 @@ export function buildRampMesh(x: number, y: number, angle: number): THREE.Group 
     ),
     vcMat(0.45, 0.65, 'rampframe')
   );
-  // Glowing cyan launch crest pad on the 4-way peak
+  // Glowing crimson horror launch crest pad on the 4-way peak
   const crestGlow = new THREE.Mesh(
     cachedGeo('ramp_4way_crest', () => bx(RAMP_CREST * 2 - 0.6, 0.4, RAMP_CREST * 2 - 0.6, 0, RAMP_H - 0.05, 0)),
-    nightGlow(0x22d3ee, 1.0, 3.2, 'rampcrest')
+    nightGlow(0xdc2626, 1.2, 3.4, 'rampcrest')
   );
   g.add(deck, skirt, crestGlow);
   setShadows(g, true, true);
@@ -1217,19 +1211,25 @@ export function buildMedkitMesh(x: number, y: number): THREE.Group {
   const g = new THREE.Group();
   const inner = new THREE.Group();
   const box = new THREE.Mesh(
-    cachedGeo('medkit', () => merge([[bx(9, 6.4, 9, 0, 3.6, 0), 0xf8fafc], [bx(9.2, 1, 9.2, 0, 3.4, 0), 0xd1d5db]])),
-    vcMat(0.35, 0.1, 'medkit')
+    cachedGeo('medkit', () => merge([[bx(9.5, 6.2, 9.5, 0, 3.2, 0), 0x1a2620], [bx(9.8, 1.1, 9.8, 0, 3.0, 0), 0x0e1612]])),
+    vcMat(0.42, 0.35, 'medkit')
   );
   const cross = new THREE.Mesh(
-    cachedGeo('medcross', () => mergeGeometries([new THREE.BoxGeometry(6, 6.6, 2.2).translate(0, 6.8, 0), new THREE.BoxGeometry(2.2, 6.6, 6).translate(0, 6.8, 0)], false)!),
-    glow(0x22e06a, 2.6, 'medcross')
+    cachedGeo('medcross', () => mergeGeometries([new THREE.BoxGeometry(7.8, 7.8, 2.4).translate(0, 8.2, 0), new THREE.BoxGeometry(2.4, 7.8, 7.8).translate(0, 8.2, 0)], false)!),
+    glow(0x22ff7a, 3.2, 'medcross')
   );
   inner.add(box, cross);
-  const halo = new THREE.Mesh(UNIT_PLANE(), additive(getLightPoolTexture(), 0x22e06a, 0.7, 'medhalo'));
-  halo.scale.set(30, 1, 30);
-  halo.position.y = 0.5;
+  // Crisp glowing emerald ground repair pad ring + soft green road glow (no solid spike!)
+  const padRing = new THREE.Mesh(
+    cachedGeo('med_ring', () => new THREE.RingGeometry(10.5, 14.0, 24).rotateX(-Math.PI / 2)),
+    glow(0x22c55e, 2.4, 'medring')
+  );
+  padRing.position.y = 0.52;
+  const halo = new THREE.Mesh(UNIT_PLANE(), additive(getLightPoolTexture(), 0x22e06a, 0.9, 'medhalo'));
+  halo.scale.set(38, 1, 38);
+  halo.position.y = 0.42;
   halo.renderOrder = 3;
-  g.add(inner, halo);
+  g.add(inner, padRing, halo);
   inner.name = 'spin';
   g.position.set(x, 0, y);
   return g;
@@ -1251,22 +1251,23 @@ export function buildCoinMesh(x: number, y: number): THREE.Mesh {
 
 export function buildFountainMesh(x: number, y: number, groundY = 0): THREE.Group {
   const g = new THREE.Group();
+  // Real PBR weathered concrete fountain (never flat untextured white stone!)
   const stone = new THREE.Mesh(
-    cachedGeo(`fountain_${isPixel()}`, () =>
+    cachedGeo(`fountain_pbr`, () =>
       merge([
-        [cyl(21, 23, 4.2, 28), 0xa7a29a],
-        [cyl(3.4, 4.6, 11, 16), 0x9b968d],
-        [cyl(8.6, 3.2, 2.4, 20, 0, 10.5), 0xa7a29a],
-        [cyl(1.4, 2.2, 5, 10, 0, 12.9), 0x9b968d],
+        [cyl(21, 23, 4.2, 28), 0x7a7670],
+        [cyl(3.4, 4.6, 11, 16), 0x6b6761],
+        [cyl(8.6, 3.2, 2.4, 20, 0, 10.5), 0x75706a],
+        [cyl(1.4, 2.2, 5, 10, 0, 12.9), 0x66625c],
       ])
     ),
-    vcMat(0.85, 0.02, 'fountain')
+    surfaceMat('industrial')
   );
   stone.castShadow = true;
   stone.receiveShadow = true;
   const water = new THREE.Mesh(
     cachedGeo('fountain_water', () => new THREE.CylinderGeometry(19.2, 19.2, 0.3, 28).translate(0, 3.6, 0)),
-    std(0x1f5f7a, 0.05, 0.3, { transparent: true, opacity: 0.85, emissive: 0x0a3a55, emissiveIntensity: 0.6 }, 'water')
+    std(0x2b1014, 0.08, 0.25, { transparent: true, opacity: 0.88, emissive: 0x3b070a, emissiveIntensity: 0.45 }, 'water')
   );
   g.add(stone, water);
   g.position.set(x, groundY, y);
@@ -1338,14 +1339,5 @@ export function buildCheckpointGate(): CheckpointRig {
 }
 
 export function buildSkyBirds(): THREE.Group | null {
-  if (isPixel()) return null;
-  const flock = new THREE.Group();
-  for (let i = 0; i < 5; i++) {
-    const s = realisticAssets.createStork();
-    if (!s) return null;
-    s.object.position.set(Math.cos(i * 1.3) * 30, 210 + i * 8, Math.sin(i * 1.3) * 30);
-    s.object.userData.mixer = s.mixer;
-    flock.add(s.object);
-  }
-  return flock;
+  return null;
 }
