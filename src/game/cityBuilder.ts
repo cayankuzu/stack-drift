@@ -31,7 +31,21 @@ import {
   STOREFRONT_H,
   TexStyle,
 } from './textures';
-import { BLOCK_SIZE, BuildingRect, DistrictType, HALF_ROAD, KERB_H, SmashPropKind } from './worldGen';
+import {
+  BLOCK_SIZE,
+  BuildingRect,
+  DistrictType,
+  getTerrainHeight,
+  getTerrainSlope,
+  groundHeightAt,
+  HALF_ROAD,
+  KERB_H,
+  RAMP_CREST,
+  RAMP_H,
+  RAMP_HL,
+  RAMP_HW,
+  SmashPropKind,
+} from './worldGen';
 
 const texStyle = (): TexStyle => (isPixel() ? 'pixel' : 'realistic');
 
@@ -159,16 +173,6 @@ export function setWetness(w: number) {
   }
 }
 
-function surfaceGeo(w: number, d: number, tile: number, key: string) {
-  return cachedGeo(`surf_${key}_${w}_${d}_${tile}`, () => {
-    const g = new THREE.PlaneGeometry(w, d);
-    g.rotateX(-Math.PI / 2);
-    const uv = g.attributes.uv as THREE.BufferAttribute;
-    for (let i = 0; i < uv.count; i++) uv.setXY(i, (uv.getX(i) * w) / tile, (uv.getY(i) * d) / tile);
-    return g;
-  });
-}
-
 let markingMat: THREE.MeshStandardMaterial | null = null;
 let markingStyle = '';
 function getMarkingMat() {
@@ -187,82 +191,107 @@ function getMarkingMat() {
   return markingMat;
 }
 
+/** Creates a terrain-displaced horizontal surface mesh centered at (centerX, centerZ) in world coords. */
+function makeTerrainPlane(
+  w: number,
+  d: number,
+  segs: number,
+  tile: number,
+  centerX: number,
+  centerZ: number,
+  yOffset: number
+): THREE.BufferGeometry {
+  const g = new THREE.PlaneGeometry(w, d, segs, segs);
+  g.rotateX(-Math.PI / 2);
+  const pos = g.attributes.position as THREE.BufferAttribute;
+  const uv = g.attributes.uv as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const lx = pos.getX(i);
+    const lz = pos.getZ(i);
+    const wx = centerX + lx;
+    const wz = centerZ + lz;
+    pos.setY(i, getTerrainHeight(wx, wz) + yOffset);
+    if (tile > 0) uv.setXY(i, (uv.getX(i) * w) / tile, (uv.getY(i) * d) / tile);
+  }
+  pos.needsUpdate = true;
+  uv.needsUpdate = true;
+  g.computeVertexNormals();
+  return g;
+}
+
+/** Builds a raised sidewalk slab whose top hugs the rolling hills at +KERB_H and whose 4 sides reach down into the road. */
+function makeTerrainSidewalk(inner: number, segs: number, centerX: number, centerZ: number): THREE.BufferGeometry {
+  const top = makeTerrainPlane(inner, inner, segs, 36, centerX, centerZ, KERB_H);
+  const half = inner / 2;
+  const step = inner / segs;
+  const wallPos: number[] = [];
+  const wallUv: number[] = [];
+  const addSkirtStrip = (x0: number, z0: number, x1: number, z1: number, u0: number, u1: number) => {
+    const h0 = getTerrainHeight(centerX + x0, centerZ + z0);
+    const h1 = getTerrainHeight(centerX + x1, centerZ + z1);
+    const y0Top = h0 + KERB_H;
+    const y1Top = h1 + KERB_H;
+    const y0Bot = h0 - 3.5;
+    const y1Bot = h1 - 3.5;
+    wallPos.push(x0, y0Top, z0, x0, y0Bot, z0, x1, y1Top, z1, x1, y1Top, z1, x0, y0Bot, z0, x1, y1Bot, z1);
+    wallUv.push(u0, 1, u0, 0, u1, 1, u1, 1, u0, 0, u1, 0);
+  };
+  for (let i = 0; i < segs; i++) {
+    const a = -half + i * step;
+    const b = a + step;
+    const u0 = (i / segs) * (inner / 36);
+    const u1 = ((i + 1) / segs) * (inner / 36);
+    addSkirtStrip(a, half, b, half, u0, u1);
+    addSkirtStrip(b, -half, a, -half, u0, u1);
+    addSkirtStrip(half, b, half, a, u0, u1);
+    addSkirtStrip(-half, a, -half, b, u0, u1);
+  }
+  const skirt = new THREE.BufferGeometry();
+  skirt.setAttribute('position', new THREE.Float32BufferAttribute(wallPos, 3));
+  skirt.setAttribute('uv', new THREE.Float32BufferAttribute(wallUv, 2));
+  skirt.computeVertexNormals();
+  return mergeGeometries([nonIndexed(top), skirt], false)!;
+}
+
 export function buildDistrictGroundBlock(district: DistrictType, cx: number, cy: number): THREE.Group {
   const g = new THREE.Group();
-  g.position.set(cx * BLOCK_SIZE + BLOCK_SIZE / 2, 0, cy * BLOCK_SIZE + BLOCK_SIZE / 2);
-  const pixel = isPixel();
+  const centerX = cx * BLOCK_SIZE + BLOCK_SIZE / 2;
+  const centerZ = cy * BLOCK_SIZE + BLOCK_SIZE / 2;
+  g.position.set(centerX, 0, centerZ);
 
-  const road = new THREE.Mesh(surfaceGeo(BLOCK_SIZE, BLOCK_SIZE, pixel ? 16 : 40, 'road'), surfaceMat('asphalt'));
+  const road = new THREE.Mesh(makeTerrainPlane(BLOCK_SIZE, BLOCK_SIZE, 16, 40, centerX, centerZ, 0), surfaceMat('asphalt'));
   road.receiveShadow = true;
   g.add(road);
 
-  const marks = new THREE.Mesh(cachedGeo('marks_plane', () => new THREE.PlaneGeometry(BLOCK_SIZE, BLOCK_SIZE).rotateX(-Math.PI / 2)), getMarkingMat());
-  marks.position.y = 0.06;
+  const marks = new THREE.Mesh(makeTerrainPlane(BLOCK_SIZE, BLOCK_SIZE, 16, 0, centerX, centerZ, 0.14), getMarkingMat());
   marks.receiveShadow = true;
   marks.renderOrder = 1;
   g.add(marks);
 
   const inner = BLOCK_SIZE - HALF_ROAD * 2;
-  // Raised kerb + sidewalk slab
-  const swGeo = cachedGeo(`sidewalk_${inner}`, () => {
-    const b = worldUVBox(inner, KERB_H, inner, 36, 36, 36);
-    b.translate(0, KERB_H / 2, 0);
-    return b;
-  });
-  const sidewalk = new THREE.Mesh(swGeo, surfaceMat('sidewalk'));
+  const sidewalk = new THREE.Mesh(
+    makeTerrainSidewalk(inner, 10, centerX, centerZ),
+    surfaceMat(district === 'farm' ? 'grass' : 'sidewalk')
+  );
   sidewalk.receiveShadow = true;
   g.add(sidewalk);
-  // Kerb stone edge (lighter granite band)
-  const kerbGeo = cachedGeo(`kerb_${inner}`, () => {
-    const t = 1.6;
-    return merge([
-      [bx(inner + 0.4, KERB_H + 0.05, t, 0, 0, inner / 2 - t / 2), 0xb9bcc0],
-      [bx(inner + 0.4, KERB_H + 0.05, t, 0, 0, -inner / 2 + t / 2), 0xb9bcc0],
-      [bx(t, KERB_H + 0.05, inner + 0.4, inner / 2 - t / 2, 0, 0), 0xb9bcc0],
-      [bx(t, KERB_H + 0.05, inner + 0.4, -inner / 2 + t / 2, 0, 0), 0xb9bcc0],
-    ]);
-  });
-  const kerb = new THREE.Mesh(kerbGeo, vcMat(0.75, 0.02, 'kerb'));
-  kerb.receiveShadow = true;
-  g.add(kerb);
 
-  const plazaW = inner - 30;
+  const plazaW = inner - 26;
   const plazaKind: Surface | null =
-    district === 'park' ? 'grass' : district === 'bazaar' ? 'cobble' : district === 'industrial' ? 'industrial' : 'tiles';
+    district === 'farm'
+      ? 'grass'
+      : district === 'plaza'
+        ? 'cobble'
+        : district === 'industrial' || district === 'overpass'
+          ? 'industrial'
+          : 'tiles';
   if (plazaKind) {
-    const plaza = new THREE.Mesh(surfaceGeo(plazaW, plazaW, plazaKind === 'grass' ? 30 : 24, `plaza${plazaKind}`), surfaceMat(plazaKind));
-    plaza.position.y = KERB_H + 0.05;
+    const plaza = new THREE.Mesh(
+      makeTerrainPlane(plazaW, plazaW, 10, plazaKind === 'grass' ? 30 : 24, centerX, centerZ, KERB_H + 0.12),
+      surfaceMat(plazaKind)
+    );
     plaza.receiveShadow = true;
     g.add(plaza);
-  }
-  if (district === 'park') {
-    // Stone cross paths over the lawn
-    const pathGeo = cachedGeo(`parkpath_${plazaW}`, () => {
-      const a = new THREE.PlaneGeometry(14, plazaW).rotateX(-Math.PI / 2);
-      const b = new THREE.PlaneGeometry(plazaW, 14).rotateX(-Math.PI / 2);
-      return mergeGeometries([a, b], false)!;
-    });
-    const path = new THREE.Mesh(pathGeo, surfaceMat('sidewalk'));
-    path.position.y = KERB_H + 0.1;
-    path.receiveShadow = true;
-    g.add(path);
-  }
-  if (district === 'industrial') {
-    const hz = new THREE.Mesh(
-      cachedGeo(`hazard_${plazaW}`, () => {
-        const t = 2.2;
-        const s = plazaW - 10;
-        return merge([
-          [new THREE.BoxGeometry(s, 0.1, t).translate(0, 0, s / 2), 0xd4a017],
-          [new THREE.BoxGeometry(s, 0.1, t).translate(0, 0, -s / 2), 0xd4a017],
-          [new THREE.BoxGeometry(t, 0.1, s).translate(s / 2, 0, 0), 0xd4a017],
-          [new THREE.BoxGeometry(t, 0.1, s).translate(-s / 2, 0, 0), 0xd4a017],
-        ]);
-      }),
-      vcMat(0.6, 0, 'hazard')
-    );
-    hz.position.y = KERB_H + 0.12;
-    g.add(hz);
   }
   return g;
 }
@@ -312,8 +341,8 @@ function facadeMat(kind: FacadeKind, variant: number): THREE.MeshStandardMateria
 }
 
 function facadeFor(b: BuildingRect): FacadeKind {
-  if (b.district === 'industrial') return 'warehouse';
-  if (b.district === 'bazaar') return b.variant % 2 === 0 ? 'brick' : 'apartment';
+  if (b.district === 'industrial' || b.district === 'overpass') return 'warehouse';
+  if (b.district === 'plaza') return b.variant % 2 === 0 ? 'brick' : 'apartment';
   if (b.district === 'neonstrip') return b.variant % 2 === 1 ? 'neon' : 'glass';
   return (['glass', 'office', 'glass', 'neon'] as FacadeKind[])[b.variant % 4];
 }
@@ -329,7 +358,20 @@ export function buildBuildingMesh(b: BuildingRect): THREE.Group {
   const h = b.height;
   const rnd = mulberry32(Math.floor(b.x * 13 + b.y * 7));
 
-  if (b.isContainer) {
+  // Solid concrete hillside foundation plinth so buildings never float on steep terrain slopes
+  const plinth = new THREE.Mesh(
+    cachedGeo(`plinth_${w}_${d}`, () => bx(w + 2.4, 28, d + 2.4, 0, -27.5, 0)),
+    std(0x40444b, 0.92, 0.04, {}, 'plinth')
+  );
+  g.add(plinth);
+
+  if (b.isBarn) {
+    buildBarn(g, w, h, d);
+  } else if (b.isSilo) {
+    buildSilo(g, b.halfW, h);
+  } else if (b.isOverpassPillar) {
+    buildOverpassPillar(g, w, h, d);
+  } else if (b.isContainer) {
     buildContainer(g, w, h, d, b.containerColor ?? 0xb91c1c);
   } else if (b.isGasStation) {
     buildGasStation(g, w, h, d);
@@ -481,8 +523,58 @@ export function buildBuildingMesh(b: BuildingRect): THREE.Group {
   }
 
   setShadows(g, true, true);
-  g.position.set(b.x, 0, b.y);
+  g.position.set(b.x, groundHeightAt(b.x, b.y), b.y);
   return g;
+}
+
+function buildBarn(g: THREE.Group, w: number, h: number, d: number) {
+  const wallH = h * 0.65;
+  const roofH = h * 0.45;
+  const parts: Part[] = [
+    [bx(w, wallH, d, 0, 0, 0), 0x8f1d1d],
+    [bx(2.2, wallH, 2.2, -w / 2, 0, -d / 2), 0xf1ede4],
+    [bx(2.2, wallH, 2.2, w / 2, 0, -d / 2), 0xf1ede4],
+    [bx(2.2, wallH, 2.2, -w / 2, 0, d / 2), 0xf1ede4],
+    [bx(2.2, wallH, 2.2, w / 2, 0, d / 2), 0xf1ede4],
+    [bx(w * 0.36, wallH * 0.72, 1.2, 0, 0, d / 2 + 0.5), 0x6b1414],
+    [bx(w * 0.38, 1.4, 1.6, 0, wallH * 0.72, d / 2 + 0.5), 0xf1ede4],
+    [bx(1.4, wallH * 0.72, 1.6, -w * 0.18, 0, d / 2 + 0.5), 0xf1ede4],
+    [bx(1.4, wallH * 0.72, 1.6, w * 0.18, 0, d / 2 + 0.5), 0xf1ede4],
+    [bx(1.4, wallH * 0.72, 1.6, 0, 0, d / 2 + 0.5), 0xf1ede4],
+  ];
+  const roofShape = new THREE.Shape();
+  roofShape.moveTo(-w / 2 - 3, wallH);
+  roofShape.lineTo(0, wallH + roofH);
+  roofShape.lineTo(w / 2 + 3, wallH);
+  roofShape.closePath();
+  const roofGeo = new THREE.ExtrudeGeometry(roofShape, { depth: d + 4, bevelEnabled: false }).translate(0, 0, -(d + 4) / 2);
+  parts.push([roofGeo, 0x3b3532]);
+  g.add(new THREE.Mesh(merge(parts), vcMat(0.84, 0.1, 'barn')));
+}
+
+function buildSilo(g: THREE.Group, r: number, h: number) {
+  const parts: Part[] = [
+    [cyl(r, r * 1.04, h * 0.85, 18), 0xa8b0b8],
+    [cyl(r * 1.03, r * 1.03, 0.9, 18, 0, h * 0.2), 0x646b73],
+    [cyl(r * 1.03, r * 1.03, 0.9, 18, 0, h * 0.45), 0x646b73],
+    [cyl(r * 1.03, r * 1.03, 0.9, 18, 0, h * 0.7), 0x646b73],
+    [new THREE.SphereGeometry(r, 16, 10, 0, Math.PI * 2, 0, Math.PI / 2).translate(0, h * 0.85, 0), 0x7f8892],
+    [bx(2.2, h * 0.82, 1.4, r + 0.5, 0, 0), 0x373c42],
+  ];
+  g.add(new THREE.Mesh(merge(parts), vcMat(0.5, 0.55, 'silo')));
+}
+
+function buildOverpassPillar(g: THREE.Group, w: number, h: number, d: number) {
+  const parts: Part[] = [
+    [bx(w * 0.65, h, d * 0.65, 0, 0, 0), 0x868a90],
+    [bx(w * 1.25, 8, d * 1.25, 0, h - 8, 0), 0x6c7178],
+    [bx(w * 1.35, 3, d * 1.35, 0, h, 0), 0x3c4148],
+    [bx(w * 0.7, 6, d * 0.7, 0, 2, 0), 0xeab308],
+  ];
+  g.add(new THREE.Mesh(merge(parts), vcMat(0.85, 0.15, 'overpass')));
+  const sign = new THREE.Mesh(cachedGeo('hw_sign', () => new THREE.PlaneGeometry(34, 8.5)), signMat('OTOYOL', '#22d3ee', 1.1, 2.8));
+  sign.position.set(0, h - 3, d * 0.65 + 1.2);
+  g.add(sign);
 }
 
 function awningMat(col: number) {
@@ -607,7 +699,7 @@ export function buildRubbleMesh(b: BuildingRect): THREE.Group {
   m.castShadow = true;
   m.receiveShadow = true;
   g.add(m);
-  g.position.set(b.x, 0, b.y);
+  g.position.set(b.x, groundHeightAt(b.x, b.y), b.y);
   return g;
 }
 
@@ -904,6 +996,18 @@ function propGeo(kind: SmashPropKind, accent: number): THREE.BufferGeometry {
       case 'cement_bag':
         p.push([bx(3.4, 0.9, 2.2), 0xb8b1a2]);
         break;
+      case 'fence':
+        for (const sx of [-18, 0, 18]) p.push([bx(1.4, 8.5, 1.4, sx, 0, 0), 0x6b4a2b]);
+        p.push([bx(40, 1.2, 0.8, 0, 3.0, 0), 0x8c6239]);
+        p.push([bx(40, 1.2, 0.8, 0, 6.4, 0), 0x8c6239]);
+        break;
+      case 'hay_bale': {
+        const bale = new THREE.CylinderGeometry(4.4, 4.4, 7.2, 14);
+        bale.rotateZ(Math.PI / 2);
+        bale.translate(0, 4.4, 0);
+        p.push([bale, 0xd4a438]);
+        break;
+      }
       case 'bus_stop': {
         p.push([bx(22, 0.8, 10, 0, 16, 0), 0x2a2f36]);
         for (const sx of [-10, 10]) p.push([bx(0.8, 16, 0.8, sx, 0, -4), 0x3a3f46]);
@@ -993,34 +1097,48 @@ function getRampMat(): THREE.MeshStandardMaterial {
 
 export function buildRampMesh(x: number, y: number, angle: number): THREE.Group {
   const g = new THREE.Group();
+  // 4-SIDED SYMMETRIC PYRAMID-TABLETOP LAUNCH RAMP: driveable smoothly up & off from ALL 4 sides (+X, -X, +Z, -Z)!
   const deck = new THREE.Mesh(
-    cachedGeo('ramp_wedge', () => {
-      const s = new THREE.Shape();
-      s.moveTo(-19, 0);
-      s.lineTo(19, 0);
-      s.lineTo(19, 10.5);
-      s.lineTo(17, 10.5);
-      s.closePath();
-      const e = new THREE.ExtrudeGeometry(s, { depth: 34, bevelEnabled: false });
-      e.translate(0, 0, -17);
-      return e;
+    cachedGeo('ramp_foursided_deck', () => {
+      const topR = RAMP_CREST * Math.SQRT2;
+      const botR = RAMP_HL * Math.SQRT2;
+      const pyr = new THREE.CylinderGeometry(topR, botR, RAMP_H, 4, 1);
+      pyr.rotateY(Math.PI / 4);
+      pyr.translate(0, RAMP_H / 2, 0);
+      return pyr;
     }),
     getRampMat()
   );
-  const frame = new THREE.Mesh(
-    cachedGeo('ramp_frame', () =>
+  const skirt = new THREE.Mesh(
+    cachedGeo('ramp_foursided_skirt', () =>
       merge([
-        [bx(2, 10.5, 35, 19, 0, 0), 0x2a2e34],
-        [bx(38, 0.8, 1.2, 0, 0, 17.4), 0x2a2e34],
-        [bx(38, 0.8, 1.2, 0, 0, -17.4), 0x2a2e34],
+        // Foundation base below ground so ramp sits flush on rolling hills
+        [bx(RAMP_HL * 2, 8, RAMP_HW * 2, 0, -8, 0), 0x262a31],
+        // 4 outer edge bumper strips
+        [bx(RAMP_HL * 2 + 0.6, 0.9, 1.4, 0, 0, RAMP_HW), 0x1a1e24],
+        [bx(RAMP_HL * 2 + 0.6, 0.9, 1.4, 0, 0, -RAMP_HW), 0x1a1e24],
+        [bx(1.4, 0.9, RAMP_HW * 2 + 0.6, RAMP_HL, 0, 0), 0x1a1e24],
+        [bx(1.4, 0.9, RAMP_HW * 2 + 0.6, -RAMP_HL, 0, 0), 0x1a1e24],
       ])
     ),
-    vcMat(0.5, 0.6, 'rampframe')
+    vcMat(0.45, 0.65, 'rampframe')
   );
-  g.add(deck, frame);
+  // Glowing cyan launch crest pad on the 4-way peak
+  const crestGlow = new THREE.Mesh(
+    cachedGeo('ramp_4way_crest', () => bx(RAMP_CREST * 2 - 0.6, 0.4, RAMP_CREST * 2 - 0.6, 0, RAMP_H - 0.05, 0)),
+    nightGlow(0x22d3ee, 1.0, 3.2, 'rampcrest')
+  );
+  g.add(deck, skirt, crestGlow);
   setShadows(g, true, true);
-  g.position.set(x, 0, y);
+  g.position.set(x, getTerrainHeight(x, y), y);
+  // Align ramp yaw & terrain slope pitch/roll smoothly
+  const { dhdx, dhdy } = getTerrainSlope(x, y);
+  const slopeAlong = dhdx * Math.cos(angle) + dhdy * Math.sin(angle);
+  const slopeAcross = -dhdx * Math.sin(angle) + dhdy * Math.cos(angle);
+  g.rotation.order = 'YXZ';
   g.rotation.y = -angle;
+  g.rotation.z = Math.atan(slopeAlong);
+  g.rotation.x = Math.atan(slopeAcross);
   return g;
 }
 

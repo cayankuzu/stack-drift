@@ -1,19 +1,17 @@
 export type CameraMode = 'isometric' | 'chase' | 'cockpit';
 export type ControlLayout = 'right-handed' | 'left-handed' | 'split';
-export type PixelQuality = 'retro' | 'high' | 'ultra';
-export type GraphicsStyle = 'pixel' | 'realistic';
-export type QualityPreset = 'low' | 'medium' | 'high' | 'ultra';
+export type QualityPreset = 'low' | 'medium' | 'high';
 export type Atmosphere = 'sunset' | 'neon' | 'rain' | 'fog';
 export type ViolenceLevel = 'extreme' | 'high' | 'arcade' | 'clean';
+export type TouchControlsMode = 'auto' | 'on' | 'off';
 
 export interface GameSettings {
-  graphicsStyle: GraphicsStyle;
   cameraMode: CameraMode;
   controlLayout: ControlLayout;
+  touchControls: TouchControlsMode;
   buttonScale: number; // 0.8 | 1.0 | 1.2 | 1.4
   bottomOffset: number; // 10..72 px
   buttonOpacity: number; // 0.45..0.95
-  pixelQuality: PixelQuality;
   qualityPreset: QualityPreset;
   shadows: boolean;
   hdrReflections: boolean;
@@ -21,6 +19,8 @@ export interface GameSettings {
   atmosphere: Atmosphere;
   violence: ViolenceLevel;
   muted: boolean;
+  /** Master volume 0..1. */
+  volume: number;
   /** 0 = pure simulation, 1 = full traction/stability assist. */
   drivingAssist: number;
   /** Automatic throttle (recommended on mobile/tablet; optional on desktop). */
@@ -33,9 +33,9 @@ export interface GameSettings {
   showFps: boolean;
 }
 
-/** Per-preset rendering budget. Everything heavy in the engine reads from here. */
+/** Per-preset rendering budget for the Realistic PBR Three.js engine. */
 export interface QualityProfile {
-  /** Max device-pixel-ratio used for the realistic renderer. */
+  /** Max device-pixel-ratio used for the renderer. */
   dpr: number;
   /** Streaming radius in city blocks: 1 → 3×3, 2 → 5×5. */
   gridRadius: number;
@@ -58,54 +58,42 @@ export const QUALITY_PROFILES: Record<QualityPreset, QualityProfile> = {
     gridRadius: 1,
     shadowMapSize: 0,
     softShadows: false,
-    particleLimit: 120,
-    envMapIntensity: 0.8,
+    particleLimit: 160,
+    envMapIntensity: 0.9,
     msaa: 0,
     rainDrops: 500,
-    animDistance: 260,
-    fogScale: 0.75,
+    animDistance: 320,
+    fogScale: 0.82,
   },
   medium: {
-    dpr: 1.0,
+    dpr: 1.1,
     gridRadius: 1,
     shadowMapSize: 1024,
     softShadows: false,
-    particleLimit: 180,
-    envMapIntensity: 1.0,
+    particleLimit: 240,
+    envMapIntensity: 1.1,
     msaa: 0,
-    rainDrops: 900,
-    animDistance: 340,
-    fogScale: 0.85,
+    rainDrops: 1000,
+    animDistance: 420,
+    fogScale: 0.92,
   },
   high: {
-    dpr: 1.25,
-    gridRadius: 2,
-    shadowMapSize: 1024,
-    softShadows: true,
-    particleLimit: 240,
-    envMapIntensity: 1.2,
-    msaa: 4,
-    rainDrops: 1400,
-    animDistance: 460,
-    fogScale: 1.0,
-  },
-  ultra: {
-    dpr: 1.5,
+    dpr: 1.4,
     gridRadius: 2,
     shadowMapSize: 2048,
     softShadows: true,
-    particleLimit: 320,
-    envMapIntensity: 1.4,
+    particleLimit: 340,
+    envMapIntensity: 1.35,
     msaa: 4,
-    rainDrops: 2200,
+    rainDrops: 1600,
     animDistance: 560,
-    fogScale: 1.1,
+    fogScale: 1.05,
   },
 };
 
-const SETTINGS_KEY = 'stack_drift_settings_v7';
+const SETTINGS_KEY = 'stack_drift_settings_v8';
 
-function isTouchDevice(): boolean {
+export function isTouchDevice(): boolean {
   if (typeof window === 'undefined') return false;
   return Boolean(window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0);
 }
@@ -121,20 +109,20 @@ function detectDefaultPreset(): QualityPreset {
 }
 
 export const DEFAULT_SETTINGS: GameSettings = {
-  graphicsStyle: 'realistic',
   cameraMode: 'chase',
   controlLayout: 'right-handed',
+  touchControls: 'auto',
   buttonScale: 1.0,
-  bottomOffset: 22,
-  buttonOpacity: 0.78,
-  pixelQuality: 'high',
+  bottomOffset: 20,
+  buttonOpacity: 0.8,
   qualityPreset: 'high',
   shadows: true,
   hdrReflections: true,
   bloom: true,
-  atmosphere: 'neon',
+  atmosphere: 'sunset',
   violence: 'extreme',
   muted: false,
+  volume: 0.85,
   drivingAssist: 0.6,
   autoGas: false,
   autoOptimize: true,
@@ -147,25 +135,26 @@ function pick<T extends string>(value: unknown, allowed: readonly T[], fallback:
 }
 
 function num(value: unknown, min: number, max: number, fallback: number): number {
-  return typeof value === 'number' && value >= min && value <= max ? value : fallback;
+  return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max ? value : fallback;
 }
 
 export function sanitizeSettings(p: Record<string, unknown>, base: GameSettings = DEFAULT_SETTINGS): GameSettings {
+  const rawPreset = p.qualityPreset === 'ultra' ? 'high' : p.qualityPreset;
   return {
-    graphicsStyle: pick(p.graphicsStyle, ['pixel', 'realistic'] as const, base.graphicsStyle),
     cameraMode: pick(p.cameraMode, ['isometric', 'chase', 'cockpit'] as const, base.cameraMode),
     controlLayout: pick(p.controlLayout, ['right-handed', 'left-handed', 'split'] as const, base.controlLayout),
+    touchControls: pick(p.touchControls, ['auto', 'on', 'off'] as const, base.touchControls),
     buttonScale: num(p.buttonScale, 0.75, 1.5, base.buttonScale),
     bottomOffset: num(p.bottomOffset, 8, 84, base.bottomOffset),
     buttonOpacity: num(p.buttonOpacity, 0.35, 1, base.buttonOpacity),
-    pixelQuality: pick(p.pixelQuality, ['retro', 'high', 'ultra'] as const, base.pixelQuality),
-    qualityPreset: pick(p.qualityPreset, ['low', 'medium', 'high', 'ultra'] as const, base.qualityPreset),
+    qualityPreset: pick(rawPreset, ['low', 'medium', 'high'] as const, base.qualityPreset),
     shadows: typeof p.shadows === 'boolean' ? p.shadows : base.shadows,
     hdrReflections: typeof p.hdrReflections === 'boolean' ? p.hdrReflections : base.hdrReflections,
     bloom: typeof p.bloom === 'boolean' ? p.bloom : base.bloom,
     atmosphere: pick(p.atmosphere, ['sunset', 'neon', 'rain', 'fog'] as const, base.atmosphere),
     violence: pick(p.violence, ['extreme', 'high', 'arcade', 'clean'] as const, base.violence),
     muted: typeof p.muted === 'boolean' ? p.muted : base.muted,
+    volume: num(p.volume, 0, 1, base.volume),
     drivingAssist: num(p.drivingAssist, 0, 1, base.drivingAssist),
     autoGas: typeof p.autoGas === 'boolean' ? p.autoGas : base.autoGas,
     autoOptimize: typeof p.autoOptimize === 'boolean' ? p.autoOptimize : base.autoOptimize,
@@ -186,7 +175,7 @@ export function loadSettings(): GameSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (raw) return sanitizeSettings(JSON.parse(raw), base);
-    const old = localStorage.getItem('stack_drift_settings_v6');
+    const old = localStorage.getItem('stack_drift_settings_v7');
     if (old) return { ...sanitizeSettings(JSON.parse(old), base), autoGas: touch, autoOptimize: true };
   } catch {
     // ignore storage errors
@@ -208,40 +197,39 @@ export function applyQualityPreset(preset: QualityPreset): Partial<GameSettings>
     qualityPreset: preset,
     shadows: preset !== 'low',
     hdrReflections: preset !== 'low',
-    bloom: preset === 'high' || preset === 'ultra',
-    renderScale: preset === 'low' ? 0.75 : preset === 'medium' ? 0.9 : 1.0,
+    bloom: preset === 'high',
+    renderScale: preset === 'low' ? 0.78 : preset === 'medium' ? 0.92 : 1.0,
   };
 }
 
 export const CAMERA_LABELS: Record<CameraMode, string> = {
-  isometric: '2.5D KLASİK',
-  chase: 'TAKİP 3B',
-  cockpit: 'KOKPİT',
+  chase: 'Takip 3B',
+  cockpit: 'Kokpit',
+  isometric: '2.5D',
 };
 
 export const QUALITY_LABELS: Record<QualityPreset, string> = {
   low: 'Düşük',
   medium: 'Orta',
   high: 'Yüksek',
-  ultra: 'Ultra',
 };
 
 export const ATMOSPHERE_LABELS: Record<Atmosphere, string> = {
   sunset: 'Gün Batımı',
   neon: 'Neon Gece',
-  rain: 'Yağmurlu Gece',
-  fog: 'Sisli Karanlık',
+  rain: 'Yağmur',
+  fog: 'Sisli',
 };
 
 export const VIOLENCE_LABELS: Record<ViolenceLevel, string> = {
-  extreme: 'ULTRA VAHŞET',
+  extreme: 'Ultra Kanlı',
   high: 'Kanlı',
-  arcade: 'Klasik Arcade',
-  clean: 'Hafif / Temiz',
+  arcade: 'Arcade',
+  clean: 'Temiz',
 };
 
 export function nextCameraMode(current: CameraMode): CameraMode {
-  if (current === 'isometric') return 'chase';
   if (current === 'chase') return 'cockpit';
-  return 'isometric';
+  if (current === 'cockpit') return 'isometric';
+  return 'chase';
 }

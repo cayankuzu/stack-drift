@@ -482,15 +482,15 @@ export function getRoadMarkingTexture(style: TexStyle): THREE.Texture {
       ctx.fill();
       ctx.restore();
     }
-    // Wheel-path darkening per lane
+    // Wheel-path darkening per lane (3 wide drift lanes per direction across HALF_ROAD = 100)
     ctx.fillStyle = 'rgba(0,0,0,0.10)';
-    for (const lane of [12, 37, 62]) {
-      for (const off of [-5, 5]) {
+    for (const lane of [17, 50, 82]) {
+      for (const off of [-6, 6]) {
         const p = u(lane + off);
-        ctx.fillRect(road, p - u(1.6), S - road * 2, u(3.2));
-        ctx.fillRect(road, S - p - u(1.6), S - road * 2, u(3.2));
-        ctx.fillRect(p - u(1.6), road, u(3.2), S - road * 2);
-        ctx.fillRect(S - p - u(1.6), road, u(3.2), S - road * 2);
+        ctx.fillRect(road, p - u(2.0), S - road * 2, u(4.0));
+        ctx.fillRect(road, S - p - u(2.0), S - road * 2, u(4.0));
+        ctx.fillRect(p - u(2.0), road, u(4.0), S - road * 2);
+        ctx.fillRect(S - p - u(2.0), road, u(4.0), S - road * 2);
       }
     }
   }
@@ -502,19 +502,19 @@ export function getRoadMarkingTexture(style: TexStyle): THREE.Texture {
 
   // Double-yellow centre line (each cell paints its half at the cell edge)
   paint('#f2c230');
-  const yw = Math.max(1, u(1.3));
-  const yo = u(1.0);
+  const yw = Math.max(1, u(1.5));
+  const yo = u(1.2);
   ctx.fillRect(road, yo, S - road * 2, yw); // top edge
   ctx.fillRect(road, S - yo - yw, S - road * 2, yw); // bottom edge
   ctx.fillRect(yo, road, yw, S - road * 2); // left edge
   ctx.fillRect(S - yo - yw, road, yw, S - road * 2); // right edge
 
-  // White lane dashes (3 lanes per direction)
+  // White lane dashes (3 wide lanes per direction across HALF_ROAD = 100)
   paint('#eef1f4');
-  const dash = u(16);
-  const gap = u(14);
-  const lw = Math.max(1, u(1.0));
-  for (const lane of [25.5, 51]) {
+  const dash = u(18);
+  const gap = u(16);
+  const lw = Math.max(1, u(1.2));
+  for (const lane of [33.5, 67]) {
     const p = u(lane);
     for (let a = road + u(26); a < S - road - u(26); a += dash + gap) {
       const len = Math.min(dash, S - road - u(26) - a);
@@ -578,11 +578,11 @@ export function getRoadMarkingTexture(style: TexStyle): THREE.Texture {
       ctx.fill();
       ctx.restore();
     };
-    for (const lane of [12.5, 38]) {
-      arrow(S - road - u(50), u(lane), Math.PI / 2);
-      arrow(road + u(50), S - u(lane), -Math.PI / 2);
-      arrow(u(lane), S - road - u(50), Math.PI);
-      arrow(S - u(lane), road + u(50), 0);
+    for (const lane of [17, 50, 82]) {
+      arrow(S - road - u(54), u(lane), Math.PI / 2);
+      arrow(road + u(54), S - u(lane), -Math.PI / 2);
+      arrow(u(lane), S - road - u(54), Math.PI);
+      arrow(S - u(lane), road + u(54), 0);
     }
   }
   ctx.globalAlpha = 1;

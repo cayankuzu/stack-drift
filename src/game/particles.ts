@@ -3,6 +3,7 @@
 // (x, y) on the ground plane and h = height.  Three.js world = (x, h, y).
 import * as THREE from 'three';
 import { getScorchTexture, getSkidTexture, getSmokeTexture, getSoftParticleTexture, getSplatTexture } from './textures';
+import { getTerrainSlope, groundHeightAt } from './worldGen';
 
 export type SpriteKind = 'fire' | 'spark' | 'smoke' | 'dust' | 'blood' | 'water' | 'nitro' | 'glow' | 'leaf' | 'feather' | 'star';
 
@@ -169,8 +170,9 @@ class SpriteLayer {
       this.pos[i3] += this.vel[i3] * dt;
       this.pos[i3 + 1] += this.vel[i3 + 1] * dt;
       this.pos[i3 + 2] += this.vel[i3 + 2] * dt;
-      if (this.pos[i3 + 1] < 0.3) {
-        this.pos[i3 + 1] = 0.3;
+      const floorY = groundHeightAt(this.pos[i3], this.pos[i3 + 2]) + 0.3;
+      if (this.pos[i3 + 1] < floorY) {
+        this.pos[i3 + 1] = floorY;
         this.vel[i3 + 1] *= -0.25;
         this.vel[i3] *= 0.6;
         this.vel[i3 + 2] *= 0.6;
@@ -299,8 +301,9 @@ class DebrisLayer {
       d[o + 1] += d[o + 4] * dt;
       d[o + 2] += d[o + 5] * dt;
       const half = d[o + 12] * 0.5;
-      if (d[o + 1] < half) {
-        d[o + 1] = half;
+      const floorY = groundHeightAt(d[o], d[o + 2]) + half;
+      if (d[o + 1] < floorY) {
+        d[o + 1] = floorY;
         d[o + 4] *= -0.32;
         d[o + 3] *= 0.7;
         d[o + 5] *= 0.7;
@@ -336,7 +339,6 @@ class DecalLayer {
   private readonly cap: number;
   private readonly m4 = new THREE.Matrix4();
   private readonly q = new THREE.Quaternion();
-  private readonly e = new THREE.Euler();
   private readonly p = new THREE.Vector3();
   private readonly s = new THREE.Vector3();
   private readonly c = new THREE.Color();
@@ -370,13 +372,22 @@ class DecalLayer {
     this.mesh.count = 0;
   }
 
+  private readonly qSlope = new THREE.Quaternion();
+  private readonly qYaw = new THREE.Quaternion();
+  private readonly up = new THREE.Vector3(0, 1, 0);
+  private readonly nrm = new THREE.Vector3();
+
   place(x: number, y: number, w: number, l: number, angle: number, color: number) {
     const i = this.cursor;
     this.cursor = (this.cursor + 1) % this.cap;
     this.used = Math.min(this.cap, this.used + 1);
-    this.p.set(x, this.lift + (i % 7) * 0.006, y);
-    this.e.set(0, -angle, 0);
-    this.q.setFromEuler(this.e);
+    const gy = groundHeightAt(x, y);
+    const { dhdx, dhdy } = getTerrainSlope(x, y);
+    this.p.set(x, gy + this.lift + (i % 7) * 0.008, y);
+    this.nrm.set(-dhdx, 1, -dhdy).normalize();
+    this.qSlope.setFromUnitVectors(this.up, this.nrm);
+    this.qYaw.setFromAxisAngle(this.up, -angle);
+    this.q.multiplyQuaternions(this.qSlope, this.qYaw);
     this.s.set(l, 1, w);
     this.m4.compose(this.p, this.q, this.s);
     this.mesh.setMatrixAt(i, this.m4);
@@ -400,14 +411,14 @@ export class FxSystem {
 
   constructor() {
     const softTex = getSoftParticleTexture();
-    this.add = new SpriteLayer(1400, true, softTex, ['fire', 'spark', 'nitro', 'glow', 'star']);
-    this.soft = new SpriteLayer(1800, false, softTex, ['water', 'blood', 'leaf', 'feather']);
-    this.smoke = new SpriteLayer(700, false, getSmokeTexture(), ['smoke', 'dust']);
-    this.debris = new DebrisLayer(360);
+    this.add = new SpriteLayer(1600, true, softTex, ['fire', 'spark', 'nitro', 'glow', 'star']);
+    this.soft = new SpriteLayer(2400, false, softTex, ['water', 'blood', 'leaf', 'feather']);
+    this.smoke = new SpriteLayer(900, false, getSmokeTexture(), ['smoke', 'dust']);
+    this.debris = new DebrisLayer(560);
     this.decals = {
-      skid: new DecalLayer(700, getSkidTexture(), 0.62, 0.22),
-      splat: new DecalLayer(520, getSplatTexture(), 0.9, 0.25),
-      scorch: new DecalLayer(60, getScorchTexture(), 0.82, 0.24),
+      skid: new DecalLayer(1100, getSkidTexture(), 0.72, 0.28),
+      splat: new DecalLayer(950, getSplatTexture(), 0.94, 0.31),
+      scorch: new DecalLayer(100, getScorchTexture(), 0.84, 0.3),
     };
     this.group.add(this.smoke.points, this.soft.points, this.add.points, this.debris.mesh);
     this.group.add(this.decals.skid.mesh, this.decals.splat.mesh, this.decals.scorch.mesh);

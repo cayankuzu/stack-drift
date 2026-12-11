@@ -5,57 +5,113 @@ import {
   DistrictType,
   evaluateRampApproach,
   generateCityCell,
+  getTerrainHeight,
+  getTerrainSlope,
   HALF_ROAD,
+  RAMP_CREST,
+  RAMP_H,
+  RAMP_HL,
+  rampDeckHeightLocal,
   resolveCircleRectCollision,
 } from './worldGen';
 
-describe('worldGen v4 destructible metropolis & directional ramp physics', () => {
-  it('generates deterministic city blocks with destructible buildings, fountain, and living crowds', () => {
+describe('worldGen: endless rolling hills, 6 districts, 100% destructible buildings & 4-sided ramps', () => {
+  it('generates deterministic city blocks with destructible buildings, dense crowds, and animals', () => {
     const a = generateCityCell(0, 0);
     const b = generateCityCell(0, 0);
     expect(a).toEqual(b);
     expect(a.hasFountain).toBe(true);
     expect(a.fountainDestroyed).toBe(false);
-    expect(a.livingSpawns.length).toBeGreaterThanOrEqual(10);
+    expect(a.livingSpawns.length).toBeGreaterThanOrEqual(18);
     expect(a.lamps.length).toBe(4);
     expect(a.trafficLights.length).toBe(2);
   });
 
-  it('produces all 5 distinct city districts with destructible building HP', () => {
+  it('produces all 6 distinct non-repetitive districts with 100% destructible building HP & farm animals', () => {
     const districts = new Set<DistrictType>();
+    const species = new Set<string>();
     let totalBuildings = 0;
-    for (let cx = -10; cx <= 10; cx += 2) {
-      for (let cy = -10; cy <= 10; cy += 2) {
+    for (let cx = -12; cx <= 12; cx += 2) {
+      for (let cy = -12; cy <= 12; cy += 2) {
         const cell = generateCityCell(cx, cy);
         districts.add(cell.district);
         for (const b of cell.buildings) {
           totalBuildings++;
           expect(b.hp).toBeGreaterThanOrEqual(1);
+          expect(b.maxHp).toBeGreaterThanOrEqual(b.hp);
           expect(b.destroyed).toBe(false);
         }
+        for (const lv of cell.livingSpawns) species.add(lv.kind);
       }
     }
     expect(districts.has('downtown')).toBe(true);
-    expect(districts.has('bazaar')).toBe(true);
     expect(districts.has('industrial')).toBe(true);
-    expect(districts.has('park')).toBe(true);
+    expect(districts.has('farm')).toBe(true);
+    expect(districts.has('overpass')).toBe(true);
+    expect(districts.has('plaza')).toBe(true);
     expect(districts.has('neonstrip')).toBe(true);
-    expect(totalBuildings).toBeGreaterThan(20);
+    expect(totalBuildings).toBeGreaterThan(30);
+    expect(species.has('human')).toBe(true);
+    expect(species.has('horse')).toBe(true);
+    expect(species.has('cow')).toBe(true);
+    expect(species.has('sheep')).toBe(true);
+    expect(species.has('dog')).toBe(true);
   });
 
-  it('only launches from ramps when driving UP the front slope and blocks reverse approaches', () => {
-    // Ramp facing +X (angle = 0)
-    expect(evaluateRampApproach(220, 0, 0)).toBe('launch');
-    // Driving into the tall back wall in reverse (-X) must BLOCK, never launch!
-    expect(evaluateRampApproach(-220, 0, 0)).toBe('block');
-    // Driving perpendicular / grazing sideways ignores
-    expect(evaluateRampApproach(0, 200, 0)).toBe('ignore');
-    // Ramp facing -Y (angle = -PI/2)
-    expect(evaluateRampApproach(0, -240, -Math.PI / 2)).toBe('launch');
-    expect(evaluateRampApproach(0, 240, -Math.PI / 2)).toBe('block');
+  it('supports 4-SIDED launch ramps driveable cleanly from ALL 4 sides (+X, -X, +Y, -Y)', () => {
+    // Approach from all 4 cardinal directions on axis-aligned ramp (angle = 0)
+    expect(evaluateRampApproach(220, 0, 0)).toBe('launch');   // +X
+    expect(evaluateRampApproach(-220, 0, 0)).toBe('launch');  // -X
+    expect(evaluateRampApproach(0, 220, 0)).toBe('launch');   // +Y
+    expect(evaluateRampApproach(0, -220, 0)).toBe('launch');  // -Y
+
+    // Approach from all 4 directions on rotated ramp (angle = PI/4)
+    const d = 180;
+    expect(evaluateRampApproach(d, d, Math.PI / 4)).toBe('launch');
+    expect(evaluateRampApproach(-d, -d, Math.PI / 4)).toBe('launch');
+    expect(evaluateRampApproach(-d, d, Math.PI / 4)).toBe('launch');
+    expect(evaluateRampApproach(d, -d, Math.PI / 4)).toBe('launch');
+
+    // Too slow does not launch
+    expect(evaluateRampApproach(20, 0, 0)).toBe('ignore');
+
+    // Symmetric 4-sided ramp deck profile across all 4 quadrants
+    expect(rampDeckHeightLocal(0, 0)).toBe(RAMP_H);
+    expect(rampDeckHeightLocal(RAMP_CREST, 0)).toBe(RAMP_H);
+    expect(rampDeckHeightLocal(0, -RAMP_CREST)).toBe(RAMP_H);
+    const mid = (RAMP_CREST + RAMP_HL) / 2;
+    const hPosX = rampDeckHeightLocal(mid, 0);
+    const hNegX = rampDeckHeightLocal(-mid, 0);
+    const hPosY = rampDeckHeightLocal(0, mid);
+    const hNegY = rampDeckHeightLocal(0, -mid);
+    expect(hPosX).toBeCloseTo(RAMP_H * 0.5, 5);
+    expect(hNegX).toBeCloseTo(hPosX, 5);
+    expect(hPosY).toBeCloseTo(hPosX, 5);
+    expect(hNegY).toBeCloseTo(hPosX, 5);
+    expect(rampDeckHeightLocal(RAMP_HL + 1, 0)).toBe(0);
+    expect(rampDeckHeightLocal(0, -(RAMP_HL + 1))).toBe(0);
   });
 
-  it('keeps buildings off main roads and resolves collisions + camera cycling', () => {
+  it('produces smooth continuous rolling hills outside the flat spawn area', () => {
+    expect(getTerrainHeight(BLOCK_SIZE * 0.5, 0)).toBe(0);
+    let minH = Infinity;
+    let maxH = -Infinity;
+    let maxSlope = 0;
+    for (let x = -1800; x <= 1800; x += 150) {
+      for (let y = -1800; y <= 1800; y += 150) {
+        const h = getTerrainHeight(x, y);
+        minH = Math.min(minH, h);
+        maxH = Math.max(maxH, h);
+        const sl = getTerrainSlope(x, y);
+        maxSlope = Math.max(maxSlope, Math.hypot(sl.dhdx, sl.dhdy));
+      }
+    }
+    expect(maxH - minH).toBeGreaterThan(25);
+    expect(maxSlope).toBeGreaterThan(0.03);
+    expect(maxSlope).toBeLessThan(0.5);
+  });
+
+  it('keeps buildings off wide main roads and resolves collisions + camera cycling', () => {
     for (let cx = -3; cx <= 3; cx++) {
       for (let cy = -3; cy <= 3; cy++) {
         const cell = generateCityCell(cx, cy);

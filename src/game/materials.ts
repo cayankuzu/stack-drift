@@ -1,16 +1,7 @@
-// Style-aware material & geometry factory with caching.
-// Realistic → PBR (MeshStandard / MeshPhysical clearcoat), Pixel → flat-shaded retro materials.
+// Realistic PBR material & geometry factory with caching.
 import * as THREE from 'three';
-import { GraphicsStyle } from './settings';
 
-let style: GraphicsStyle = 'realistic';
-export function setRenderStyle(s: GraphicsStyle) {
-  style = s;
-}
-export function getRenderStyle(): GraphicsStyle {
-  return style;
-}
-export const isPixel = () => style === 'pixel';
+export const isPixel = () => false;
 
 const matCache = new Map<string, THREE.Material>();
 const geoCache = new Map<string, THREE.BufferGeometry>();
@@ -29,11 +20,10 @@ export function cachedGeo<T extends THREE.BufferGeometry>(key: string, make: () 
 }
 
 function cachedMat<T extends THREE.Material>(key: string, make: () => T): T {
-  const k = `${style}|${key}`;
-  const m = matCache.get(k);
+  const m = matCache.get(key);
   if (m) return m as T;
   const nm = make();
-  matCache.set(k, nm);
+  matCache.set(key, nm);
   return nm;
 }
 
@@ -70,7 +60,7 @@ export function getNightFactor() {
   return nightFactor;
 }
 
-// ── Basic factories ──
+// ── Basic PBR factories ──
 export function std(
   color: number,
   roughness = 0.7,
@@ -79,30 +69,25 @@ export function std(
   key = ''
 ): THREE.MeshStandardMaterial {
   return cachedMat(`std_${color}_${roughness}_${metalness}_${key}`, () => {
-    const m = new THREE.MeshStandardMaterial({
+    return new THREE.MeshStandardMaterial({
       color,
-      roughness: style === 'pixel' ? Math.max(0.6, roughness) : roughness,
-      metalness: style === 'pixel' ? Math.min(0.3, metalness) : metalness,
-      flatShading: style === 'pixel',
+      roughness,
+      metalness,
       ...extra,
     });
-    return m;
   });
 }
 
-/** Glossy car paint: clearcoat physical material in realistic mode. */
-export function paint(color: number | string, key = ''): THREE.MeshStandardMaterial {
+/** Glossy car paint: clearcoat physical PBR material. */
+export function paint(color: number | string, key = ''): THREE.MeshPhysicalMaterial {
   const c = new THREE.Color(color);
   return cachedMat(`paint_${c.getHexString()}_${key}`, () => {
-    if (style === 'pixel') {
-      return new THREE.MeshStandardMaterial({ color: c, roughness: 0.55, metalness: 0.15, flatShading: true });
-    }
     return new THREE.MeshPhysicalMaterial({
       color: c,
-      metalness: 0.55,
-      roughness: 0.32,
+      metalness: 0.58,
+      roughness: 0.28,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.08,
+      clearcoatRoughness: 0.06,
     });
   });
 }
@@ -110,8 +95,7 @@ export function paint(color: number | string, key = ''): THREE.MeshStandardMater
 /** Self-illuminated HDR material (feeds the bloom pass). */
 export function glow(color: number, intensity = 3, key = ''): THREE.MeshBasicMaterial {
   return cachedMat(`glow_${color}_${intensity}_${key}`, () => {
-    const m = new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(intensity) });
-    return m;
+    return new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(intensity) });
   });
 }
 
@@ -126,19 +110,18 @@ export function nightGlow(color: number, day: number, night: number, key = ''): 
 
 export function glass(tint = 0x0d1520, key = ''): THREE.MeshStandardMaterial {
   return cachedMat(`glass_${tint}_${key}`, () => {
-    if (style === 'pixel') return new THREE.MeshStandardMaterial({ color: 0x1b2a3a, roughness: 0.3, metalness: 0.4, flatShading: true });
     return new THREE.MeshStandardMaterial({
       color: tint,
       roughness: 0.04,
       metalness: 0.9,
       transparent: true,
-      opacity: 0.88,
+      opacity: 0.86,
       envMapIntensity: 1.6,
     });
   });
 }
 
-/** Unlit additive sprite material for fake volumetric light (beams, pools). */
+/** Unlit additive sprite material for volumetric light shafts & ground pools. */
 export function additive(map: THREE.Texture, color: number, opacity: number, key = ''): THREE.MeshBasicMaterial {
   return cachedMat(`add_${color}_${opacity}_${key}`, () => {
     return new THREE.MeshBasicMaterial({

@@ -2599,29 +2599,154 @@ button {
   }
 }
 
-/* ── v9: driver face portrait (64×76 pixel canvas, shown at whole-pixel scales) ── */
-.hud-left-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  min-width: 0;
+/* ── v11: Clean AAA HUD, 80×92 Grotesque Horror Pixel Portrait, 6-Driver Picker, 12-Car Garage & Settings ── */
+.screen-blood-overlay {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 19;
+  transition: opacity 0.2s ease-out;
 }
+
+.clean-hud {
+  align-items: start;
+}
+
+.score-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.combo-badge {
+  position: relative;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 13px;
+  font-weight: 800;
+  color: #18181b;
+  background: linear-gradient(135deg, #facc15, #f97316);
+  padding: 2px 8px 4px;
+  border-radius: 999px;
+  box-shadow: 0 0 14px rgba(250, 204, 21, 0.55);
+  animation: comboPop 0.22s ease-out;
+}
+
+.combo-badge i {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2.5px;
+  background: rgba(24, 24, 27, 0.72);
+  transition: width 0.08s linear;
+}
+
+.hud-micro-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.evade-mini {
+  display: inline-block;
+  width: 34px;
+  height: 4px;
+  margin-left: 4px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.2);
+  overflow: hidden;
+}
+
+.evade-mini i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #22d3ee, #a3e635);
+  transition: width 0.14s linear;
+}
+
+.hud-icon-btn {
+  transition: background 0.12s ease, border-color 0.12s ease, transform 0.1s ease;
+}
+
+.hud-icon-btn:hover {
+  background: rgba(30, 41, 59, 0.94);
+  border-color: rgba(255, 255, 255, 0.36);
+}
+
+.hud-icon-btn:active {
+  transform: scale(0.93);
+}
+
+.hud-icon-btn.is-active-icon {
+  border-color: #38bdf8;
+  background: rgba(14, 165, 233, 0.28);
+  color: #e0f2fe;
+}
+
+/* Iconic grotesque horror pixel-art driver portrait (80×92 native canvas) */
+.driver-face-trigger {
+  pointer-events: auto;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  display: inline-flex;
+  border-radius: 10px;
+  transition: transform 0.12s ease;
+}
+
+.driver-face-trigger:hover {
+  transform: scale(1.03);
+}
+
+.driver-face-trigger:active {
+  transform: scale(0.97);
+}
+
 .driver-face {
   flex: none;
   padding: 3px;
-  border-radius: 8px;
-  background: linear-gradient(180deg, #3b0b0b, #120404);
-  border: 1.5px solid rgba(255, 90, 90, 0.35);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55), inset 0 0 0 1px rgba(0, 0, 0, 0.6);
+  border-radius: 10px;
+  background: linear-gradient(180deg, #3f0808, #120304);
+  border: 2px solid rgba(220, 38, 38, 0.55);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.7), inset 0 0 0 1px rgba(0, 0, 0, 0.75);
 }
+
+.driver-face.is-wanted {
+  animation: portraitSiren 0.55s steps(2, jump-none) infinite;
+}
+
+.driver-face.is-critical {
+  border-color: #ef4444;
+  box-shadow: 0 0 22px rgba(239, 68, 68, 0.75), 0 8px 24px rgba(0, 0, 0, 0.75);
+}
+
+@keyframes portraitSiren {
+  0% {
+    border-color: #ef4444;
+    box-shadow: 0 0 18px rgba(239, 68, 68, 0.7), 0 8px 22px rgba(0, 0, 0, 0.7);
+  }
+  100% {
+    border-color: #3b82f6;
+    box-shadow: 0 0 18px rgba(59, 130, 246, 0.7), 0 8px 22px rgba(0, 0, 0, 0.7);
+  }
+}
+
 .driver-face canvas {
   display: block;
-  width: 128px;
-  height: 152px;
+  width: 120px;
+  height: 138px;
   image-rendering: pixelated;
   image-rendering: crisp-edges;
-  border-radius: 5px;
+  border-radius: 6px;
 }
+
 .sr-only {
   position: absolute;
   width: 1px;
@@ -2630,76 +2755,368 @@ button {
   clip: rect(0 0 0 0);
   white-space: nowrap;
 }
-@media (max-height: 860px), (max-width: 1024px) {
-  .driver-face canvas {
-    width: 96px;
-    height: 114px;
-  }
+
+/* Quick in-game 6-driver picker popover */
+.driver-popover-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 42;
+  background: rgba(6, 8, 15, 0.55);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: calc(max(12px, env(safe-area-inset-top)) + 152px);
 }
-@media (max-width: 760px), (max-height: 520px) and (orientation: landscape) {
-  .driver-face {
-    padding: 2px;
-    border-radius: 6px;
-  }
+
+.driver-popover {
+  background: rgba(14, 18, 28, 0.96);
+  border: 1.5px solid rgba(239, 68, 68, 0.42);
+  border-radius: 16px;
+  padding: 12px;
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.72);
+  max-width: min(94vw, 390px);
+  width: 100%;
+}
+
+.driver-popover-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.driver-pick-card {
+  border: 1.5px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.04);
+  border-radius: 11px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  color: #e2e8f0;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.driver-pick-card.is-selected {
+  border-color: #ef4444;
+  background: rgba(220, 38, 38, 0.22);
+  color: #ffffff;
+  box-shadow: 0 0 14px rgba(239, 68, 68, 0.35);
+}
+
+.driver-pick-card .driver-preview-canvas {
+  width: 64px;
+  height: 74px;
+}
+
+/* Menu 6-driver strip & scrollable 12-car garage */
+.clean-menu-card {
+  max-width: 470px;
+  gap: 11px;
+  padding: 15px 18px 16px;
+}
+
+.compact-title h1 {
+  font-size: 28px;
+  line-height: 1.05;
+}
+
+.menu-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  color: #94a3b8;
+}
+
+.section-head strong {
+  font-size: 11.5px;
+  color: #f8fafc;
+  letter-spacing: 0;
+}
+
+.driver-strip {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.driver-mini-btn {
+  border: 1.5px solid rgba(255, 255, 255, 0.14);
+  background: rgba(15, 6, 8, 0.72);
+  border-radius: 9px;
+  padding: 3px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.1s ease, border-color 0.12s ease;
+}
+
+.driver-mini-btn:hover {
+  border-color: rgba(248, 113, 113, 0.65);
+  transform: translateY(-1px);
+}
+
+.driver-mini-btn.is-selected {
+  border-color: #ef4444;
+  background: rgba(185, 28, 28, 0.3);
+  box-shadow: 0 0 12px rgba(239, 68, 68, 0.45);
+}
+
+.driver-preview-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 80 / 92;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  border-radius: 5px;
+}
+
+.scrollable-garage {
+  max-height: min(30dvh, 224px);
+  overflow-y: auto;
+  padding-right: 3px;
+  touch-action: pan-y;
+}
+
+.scrollable-garage::-webkit-scrollbar {
+  width: 5px;
+}
+
+.scrollable-garage::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: 99px;
+}
+
+/* Clean Settings modal controls */
+.clean-settings {
+  max-width: 460px;
+}
+
+.volume-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.clean-slider {
+  flex: 1;
+  accent-color: #38bdf8;
+  cursor: pointer;
+}
+
+.compact-keys {
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: #94a3b8;
+}
+
+/* Desktop (no touch controls): anchor Radar bottom-left & Speedometer bottom-right cleanly! */
+.game-viewport:not(.has-touch) .radar {
+  left: max(18px, env(safe-area-inset-left));
+  top: auto;
+  bottom: max(18px, env(safe-area-inset-bottom));
+  width: 128px;
+  height: 128px;
+}
+
+.game-viewport:not(.has-touch) .speedo {
+  right: max(18px, env(safe-area-inset-right));
+  top: auto;
+  bottom: max(24px, env(safe-area-inset-bottom));
+  width: 126px;
+  height: 126px;
+}
+
+/* Touch mode: cleanly lift Radar & Speedometer above bottom touch dock on tall screens */
+.game-viewport.has-touch .radar {
+  left: max(12px, env(safe-area-inset-left));
+  top: auto;
+  bottom: calc(var(--btn-bottom, 22px) + env(safe-area-inset-bottom, 0px) + 156px);
+}
+
+.game-viewport.has-touch .speedo {
+  right: max(12px, env(safe-area-inset-right));
+  top: auto;
+  bottom: calc(var(--btn-bottom, 22px) + env(safe-area-inset-bottom, 0px) + 156px);
+}
+
+/* Event callouts sit cleanly below the top-center portrait */
+.event-callout {
+  top: calc(max(10px, env(safe-area-inset-top)) + 154px);
+}
+.drift-meter {
+  top: calc(max(10px, env(safe-area-inset-top)) + 194px);
+}
+.air-tag {
+  top: calc(max(10px, env(safe-area-inset-top)) + 252px);
+}
+
+/* Responsive overrides for clean HUD + 80×92 portrait on Tablet, Portrait Phone & Landscape Phone */
+@media (max-width: 1024px) {
   .driver-face canvas {
-    width: 64px;
-    height: 76px;
+    width: 100px;
+    height: 115px;
   }
-  .hud-left-row {
-    gap: 6px;
+  .event-callout {
+    top: calc(max(10px, env(safe-area-inset-top)) + 132px);
+  }
+  .drift-meter {
+    top: calc(max(10px, env(safe-area-inset-top)) + 170px);
+  }
+  .air-tag {
+    top: calc(max(10px, env(safe-area-inset-top)) + 224px);
   }
 }
 
-/* ── v9: phones are played in landscape ── */
-.rotate-gate {
-  display: none;
+@media (max-width: 760px) {
+  .driver-face {
+    padding: 2px;
+    border-radius: 8px;
+  }
+  .driver-face canvas {
+    width: 76px;
+    height: 87px;
+  }
+  .clean-hud .hud-right {
+    display: grid;
+    grid-template-columns: repeat(3, 30px);
+    gap: 4px;
+    justify-content: end;
+  }
+  .clean-hud .hud-icon-btn {
+    width: 30px;
+    height: 30px;
+  }
+  .driver-popover-backdrop {
+    padding-top: calc(max(10px, env(safe-area-inset-top)) + 100px);
+  }
+  .event-callout {
+    top: calc(max(10px, env(safe-area-inset-top)) + 104px);
+  }
+  .drift-meter {
+    top: calc(max(10px, env(safe-area-inset-top)) + 138px);
+  }
+  .air-tag {
+    top: calc(max(10px, env(safe-area-inset-top)) + 188px);
+  }
+  .game-viewport:not(.has-touch) .radar,
+  .game-viewport:not(.has-touch) .speedo {
+    width: 96px;
+    height: 96px;
+    bottom: max(14px, env(safe-area-inset-bottom));
+    top: auto;
+  }
+  .game-viewport.has-touch .radar,
+  .game-viewport.has-touch .speedo {
+    width: 82px;
+    height: 82px;
+    top: auto;
+    bottom: calc(var(--btn-bottom, 22px) + env(safe-area-inset-bottom, 0px) + 156px);
+  }
 }
-@media (orientation: portrait) and (pointer: coarse) and (max-width: 820px) {
-  .rotate-gate {
-    position: fixed;
-    inset: 0;
-    z-index: 200;
+
+@media (max-width: 520px) {
+  .driver-face canvas {
+    width: 70px;
+    height: 80px;
+  }
+  .clean-hud .hud-score {
+    font-size: 20px;
+  }
+  .combo-badge {
+    font-size: 11px;
+    padding: 1.5px 6px 3px;
+  }
+  .driver-strip {
+    gap: 4px;
+  }
+  .scrollable-garage {
+    max-height: min(28dvh, 190px);
+  }
+}
+
+@media (max-height: 520px) and (orientation: landscape) {
+  .driver-face {
+    padding: 2px;
+    border-radius: 7px;
+  }
+  .driver-face canvas {
+    width: 56px;
+    height: 64px;
+  }
+  .clean-hud .hud-right {
     display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 10px;
-    padding: 24px;
-    text-align: center;
-    color: #f8fafc;
-    background: radial-gradient(circle at 50% 40%, #2a0a0a, #050507 70%);
+    flex-direction: row;
+    gap: 4px;
   }
-  .rotate-gate strong {
-    font: 800 22px/1.2 'Plus Jakarta Sans', system-ui, sans-serif;
-    letter-spacing: 0.02em;
+  .clean-hud .hud-icon-btn {
+    width: 30px;
+    height: 30px;
   }
-  .rotate-gate span {
-    font: 600 14px/1.4 'Plus Jakarta Sans', system-ui, sans-serif;
-    color: #cbd5e1;
+  .driver-popover-backdrop {
+    padding-top: calc(max(6px, env(safe-area-inset-top)) + 74px);
   }
-  .rotate-phone {
-    width: 46px;
-    height: 78px;
-    border: 4px solid #f8fafc;
-    border-radius: 10px;
-    margin-bottom: 14px;
-    animation: rotate-phone 2.2s ease-in-out infinite;
+  .driver-popover {
+    max-width: 520px;
+    padding: 8px;
   }
-}
-@keyframes rotate-phone {
-  0%,
-  20% {
-    transform: rotate(0deg);
+  .driver-popover-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 6px;
   }
-  55%,
-  100% {
-    transform: rotate(-90deg);
+  .driver-pick-card .driver-preview-canvas {
+    width: 52px;
+    height: 60px;
   }
-}
-@media (prefers-reduced-motion: reduce) {
-  .rotate-phone {
-    animation: none;
-    transform: rotate(-90deg);
+  .event-callout {
+    top: calc(max(6px, env(safe-area-inset-top)) + 76px);
+  }
+  .drift-meter {
+    top: calc(max(6px, env(safe-area-inset-top)) + 106px);
+  }
+  .air-tag {
+    top: calc(max(6px, env(safe-area-inset-top)) + 150px);
+  }
+  .game-viewport.has-touch .radar {
+    width: 72px;
+    height: 72px;
+    left: max(10px, env(safe-area-inset-left));
+    top: calc(max(6px, env(safe-area-inset-top)) + 78px);
+    bottom: auto;
+  }
+  .game-viewport.has-touch .speedo {
+    width: 72px;
+    height: 72px;
+    right: max(10px, env(safe-area-inset-right));
+    top: calc(max(6px, env(safe-area-inset-top)) + 52px);
+    bottom: auto;
+  }
+  .game-viewport:not(.has-touch) .radar,
+  .game-viewport:not(.has-touch) .speedo {
+    width: 84px;
+    height: 84px;
+    top: auto;
+    bottom: 10px;
+  }
+  .scrollable-garage {
+    max-height: 112px;
   }
 }
 
@@ -2715,56 +3132,9 @@ button {
     opacity: 0.28;
   }
 }
-.evade-box {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 112px;
-  padding: 4px 8px 5px;
-  border-radius: 8px;
-  background: rgba(15, 23, 42, 0.82);
-  border: 1.5px solid rgba(255, 255, 255, 0.14);
-  font: 800 9px/1 'JetBrains Mono', ui-monospace, monospace;
-  letter-spacing: 0.06em;
-}
-.evade-box.is-seen {
-  color: #fca5a5;
-  border-color: rgba(239, 68, 68, 0.55);
-  animation: evade-seen 0.5s steps(2, jump-none) infinite;
-}
-.evade-box.is-searching {
-  color: #a5f3fc;
-  border-color: rgba(34, 211, 238, 0.45);
-}
-@keyframes evade-seen {
-  0% {
-    background: rgba(127, 29, 29, 0.85);
-  }
-  100% {
-    background: rgba(30, 58, 138, 0.85);
-  }
-}
-.evade-track {
-  height: 5px;
-  border-radius: 3px;
-  background: rgba(255, 255, 255, 0.12);
-  overflow: hidden;
-}
-.evade-fill {
-  height: 100%;
-  background: linear-gradient(90deg, #22d3ee, #a3e635);
-  transition: width 0.15s linear;
-}
-@media (max-height: 520px) and (orientation: landscape) {
-  .evade-box {
-    min-width: 92px;
-    padding: 3px 6px 4px;
-    font-size: 8px;
-  }
-}
 @media (prefers-reduced-motion: reduce) {
   .wanted-row.is-searching .star-on,
-  .evade-box.is-seen {
+  .driver-face.is-wanted {
     animation: none;
   }
 }

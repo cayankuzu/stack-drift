@@ -1,12 +1,13 @@
 import { CSSProperties, ReactElement, useEffect, useRef, useState } from 'react';
 import {
   Camera,
+  Car,
   Check,
   ChevronLeft,
   ChevronRight,
+  CloudFog,
   CloudRain,
   Coins,
-  Flame,
   Lock,
   Moon,
   Navigation,
@@ -17,26 +18,25 @@ import {
   Share2,
   Shield,
   Skull,
-  Sparkles,
   Star,
   Sunset,
   Trophy,
   Volume2,
   VolumeX,
   Zap,
-  CloudFog,
-  Timer,
 } from 'lucide-react';
 import { CockpitOverlay } from './components/CockpitOverlay';
-import { DriverFace } from './components/DriverFace';
+import { DriverFace, DriverFacePreview } from './components/DriverFace';
 import { SettingsModal } from './components/SettingsModal';
-import { CARS, CarSpec } from './game/cars';
+import { CARS, CarId, CarSpec } from './game/cars';
+import { DriverId, DRIVERS, getDriverById } from './game/drivers';
 import { EMPTY_INPUT, HudSnapshot, RunResult, StackDriftEngine } from './game/engine';
 import {
   Atmosphere,
   ATMOSPHERE_LABELS,
   CAMERA_LABELS,
   GameSettings,
+  isTouchDevice,
   loadSettings,
   nextCameraMode,
   saveSettings,
@@ -44,9 +44,8 @@ import {
 import { arcadeSound } from './game/sound';
 import { BLOCK_SIZE, ROAD_WIDTH } from './game/worldGen';
 
-const SAVE_KEY = 'stack_drift_save_v2';
+const SAVE_KEY = 'stack_drift_save_v3';
 
-/** 83 → "1:23" */
 function formatTime(sec: number): string {
   const t = Math.max(0, Math.floor(sec));
   return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
@@ -54,44 +53,45 @@ function formatTime(sec: number): string {
 
 interface SaveData {
   bestScore: number;
-  /** Longest run survived (seconds). */
   bestSurvival: number;
   totalCoins: number;
   unlockedIds: string[];
-  selectedCarId: CarSpec['id'];
+  selectedCarId: CarId;
+  selectedDriverId: DriverId;
 }
+
+const DEFAULT_UNLOCKED = CARS.filter((c) => c.unlockCoins === 0).map((c) => c.id);
 
 function loadSave(): SaveData {
   try {
-    const raw = localStorage.getItem(SAVE_KEY) || localStorage.getItem('stack_drift_save_v1');
+    const raw = localStorage.getItem(SAVE_KEY) || localStorage.getItem('stack_drift_save_v2');
     if (raw) {
       const parsed = JSON.parse(raw);
+      const validCar = CARS.some((c) => c.id === parsed.selectedCarId) ? (parsed.selectedCarId as CarId) : 'apex-gt';
+      const validDriver = DRIVERS.some((d) => d.id === parsed.selectedDriverId) ? (parsed.selectedDriverId as DriverId) : 'butcher';
+      const unlocked = Array.isArray(parsed.unlockedIds)
+        ? Array.from(new Set([...DEFAULT_UNLOCKED, ...parsed.unlockedIds]))
+        : DEFAULT_UNLOCKED;
       return {
         bestScore: Number(parsed.bestScore) || 0,
         bestSurvival: Number(parsed.bestSurvival) || 0,
         totalCoins: Number(parsed.totalCoins) || 0,
-        unlockedIds: Array.isArray(parsed.unlockedIds) ? parsed.unlockedIds : ['apex-gt', 'taxi'],
-        selectedCarId: parsed.selectedCarId || 'apex-gt',
+        unlockedIds: unlocked,
+        selectedCarId: validCar,
+        selectedDriverId: validDriver,
       };
     }
   } catch {
     // ignore
   }
-  return { bestScore: 0, bestSurvival: 0, totalCoins: 0, unlockedIds: ['apex-gt', 'taxi'], selectedCarId: 'apex-gt' };
-}
-
-/** Same rule as the .rotate-gate CSS: a touch phone held upright. */
-const PORTRAIT_GATE_MQ = '(orientation: portrait) and (pointer: coarse) and (max-width: 820px)';
-
-/** Fullscreen + landscape lock where the browser allows it (Android Chrome); iOS ignores it and relies on the rotate prompt. */
-function lockLandscape() {
-  if (typeof window === 'undefined' || !window.matchMedia?.('(pointer: coarse)').matches) return;
-  const orientation = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
-  const lock = () => orientation?.lock?.('landscape').catch(() => undefined);
-  const el = document.documentElement;
-  if (!document.fullscreenElement && el.requestFullscreen) {
-    el.requestFullscreen({ navigationUI: 'hide' }).then(lock, () => undefined);
-  } else lock();
+  return {
+    bestScore: 0,
+    bestSurvival: 0,
+    totalCoins: 0,
+    unlockedIds: DEFAULT_UNLOCKED,
+    selectedCarId: 'apex-gt',
+    selectedDriverId: 'butcher',
+  };
 }
 
 const INITIAL_HUD: HudSnapshot = {
@@ -102,13 +102,13 @@ const INITIAL_HUD: HudSnapshot = {
   paused: false,
   score: 0,
   coins: 0,
-  hp: 100,
-  maxHp: 100,
-  nitro: 60,
+  hp: 110,
+  maxHp: 110,
+  nitro: 65,
   nitroActive: false,
   combo: 1,
   comboTimer: 0,
-  wantedStars: 1,
+  wantedStars: 0,
   wreckedPolice: 0,
   splats: 0,
   checkpoints: 0,
@@ -132,7 +132,7 @@ const INITIAL_HUD: HudSnapshot = {
   px: 0,
   py: 0,
   radar: [],
-  violence: 'arcade',
+  violence: 'extreme',
   fps: 60,
   effectiveScale: 100,
 };
@@ -144,16 +144,8 @@ const ATMOS_ICONS: Record<Atmosphere, ReactElement> = {
   fog: <CloudFog size={13} />,
 };
 
-const LOADING_TIPS = [
-  'Nitro açıkken binalara, polislere ve barikatlara dalarsan hepsi parçalanır.',
-  'Rampalara sadece yükselen yüzünden gir — ters yönden çarparsan sekersin.',
-  'Hidrant, fontan ya da tamir kiti ön camı temizler.',
-  '3★ ve üstünde SWAT zırhlı araçları peşine düşer.',
-  'C tuşu kamerayı, G tuşu grafik modunu değiştirir.',
-];
-
-const RADAR_R = 64;
-const RADAR_RANGE = 620;
+const RADAR_R = 56;
+const RADAR_RANGE = 700;
 
 function Radar({ hud }: { hud: HudSnapshot }) {
   const s = RADAR_R / RADAR_RANGE;
@@ -172,7 +164,7 @@ function Radar({ hud }: { hud: HudSnapshot }) {
     const y = (k * BLOCK_SIZE - hud.py) * s;
     roads.push(<rect key={`hy${k}`} x={-RADAR_R * 1.5} y={y - (ROAD_WIDTH * s) / 2} width={RADAR_R * 3} height={ROAD_WIDTH * s} />);
   }
-  const clampR = RADAR_R - 6;
+  const clampR = RADAR_R - 5;
   return (
     <div className="radar" aria-label="Radar">
       <svg viewBox={`${-RADAR_R} ${-RADAR_R} ${RADAR_R * 2} ${RADAR_R * 2}`}>
@@ -196,23 +188,20 @@ function Radar({ hud }: { hud: HudSnapshot }) {
               if (b.kind === 'checkpoint')
                 return (
                   <g key={i} transform={`translate(${x.toFixed(1)} ${y.toFixed(1)})`}>
-                    <circle r={6} className="blip-cp-ring" />
-                    <circle r={3.2} className="blip-cp" />
+                    <circle r={5.5} className="blip-cp-ring" />
+                    <circle r={3} className="blip-cp" />
                   </g>
                 );
-              if (b.kind === 'medkit') return <rect key={i} x={x - 2.5} y={y - 2.5} width={5} height={5} className="blip-med" />;
-              return <circle key={i} cx={x} cy={y} r={b.kind === 'swat' ? 4 : 3.3} className={`blip-cop ${i % 2 ? 'alt' : ''}`} />;
+              if (b.kind === 'medkit') return <rect key={i} x={x - 2.3} y={y - 2.3} width={4.6} height={4.6} className="blip-med" />;
+              return <circle key={i} cx={x} cy={y} r={b.kind === 'swat' ? 3.8 : 3} className={`blip-cop ${i % 2 ? 'alt' : ''}`} />;
             })}
           </g>
           <g transform={headingUp ? undefined : `rotate(${((hud.heading + Math.PI / 2) * 180) / Math.PI})`}>
-            <path d="M0 -7 L5 5 L0 2.5 L-5 5 Z" className="radar-player" />
+            <path d="M0 -6.5 L4.5 4.5 L0 2.2 L-4.5 4.5 Z" className="radar-player" />
           </g>
         </g>
         <circle r={RADAR_R - 1} className="radar-rim" />
       </svg>
-      <span className="radar-north" style={{ transform: `rotate(${rotDeg}deg) translateY(-${RADAR_R - 9}px)` }}>
-        K
-      </span>
     </div>
   );
 }
@@ -259,11 +248,12 @@ export function App() {
   const [settings, setSettings] = useState<GameSettings>(loadSettings);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [driverPickerOpen, setDriverPickerOpen] = useState(false);
   const [loading, setLoading] = useState<{ p: number; done: boolean }>({ p: 0, done: false });
-  const [tip] = useState(() => LOADING_TIPS[Math.floor(Math.random() * LOADING_TIPS.length)]);
   const [eventBanner, setEventBanner] = useState<HudSnapshot['lastEvent']>(null);
   const [lastRun, setLastRun] = useState<(RunResult & { isNewBest: boolean; isNewBestTime: boolean }) | null>(null);
   const [copied, setCopied] = useState(false);
+  const [hasTouch] = useState(() => isTouchDevice());
 
   const saveRef = useRef(save);
   saveRef.current = save;
@@ -273,6 +263,7 @@ export function App() {
   const selectedCar = CARS.find((c) => c.id === save.selectedCarId) ?? CARS[0];
   const selectedCarRef = useRef(selectedCar);
   selectedCarRef.current = selectedCar;
+  const selectedDriver = getDriverById(save.selectedDriverId);
 
   const updateSettings = (patch: Partial<GameSettings>) => {
     setSettings((prev) => {
@@ -290,36 +281,25 @@ export function App() {
     }
   }, [save]);
 
-  // Push every settings change into the engine (it diffs internally)
   useEffect(() => {
     engineRef.current?.applySettings(settings);
   }, [settings]);
 
-  // A phone held upright shows the rotate prompt; the run waits behind it.
-  const [portraitGate, setPortraitGate] = useState(() => window.matchMedia?.(PORTRAIT_GATE_MQ).matches ?? false);
+  // Pause run when Settings or Driver Picker modal is open
   useEffect(() => {
-    const mq = window.matchMedia?.(PORTRAIT_GATE_MQ);
-    if (!mq) return;
-    const on = () => setPortraitGate(mq.matches);
-    mq.addEventListener('change', on);
-    return () => mq.removeEventListener('change', on);
-  }, []);
-
-  // Opening settings (or turning the phone upright) pauses the run
-  useEffect(() => {
-    if (hud.phase === 'playing') engineRef.current?.setPaused(settingsOpen || portraitGate);
-  }, [settingsOpen, portraitGate, hud.phase]);
+    if (hud.phase === 'playing') engineRef.current?.setPaused(settingsOpen || driverPickerOpen);
+  }, [settingsOpen, driverPickerOpen, hud.phase]);
 
   // Brief arcade event banner
   useEffect(() => {
     if (!hud.lastEvent) return;
     setEventBanner(hud.lastEvent);
     const id = hud.lastEvent.id;
-    const t = window.setTimeout(() => setEventBanner((cur) => (cur?.id === id ? null : cur)), 1550);
+    const t = window.setTimeout(() => setEventBanner((cur) => (cur?.id === id ? null : cur)), 1450);
     return () => window.clearTimeout(t);
   }, [hud.lastEvent?.id]);
 
-  // Mount the WebGL engine once
+  // Mount WebGL Realistic PBR engine once
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -354,31 +334,47 @@ export function App() {
 
   const handleStart = () => {
     if (!loading.done) return;
-    lockLandscape();
     setLastRun(null);
     setSettingsOpen(false);
+    setDriverPickerOpen(false);
     engineRef.current?.startRun(selectedCarRef.current);
   };
   const handleStartRef = useRef(handleStart);
   handleStartRef.current = handleStart;
 
-  // Keyboard: A/D ←/→ steer · S/↓ brake · Space/Shift nitro · C camera · G graphics · Esc/P pause
+  const handleReset = () => {
+    if (!loading.done) return;
+    setLastRun(null);
+    setSettingsOpen(false);
+    setDriverPickerOpen(false);
+    engineRef.current?.startRun(selectedCarRef.current);
+  };
+
+  const handleOpenGarage = () => {
+    setSettingsOpen(false);
+    setDriverPickerOpen(false);
+    setLastRun(null);
+    engineRef.current?.returnToMenu();
+  };
+
+  // Keyboard: WASD/Arrows drive · Space drift · Shift/N nitro · C camera · R reset · Esc/P settings
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const eng = engineRef.current;
       if (!eng) return;
       if (e.code === 'Escape' || e.code === 'KeyP') {
-        if (hud.phase === 'playing') setSettingsOpen((o) => !o);
+        if (driverPickerOpen) setDriverPickerOpen(false);
+        else if (hud.phase === 'playing') setSettingsOpen((o) => !o);
         else if (settingsOpen) setSettingsOpen(false);
         return;
       }
-      if (settingsOpen) return;
+      if (settingsOpen || driverPickerOpen) return;
       if (e.code === 'KeyC') {
         updateSettings({ cameraMode: nextCameraMode(settingsRef.current.cameraMode) });
         return;
       }
-      if (e.code === 'KeyG') {
-        updateSettings({ graphicsStyle: settingsRef.current.graphicsStyle === 'realistic' ? 'pixel' : 'realistic' });
+      if (e.code === 'KeyR' && hud.phase === 'playing' && !e.repeat) {
+        handleStartRef.current();
         return;
       }
       if (e.code === 'ArrowLeft' || e.code === 'KeyA') eng.input.left = true;
@@ -416,7 +412,7 @@ export function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [hud.phase, settingsOpen]);
+  }, [hud.phase, settingsOpen, driverPickerOpen]);
 
   const handleSelectCar = (car: CarSpec) => {
     const isUnlocked = save.unlockedIds.includes(car.id) || car.unlockCoins === 0;
@@ -426,28 +422,34 @@ export function App() {
       return;
     }
     if (save.totalCoins >= car.unlockCoins) {
-      setSave((s) => ({ ...s, totalCoins: s.totalCoins - car.unlockCoins, unlockedIds: [...s.unlockedIds, car.id], selectedCarId: car.id }));
+      setSave((s) => ({
+        ...s,
+        totalCoins: s.totalCoins - car.unlockCoins,
+        unlockedIds: [...s.unlockedIds, car.id],
+        selectedCarId: car.id,
+      }));
       engineRef.current?.setCar(car);
       arcadeSound.unlock();
       arcadeSound.playCoin(4);
     }
   };
 
-  // Proportional analog thumb-slide steering on the [ < | > ] cluster
+  const handleSelectDriver = (id: DriverId) => {
+    setSave((s) => ({ ...s, selectedDriverId: id }));
+    setDriverPickerOpen(false);
+  };
+
+  // Proportional analog thumb-slide steering
   const clusterPointerId = useRef<number | null>(null);
   const updateClusterSteer = (clientX: number) => {
     const el = steerClusterRef.current;
     const eng = engineRef.current;
     if (!el || !eng) return;
     const rect = el.getBoundingClientRect();
-    const norm = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1; // -1..+1
+    const norm = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
     const clamped = Math.max(-1, Math.min(1, norm));
-    // Gentle 10% center deadzone for straight-line stability, smooth ramp to full lock
     const dead = 0.1;
-    const analog =
-      Math.abs(clamped) < dead
-        ? 0
-        : Math.sign(clamped) * ((Math.abs(clamped) - dead) / (1 - dead));
+    const analog = Math.abs(clamped) < dead ? 0 : Math.sign(clamped) * ((Math.abs(clamped) - dead) / (1 - dead));
     eng.input.steerAnalog = analog;
     eng.input.left = analog < -0.05;
     eng.input.right = analog > 0.05;
@@ -463,7 +465,7 @@ export function App() {
 
   const handleShare = async () => {
     if (!lastRun) return;
-    const text = `STACK DRIFT · KAOS ŞEHRİ\nSkor: ${lastRun.score.toLocaleString('tr-TR')} | Kombo: ×${lastRun.maxCombo}\nPolis: ${lastRun.wreckedPolice} | Kaos: ${lastRun.splats} | Checkpoint: ${lastRun.checkpoints}`;
+    const text = `STACK DRIFT · Skor: ${lastRun.score.toLocaleString('tr-TR')} | ×${lastRun.maxCombo} | Polis: ${lastRun.wreckedPolice} | Kaos: ${lastRun.splats}`;
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
@@ -477,6 +479,7 @@ export function App() {
   const nitroReady = hud.nitro >= 24 && !hud.nitroActive;
   const arrowDeg = (hud.checkpointRelAngle * 180) / Math.PI;
   const isCockpit = settings.cameraMode === 'cockpit';
+  const showTouch = settings.touchControls === 'on' || (settings.touchControls === 'auto' && hasTouch);
 
   const touchVars = {
     '--btn-scale': settings.buttonScale,
@@ -484,6 +487,23 @@ export function App() {
     '--btn-opacity': settings.buttonOpacity,
   } as CSSProperties;
 
+  const holdInput = (key: 'throttle' | 'brake' | 'handbrake' | 'nitro', v: boolean) => {
+    if (engineRef.current) engineRef.current.input[key] = v;
+  };
+  const pedalProps = (key: 'throttle' | 'brake' | 'handbrake' | 'nitro') => ({
+    onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      holdInput(key, true);
+    },
+    onPointerUp: (e: React.PointerEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      holdInput(key, false);
+    },
+    onPointerCancel: () => holdInput(key, false),
+    onLostPointerCapture: () => holdInput(key, false),
+    onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
+  });
 
   const renderSteerCluster = () => (
     <div
@@ -504,52 +524,34 @@ export function App() {
       onPointerCancel={clearClusterSteer}
     >
       <div className={`cluster-half ${hud.steerVisual < -0.2 ? 'is-pressed' : ''}`}>
-        <ChevronLeft size={30} />
+        <ChevronLeft size={28} />
       </div>
       <div className="cluster-divider" />
       <div className={`cluster-half ${hud.steerVisual > 0.2 ? 'is-pressed' : ''}`}>
-        <ChevronRight size={30} />
+        <ChevronRight size={28} />
       </div>
     </div>
   );
 
-  const holdInput = (key: 'throttle' | 'brake' | 'handbrake' | 'nitro', v: boolean) => {
-    if (engineRef.current) engineRef.current.input[key] = v;
-  };
-  const pedalProps = (key: 'throttle' | 'brake' | 'handbrake' | 'nitro') => ({
-    onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
-      e.stopPropagation();
-      e.currentTarget.setPointerCapture(e.pointerId);
-      holdInput(key, true);
-    },
-    onPointerUp: (e: React.PointerEvent<HTMLButtonElement>) => {
-      e.stopPropagation();
-      holdInput(key, false);
-    },
-    onPointerCancel: () => holdInput(key, false),
-    onLostPointerCapture: () => holdInput(key, false),
-    onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
-  });
-
   const renderActionCluster = () => (
     <div className={`action-cluster ${settings.autoGas ? 'is-autogas' : 'is-pedals'}`}>
-      <button type="button" className="brake-pad hb-pad" aria-label="El freni drift" {...pedalProps('handbrake')}>
-        <OctagonAlert size={16} />
+      <button type="button" className="brake-pad hb-pad" aria-label="Drift" {...pedalProps('handbrake')}>
+        <OctagonAlert size={15} />
         <span>DRİFT</span>
       </button>
       <button
         type="button"
         className={`nitro-pad ${nitroReady ? 'is-ready' : ''} ${hud.nitroActive ? 'is-firing' : ''}`}
-        aria-label="Nitro (basılı tut)"
+        aria-label="Nitro"
         {...pedalProps('nitro')}
       >
-        <Zap size={18} />
-        <span>{hud.nitroActive ? 'NİTRO!' : `%${hud.nitro}`}</span>
+        <Zap size={16} />
+        <span>{hud.nitroActive ? 'NİTRO' : `%${hud.nitro}`}</span>
         <div className="nitro-fill-bar" style={{ width: `${hud.nitro}%` }} />
       </button>
-      <button type="button" className={`brake-pad pedal-brake ${hud.braking ? 'is-on' : ''}`} aria-label="Fren / geri vites" {...pedalProps('brake')}>
+      <button type="button" className={`brake-pad pedal-brake ${hud.braking ? 'is-on' : ''}`} aria-label="Fren" {...pedalProps('brake')}>
         <span>FREN</span>
-        <em>{hud.gear < 0 ? 'GERİ' : '▼'}</em>
+        <em>{hud.gear < 0 ? 'R' : '▼'}</em>
       </button>
       {!settings.autoGas && (
         <button type="button" className="gas-pad" aria-label="Gaz" {...pedalProps('throttle')}>
@@ -564,7 +566,7 @@ export function App() {
     <button
       type="button"
       className={`split-steer-btn ${(dir === 'left' ? hud.steerVisual < -0.2 : hud.steerVisual > 0.2) ? 'is-pressed' : ''}`}
-      aria-label={dir === 'left' ? 'Sola dön' : 'Sağa dön'}
+      aria-label={dir === 'left' ? 'Sol' : 'Sağ'}
       onPointerDown={(e) => {
         e.stopPropagation();
         if (engineRef.current) engineRef.current.input[dir] = true;
@@ -580,38 +582,48 @@ export function App() {
         if (engineRef.current) engineRef.current.input[dir] = false;
       }}
     >
-      {dir === 'left' ? <ChevronLeft size={30} /> : <ChevronRight size={30} />}
+      {dir === 'left' ? <ChevronLeft size={28} /> : <ChevronRight size={28} />}
     </button>
   );
 
   return (
-    <div className={`game-viewport atmos-${settings.atmosphere}`}>
-      {/* Phones are played sideways: portrait shows a rotate prompt (CSS decides when). */}
-      <div className="rotate-gate" aria-live="polite">
-        <div className="rotate-phone" aria-hidden="true" />
-        <strong>Telefonu yan çevir</strong>
-        <span>STACK DRIFT telefonda yatay oynanır.</span>
-      </div>
-      <canvas ref={canvasRef} className={`game-canvas ${settings.graphicsStyle === 'realistic' ? 'is-realistic' : 'is-pixel'}`} />
+    <div className={`game-viewport atmos-${settings.atmosphere} ${showTouch ? 'has-touch' : ''}`}>
+      <canvas ref={canvasRef} className="game-canvas is-realistic" />
 
       {/* LOADING */}
       {!loading.done && (
         <div className="loading-screen">
           <div className="loading-inner">
-            <span className="edition-badge">YENİ NESİL · PBR · HDR · GERÇEK ZAMANLI GÖLGE</span>
             <h1 className="loading-title">STACK DRIFT</h1>
             <div className="loading-track">
               <div className="loading-fill" style={{ width: `${Math.round(loading.p * 100)}%` }} />
             </div>
             <div className="loading-meta">
-              <span>Şehir yükleniyor… modeller, dokular, HDR gökyüzü</span>
+              <span>Yükleniyor…</span>
               <strong>%{Math.round(loading.p * 100)}</strong>
             </div>
-            <p className="loading-tip">
-              <Sparkles size={13} /> {tip}
-            </p>
           </div>
         </div>
+      )}
+
+      {/* SCREEN-EDGE BLOOD SPLATTER OVERLAY (Chase / 2.5D) */}
+      {hud.phase === 'playing' && !isCockpit && hud.splatterAlpha > 0.05 && (
+        <svg
+          className="screen-blood-overlay"
+          viewBox="0 0 320 180"
+          preserveAspectRatio="none"
+          style={{ opacity: Math.min(0.85, hud.splatterAlpha * 0.85) }}
+          aria-hidden="true"
+        >
+          <circle cx="24" cy="28" r="9" fill="#990a0f" />
+          <rect x="22" y="34" width="3.5" height="22" rx="1.7" fill="#7f080c" />
+          <circle cx="38" cy="18" r="4" fill="#dc1c24" />
+          <circle cx="294" cy="34" r="10" fill="#8c080d" />
+          <rect x="292" y="40" width="4" height="26" rx="2" fill="#6b060a" />
+          <circle cx="276" cy="24" r="4.5" fill="#dc1c24" />
+          <circle cx="44" cy="154" r="6" fill="#990a0f" />
+          <circle cx="282" cy="148" r="7" fill="#7f080c" />
+        </svg>
       )}
 
       {/* COCKPIT OVERLAY */}
@@ -630,109 +642,157 @@ export function App() {
         />
       )}
 
-      {/* IN-GAME HUD */}
+      {/* CLEAN MINIMAL IN-GAME HUD */}
       {hud.phase === 'playing' && (
         <>
-          <header className="hud-top">
-            <div className="hud-left-row">
+          <header className="hud-top clean-hud">
+            {/* TOP-LEFT: Compact Score / Combo / Armor / Wanted / Compass */}
             <div className="hud-left">
-              <div className={`wanted-row ${hud.searching ? 'is-searching' : ''}`} aria-label={`Aranma ${hud.wantedStars}`}>
-                {Array.from({ length: 5 }, (_, i) => (
-                  <Star key={i} size={15} className={i < hud.wantedStars ? 'star-on' : 'star-off'} fill={i < hud.wantedStars ? '#facc15' : 'none'} />
-                ))}
+              <div className="score-line">
+                <span className="hud-score">{hud.score.toLocaleString('tr-TR')}</span>
+                {hud.combo > 1 && (
+                  <span className="combo-badge">
+                    ×{hud.combo}
+                    <i style={{ width: `${hud.comboTimer * 100}%` }} />
+                  </span>
+                )}
               </div>
-              {hud.wantedStars > 0 && (
-                <div className={`evade-box ${hud.searching ? 'is-searching' : 'is-seen'}`} title="Polisin göremeyeceği yerde kal, yıldızın düşsün">
-                  <span>{hud.searching ? 'İZİ KAYBETTİR' : 'POLİS SENİ GÖRÜYOR'}</span>
-                  <div className="evade-track">
-                    <div className="evade-fill" style={{ width: `${Math.round(hud.evade * 100)}%` }} />
-                  </div>
-                </div>
-              )}
+
               <div className="hp-box">
-                <Shield size={13} />
+                <Shield size={12} />
                 <div className="hp-track">
                   <div className={`hp-fill ${hpPct < 30 ? 'is-low' : hpPct < 60 ? 'is-mid' : ''}`} style={{ width: `${hpPct}%` }} />
                 </div>
                 <span className="hp-num">{hud.hp}</span>
               </div>
-              <div className="hud-subrow">
-                <div className="chaos-pill" title="Kaos">
-                  <Skull size={12} /> {hud.splats}
-                </div>
-                <div className="chaos-pill is-cop" title="Patlatılan polis">
-                  <Flame size={12} /> {hud.wreckedPolice}
-                </div>
-              </div>
-            </div>
-            <DriverFace
-              face={hud.face}
-              phase={hud.phase}
-              paused={hud.paused}
-              speedKmh={hud.speedKmh}
-              driftAngle={hud.driftAngle}
-              airborne={hud.airborne}
-              nitroActive={hud.nitroActive}
-              braking={hud.braking}
-              wantedStars={hud.wantedStars}
-              hp={hud.hp}
-              maxHp={hud.maxHp}
-              violence={hud.violence}
-            />
-            </div>
 
-            <div className="hud-center">
-              <div className="hud-score">{hud.score.toLocaleString('tr-TR')}</div>
-              <div className={`survival-pill ${save.bestSurvival > 0 && hud.survivalSec > save.bestSurvival ? 'is-record' : ''}`} title="Hayatta kalma süresi">
-                <Timer size={12} />
-                <strong>{formatTime(hud.survivalSec)}</strong>
-                {save.bestSurvival > 0 && <span>/ {hud.survivalSec > save.bestSurvival ? 'REKOR!' : formatTime(save.bestSurvival)}</span>}
-              </div>
-              {hud.combo > 1 && (
-                <div className="combo-meter">
-                  <span>×{hud.combo}</span>
-                  <div className="combo-track">
-                    <div className="combo-fill" style={{ width: `${hud.comboTimer * 100}%` }} />
+              <div className="hud-micro-row">
+                {hud.wantedStars > 0 && (
+                  <div className={`wanted-row ${hud.searching ? 'is-searching' : ''}`} aria-label={`Aranma ${hud.wantedStars}`}>
+                    {Array.from({ length: 5 }, (_, i) => (
+                      <Star
+                        key={i}
+                        size={12}
+                        className={i < hud.wantedStars ? 'star-on' : 'star-off'}
+                        fill={i < hud.wantedStars ? '#facc15' : 'none'}
+                      />
+                    ))}
+                    {hud.searching && (
+                      <span className="evade-mini">
+                        <i style={{ width: `${Math.round(hud.evade * 100)}%` }} />
+                      </span>
+                    )}
                   </div>
+                )}
+                <div className="compass-pill">
+                  <span className="compass-arrow" style={{ transform: `rotate(${arrowDeg.toFixed(0)}deg)` }}>
+                    <Navigation size={11} fill="#22d3ee" />
+                  </span>
+                  <span>{hud.checkpointDistM}m</span>
                 </div>
-              )}
-              <div className="compass-pill">
-                <span className="compass-arrow" style={{ transform: `rotate(${arrowDeg.toFixed(0)}deg)` }}>
-                  <Navigation size={13} fill="#22d3ee" />
-                </span>
-                <span>HEDEF {hud.checkpointDistM}m</span>
               </div>
-              <div className="district-pill">{hud.districtName}</div>
             </div>
 
-            <div className="hud-right">
-              <div className="coin-pill">
-                <Coins size={13} /> {hud.coins}
-              </div>
-              <button type="button" className="hud-cam-btn" onClick={() => updateSettings({ cameraMode: nextCameraMode(settings.cameraMode) })} title="Kamera Değiştir (C)">
-                <Camera size={14} />
-                <span>{CAMERA_LABELS[settings.cameraMode]}</span>
+            {/* TOP-CENTER: Iconic Horrifying Pixel-Art Driver Portrait */}
+            <div className="hud-center">
+              <button
+                type="button"
+                className="driver-face-trigger"
+                onClick={() => setDriverPickerOpen((o) => !o)}
+                title={`${selectedDriver.name} — Sürücü Değiştir`}
+              >
+                <DriverFace
+                  driverId={save.selectedDriverId}
+                  face={hud.face}
+                  phase={hud.phase}
+                  paused={hud.paused}
+                  speedKmh={hud.speedKmh}
+                  driftAngle={hud.driftAngle}
+                  airborne={hud.airborne}
+                  nitroActive={hud.nitroActive}
+                  braking={hud.braking}
+                  wantedStars={hud.wantedStars}
+                  hp={hud.hp}
+                  maxHp={hud.maxHp}
+                  violence={hud.violence}
+                />
               </button>
-              <button type="button" className="hud-icon-btn" onClick={() => setSettingsOpen(true)} aria-label="Ayarlar" title="Ayarlar & Duraklat (Esc)">
+            </div>
+
+            {/* TOP-RIGHT: Compact Icon Controls (Garage / Driver / Camera / Audio / Reset / Settings) */}
+            <div className="hud-right">
+              <button type="button" className="hud-icon-btn" onClick={handleOpenGarage} aria-label="Garaj" title="Garaj">
+                <Car size={15} />
+              </button>
+              <button
+                type="button"
+                className={`hud-icon-btn ${driverPickerOpen ? 'is-active-icon' : ''}`}
+                onClick={() => setDriverPickerOpen((o) => !o)}
+                aria-label="Sürücü"
+                title="Sürücü Seç"
+              >
+                <Skull size={15} />
+              </button>
+              <button
+                type="button"
+                className="hud-icon-btn"
+                onClick={() => updateSettings({ cameraMode: nextCameraMode(settings.cameraMode) })}
+                aria-label="Kamera"
+                title={`Kamera: ${CAMERA_LABELS[settings.cameraMode]} (C)`}
+              >
+                <Camera size={15} />
+              </button>
+              <button
+                type="button"
+                className="hud-icon-btn"
+                onClick={() => updateSettings({ muted: !settings.muted })}
+                aria-label="Ses"
+                title={settings.muted ? 'Sesi Aç' : 'Sesi Kapat'}
+              >
+                {settings.muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+              </button>
+              <button type="button" className="hud-icon-btn" onClick={handleReset} aria-label="Sıfırla" title="Sıfırla (R)">
+                <RotateCcw size={14} />
+              </button>
+              <button type="button" className="hud-icon-btn" onClick={() => setSettingsOpen(true)} aria-label="Ayarlar" title="Ayarlar (Esc)">
                 <Settings size={15} />
               </button>
             </div>
           </header>
 
-          <Radar hud={hud} />
-          {settings.showFps && (
-            <div className="fps-pill" aria-label="Performans">
-              {hud.fps} FPS · %{hud.effectiveScale}
+          {/* QUICK IN-GAME 6-DRIVER PIXEL PICKER */}
+          {driverPickerOpen && (
+            <div className="driver-popover-backdrop" onClick={() => setDriverPickerOpen(false)}>
+              <div className="driver-popover" onClick={(e) => e.stopPropagation()}>
+                <div className="driver-popover-grid">
+                  {DRIVERS.map((drv) => {
+                    const active = save.selectedDriverId === drv.id;
+                    return (
+                      <button
+                        key={drv.id}
+                        type="button"
+                        className={`driver-pick-card ${active ? 'is-selected' : ''}`}
+                        onClick={() => handleSelectDriver(drv.id)}
+                      >
+                        <DriverFacePreview driverId={drv.id} active={active} />
+                        <span>{drv.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
           )}
+
+          <Radar hud={hud} />
+          {settings.showFps && <div className="fps-pill">{hud.fps} FPS</div>}
           {!isCockpit && <Speedometer hud={hud} accent={selectedCar.bodyColor} />}
           {hpPct < 30 && <div className="damage-vignette" />}
           {hud.airborne && <div className="air-tag">HAVADA!</div>}
           {hud.driftPts > 0 && (
             <div className="drift-meter" aria-live="off">
-              <span>DRİFT · {hud.driftAngle}°</span>
-              <strong>{hud.driftPts.toLocaleString('tr-TR')}</strong>
-              {hud.combo > 1 && <em>×{hud.combo}</em>}
+              <span>DRİFT {hud.driftAngle}°</span>
+              <strong>+{hud.driftPts.toLocaleString('tr-TR')}</strong>
             </div>
           )}
 
@@ -742,128 +802,139 @@ export function App() {
             </div>
           )}
 
-          <div className={`touch-dock layout-${settings.controlLayout}`} style={touchVars}>
-            {settings.controlLayout === 'right-handed' && (
-              <>
-                {renderSteerCluster()}
-                {renderActionCluster()}
-              </>
-            )}
-            {settings.controlLayout === 'left-handed' && (
-              <>
-                {renderActionCluster()}
-                {renderSteerCluster()}
-              </>
-            )}
-            {settings.controlLayout === 'split' && (
-              <>
-                {splitSteer('left')}
-                {renderActionCluster()}
-                {splitSteer('right')}
-              </>
-            )}
-          </div>
+          {showTouch && (
+            <div className={`touch-dock layout-${settings.controlLayout}`} style={touchVars}>
+              {settings.controlLayout === 'right-handed' && (
+                <>
+                  {renderSteerCluster()}
+                  {renderActionCluster()}
+                </>
+              )}
+              {settings.controlLayout === 'left-handed' && (
+                <>
+                  {renderActionCluster()}
+                  {renderSteerCluster()}
+                </>
+              )}
+              {settings.controlLayout === 'split' && (
+                <>
+                  {splitSteer('left')}
+                  {renderActionCluster()}
+                  {splitSteer('right')}
+                </>
+              )}
+            </div>
+          )}
         </>
       )}
 
-      {/* MENU & GARAGE */}
+      {/* CLEAN MENU, 6-DRIVER SELECTOR & 12-CAR GARAGE */}
       {hud.phase === 'menu' && loading.done && !settingsOpen && (
         <div className="overlay-backdrop menu-backdrop">
-          <div className="menu-card">
+          <div className="menu-card clean-menu-card">
             <div className="menu-top-stats">
               <span className="stat-chip">
-                <Trophy size={13} /> Rekor: {save.bestScore.toLocaleString('tr-TR')}
+                <Trophy size={12} /> {save.bestScore.toLocaleString('tr-TR')}
               </span>
-              {save.bestSurvival > 0 && (
-                <span className="stat-chip">
-                  <Timer size={13} /> {formatTime(save.bestSurvival)}
-                </span>
-              )}
               <span className="stat-chip is-gold">
-                <Coins size={13} /> {save.totalCoins} Altın
+                <Coins size={12} /> {save.totalCoins}
               </span>
               <div className="menu-icon-group">
                 <button type="button" className="hud-icon-btn" onClick={() => updateSettings({ muted: !settings.muted })} aria-label="Ses">
                   {settings.muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
                 </button>
-                <button type="button" className="hud-icon-btn" onClick={() => setSettingsOpen(true)} aria-label="Ayarlar" title="Ayarlar">
+                <button type="button" className="hud-icon-btn" onClick={() => setSettingsOpen(true)} aria-label="Ayarlar">
                   <Settings size={15} />
                 </button>
               </div>
             </div>
 
-            <div className="title-block">
-              <span className="edition-badge">KAOS ŞEHRİ · CARMAGEDDON × CRAZY TAXI × GTA</span>
+            <div className="title-block compact-title">
               <h1>STACK DRIFT</h1>
-              <p>Drift at, binaları yık, polisi atlat, checkpoint kap — şehri ateşe ver.</p>
             </div>
 
-            <div className="quick-style-row">
-              <button type="button" className={`quick-cam-chip ${settings.graphicsStyle === 'realistic' ? 'is-active is-real' : ''}`} onClick={() => updateSettings({ graphicsStyle: 'realistic' })}>
-                <Sparkles size={13} /> ULTRA GERÇEKÇİ
-              </button>
-              <button type="button" className={`quick-cam-chip ${settings.graphicsStyle === 'pixel' ? 'is-active' : ''}`} onClick={() => updateSettings({ graphicsStyle: 'pixel' })}>
-                PİKSEL MOD
-              </button>
+            {/* 6 HORROR PIXEL DRIVERS */}
+            <div className="menu-section">
+              <div className="section-head">
+                <span>SÜRÜCÜ</span>
+                <strong>{selectedDriver.name}</strong>
+              </div>
+              <div className="driver-strip">
+                {DRIVERS.map((drv) => {
+                  const active = save.selectedDriverId === drv.id;
+                  return (
+                    <button
+                      key={drv.id}
+                      type="button"
+                      className={`driver-mini-btn ${active ? 'is-selected' : ''}`}
+                      onClick={() => handleSelectDriver(drv.id)}
+                      title={drv.name}
+                    >
+                      <DriverFacePreview driverId={drv.id} active={active} />
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
+            {/* 12 REALISTIC 3D CARS */}
+            <div className="menu-section">
+              <div className="section-head">
+                <span>GARAJ ({CARS.length})</span>
+                <strong>{selectedCar.name}</strong>
+              </div>
+              <div className="garage-grid scrollable-garage">
+                {CARS.map((car) => {
+                  const unlocked = save.unlockedIds.includes(car.id) || car.unlockCoins === 0;
+                  const active = selectedCar.id === car.id;
+                  const canBuy = !unlocked && save.totalCoins >= car.unlockCoins;
+                  return (
+                    <button
+                      key={car.id}
+                      type="button"
+                      className={`car-card ${active ? 'is-selected' : ''} ${!unlocked ? 'is-locked' : ''}`}
+                      onClick={() => handleSelectCar(car)}
+                    >
+                      <span className="car-swatch" style={{ background: car.bodyColor }} />
+                      <div className="car-info">
+                        <div className="car-head">
+                          <strong>{car.name}</strong>
+                          {!unlocked && (
+                            <span className={`unlock-pill ${canBuy ? 'can-buy' : ''}`}>
+                              <Lock size={9} /> {car.unlockCoins}
+                            </span>
+                          )}
+                        </div>
+                        <div className="car-stats">
+                          <i style={{ width: `${Math.min(100, ((car.maxSpeed - 280) / 95) * 100)}%` }} />
+                          <i style={{ width: `${Math.min(100, (car.maxHp / 245) * 100)}%` }} className="is-armor" />
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* QUICK ATMOSPHERE CHIPS */}
             <div className="quick-atmos-row">
               {(['sunset', 'neon', 'rain', 'fog'] as Atmosphere[]).map((a) => (
-                <button key={a} type="button" className={`quick-cam-chip ${settings.atmosphere === a ? 'is-active' : ''}`} onClick={() => updateSettings({ atmosphere: a })}>
+                <button
+                  key={a}
+                  type="button"
+                  className={`quick-cam-chip ${settings.atmosphere === a ? 'is-active' : ''}`}
+                  onClick={() => updateSettings({ atmosphere: a })}
+                >
                   {ATMOS_ICONS[a]} {ATMOSPHERE_LABELS[a]}
                 </button>
               ))}
             </div>
 
-            <div className="quick-cam-row">
-              {(['isometric', 'chase', 'cockpit'] as const).map((cam) => (
-                <button key={cam} type="button" className={`quick-cam-chip ${settings.cameraMode === cam ? 'is-active' : ''}`} onClick={() => updateSettings({ cameraMode: cam })}>
-                  <Camera size={12} /> {CAMERA_LABELS[cam]}
-                </button>
-              ))}
-            </div>
-
-            <div className="garage-grid">
-              {CARS.map((car) => {
-                const unlocked = save.unlockedIds.includes(car.id) || car.unlockCoins === 0;
-                const active = selectedCar.id === car.id;
-                const canBuy = !unlocked && save.totalCoins >= car.unlockCoins;
-                return (
-                  <button key={car.id} type="button" className={`car-card ${active ? 'is-selected' : ''} ${!unlocked ? 'is-locked' : ''}`} onClick={() => handleSelectCar(car)}>
-                    <span className="car-swatch" style={{ background: car.bodyColor }} />
-                    <div className="car-info">
-                      <div className="car-head">
-                        <strong>{car.name}</strong>
-                        {!unlocked && (
-                          <span className={`unlock-pill ${canBuy ? 'can-buy' : ''}`}>
-                            <Lock size={10} /> {car.unlockCoins}
-                          </span>
-                        )}
-                      </div>
-                      <span>{car.subtitle}</span>
-                      <div className="car-stats">
-                        <i style={{ width: `${((car.maxSpeed - 280) / 90) * 100}%` }} title="Hız" />
-                        <i style={{ width: `${(car.maxHp / 170) * 100}%` }} title="Zırh" className="is-armor" />
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
             <div className="menu-cta-row">
               <button type="button" className="btn-play flex-1" onClick={handleStart}>
                 <Play size={18} fill="currentColor" />
-                SÜRÜŞE BAŞLA
+                OYNA
               </button>
-              <button type="button" className="btn-settings-pill" onClick={() => setSettingsOpen(true)}>
-                <Settings size={16} />
-                Ayarlar
-              </button>
-            </div>
-
-            <div className="controls-hint">
-              <kbd>W</kbd> Gaz · <kbd>S</kbd> Fren/Geri · <kbd>A</kbd>/<kbd>D</kbd> Yön · <kbd>Space</kbd> Drift · <kbd>Shift</kbd> Nitro · <kbd>C</kbd> Kamera · <kbd>G</kbd> Grafik
             </div>
           </div>
         </div>
@@ -874,7 +945,7 @@ export function App() {
         <div className="overlay-backdrop">
           <div className="menu-card gameover-card">
             {lastRun.isNewBest && <div className="new-best-pill">YENİ REKOR!</div>}
-            <h2>ARAÇ PARÇALANDI!</h2>
+            <h2>ARAÇ PARÇALANDI</h2>
             <div className="final-score">{lastRun.score.toLocaleString('tr-TR')}</div>
             <div className="summary-grid">
               <div className="sum-box">
@@ -882,23 +953,23 @@ export function App() {
                 <strong>+{lastRun.coins}</strong>
               </div>
               <div className="sum-box">
-                <span>Patlatılan Polis</span>
+                <span>Polis</span>
                 <strong>{lastRun.wreckedPolice}</strong>
               </div>
               <div className="sum-box">
-                <span>Sokak Kaosu</span>
+                <span>Kaos</span>
                 <strong>{lastRun.splats}</strong>
               </div>
               <div className="sum-box">
-                <span>Checkpoint</span>
+                <span>Hedef</span>
                 <strong>{lastRun.checkpoints}</strong>
               </div>
               <div className="sum-box">
-                <span>Maks. Kombo</span>
+                <span>Kombo</span>
                 <strong>×{lastRun.maxCombo}</strong>
               </div>
               <div className={`sum-box ${lastRun.isNewBestTime ? 'is-best' : ''}`}>
-                <span>{lastRun.isNewBestTime ? 'Hayatta Kalma · REKOR' : 'Hayatta Kalma'}</span>
+                <span>Süre</span>
                 <strong>{formatTime(lastRun.survivalSec)}</strong>
               </div>
             </div>
@@ -910,16 +981,9 @@ export function App() {
               <div className="gameover-secondary-row">
                 <button type="button" className="btn-secondary flex-1" onClick={handleShare}>
                   {copied ? <Check size={15} /> : <Share2 size={15} />}
-                  {copied ? 'Kopyalandı!' : 'Skoru Kopyala'}
+                  {copied ? 'Kopyalandı' : 'Paylaş'}
                 </button>
-                <button
-                  type="button"
-                  className="btn-secondary flex-1"
-                  onClick={() => {
-                    setLastRun(null);
-                    engineRef.current?.returnToMenu();
-                  }}
-                >
+                <button type="button" className="btn-secondary flex-1" onClick={handleOpenGarage}>
                   Garaj
                 </button>
               </div>

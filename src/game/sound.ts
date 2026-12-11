@@ -7,6 +7,9 @@ class ArcadeSound {
   private master: GainNode | null = null;
   private noiseBuf: AudioBuffer | null = null;
   private muted = false;
+  private volume = 0.85;
+  private lastScreamAt = 0;
+  private lastAnimalAt = 0;
 
   private engineGain: GainNode | null = null;
   private engineFilter: BiquadFilterNode | null = null;
@@ -34,7 +37,7 @@ class ArcadeSound {
       comp.attack.value = 0.004;
       comp.release.value = 0.2;
       const master = ctx.createGain();
-      master.gain.value = this.muted ? 0 : 0.9;
+      master.gain.value = this.muted ? 0 : this.volume;
       master.connect(comp);
       comp.connect(ctx.destination);
       this.master = master;
@@ -45,19 +48,20 @@ class ArcadeSound {
       for (let i = 0; i < ch.length; i++) ch[i] = Math.random() * 2 - 1;
       this.noiseBuf = buf;
 
-      // ── Engine: saw + sub-square + detuned saw through a resonant low-pass ──
+      // ── Meaty V8 Engine: fundamental saw + deep sub-square + muscular fifth harmonic + detuned saw ──
       const ef = ctx.createBiquadFilter();
       ef.type = 'lowpass';
-      ef.frequency.value = 400;
-      ef.Q.value = 3;
+      ef.frequency.value = 420;
+      ef.Q.value = 3.2;
       const eg = ctx.createGain();
       eg.gain.value = 0;
       ef.connect(eg);
       eg.connect(master);
       const specs: [OscillatorType, number, number][] = [
-        ['sawtooth', 1, 0.5],
-        ['square', 0.5, 0.35],
-        ['sawtooth', 1.012, 0.3],
+        ['sawtooth', 1, 0.52],
+        ['square', 0.5, 0.42],
+        ['sawtooth', 1.014, 0.34],
+        ['sawtooth', 1.5, 0.24],
       ];
       for (const [type, , vol] of specs) {
         const o = ctx.createOscillator();
@@ -166,7 +170,12 @@ class ArcadeSound {
 
   public setMuted(m: boolean) {
     this.muted = m;
-    if (this.ctx && this.master) this.master.gain.setTargetAtTime(m ? 0 : 0.9, this.ctx.currentTime, 0.05);
+    if (this.ctx && this.master) this.master.gain.setTargetAtTime(m ? 0 : this.volume, this.ctx.currentTime, 0.05);
+  }
+
+  public setVolume(v: number) {
+    this.volume = Math.max(0, Math.min(1, v));
+    if (this.ctx && this.master && !this.muted) this.master.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.05);
   }
 
   public updateDrive(speedRatio: number, drifting: boolean, nitroActive: boolean, active: boolean, braking = false) {
@@ -189,7 +198,8 @@ class ArcadeSound {
     const base = 52 + this.gearPhase * 120 + gear * 10 + (nitroActive ? 28 : 0);
     this.engineOscs[0].frequency.setTargetAtTime(base, now, 0.04);
     this.engineOscs[1].frequency.setTargetAtTime(base * 0.5, now, 0.04);
-    this.engineOscs[2].frequency.setTargetAtTime(base * 1.012, now, 0.04);
+    this.engineOscs[2].frequency.setTargetAtTime(base * 1.014, now, 0.04);
+    this.engineOscs[3]?.frequency.setTargetAtTime(base * 1.5, now, 0.04);
     this.engineFilter.frequency.setTargetAtTime(320 + this.gearPhase * 1500 + (nitroActive ? 900 : 0), now, 0.05);
     this.engineGain.gain.setTargetAtTime(0.05 + sr * 0.035, now, 0.08);
     this.whineOsc?.frequency.setTargetAtTime(base * 5.2, now, 0.05);
@@ -212,13 +222,14 @@ class ArcadeSound {
     const k = shifting ? 0.09 : 0.03;
     this.engineOscs[0].frequency.setTargetAtTime(base, now, k);
     this.engineOscs[1].frequency.setTargetAtTime(base * 0.5, now, k);
-    this.engineOscs[2].frequency.setTargetAtTime(base * 1.013, now, k);
-    const open = 0.35 + load * 0.65;
-    this.engineFilter.frequency.setTargetAtTime((260 + r * 1900) * open + (nitroActive ? 900 : 0), now, 0.05);
-    this.engineGain.gain.setTargetAtTime((0.035 + r * 0.03) * (0.55 + load * 0.45) * (shifting ? 0.6 : 1), now, 0.05);
+    this.engineOscs[2].frequency.setTargetAtTime(base * 1.014, now, k);
+    this.engineOscs[3]?.frequency.setTargetAtTime(base * 1.5, now, k);
+    const open = 0.38 + load * 0.62;
+    this.engineFilter.frequency.setTargetAtTime((280 + r * 2000) * open + (nitroActive ? 950 : 0), now, 0.05);
+    this.engineGain.gain.setTargetAtTime((0.042 + r * 0.036) * (0.55 + load * 0.45) * (shifting ? 0.6 : 1), now, 0.05);
     this.whineOsc?.frequency.setTargetAtTime(base * 5.2, now, 0.05);
-    this.whineGain?.gain.setTargetAtTime(nitroActive ? 0.03 : 0.003 + 0.005 * r * load, now, 0.1);
-    this.screechGain.gain.setTargetAtTime(Math.max(0, Math.min(1, screech)) * 0.08, now, 0.05);
+    this.whineGain?.gain.setTargetAtTime(nitroActive ? 0.035 : 0.003 + 0.005 * r * load, now, 0.1);
+    this.screechGain.gain.setTargetAtTime(Math.max(0, Math.min(1, screech)) * 0.095, now, 0.04);
     this.windFilter?.frequency.setTargetAtTime(300 + speed01 * 1500, now, 0.1);
     this.windGain.gain.setTargetAtTime(speed01 * 0.065, now, 0.15);
   }
@@ -316,29 +327,205 @@ class ArcadeSound {
     this.tone('sine', 140, 50, 0.2, 0.12);
   }
 
-  /** Wet flesh impact + bone crack; intensity 0..1. */
+  /** Formant-synthesized horror/arcade vocal screams (5 distinct variations: shriek, guttural yell, panic wail, manic horror, gasp). */
+  public playScream(manic = false) {
+    const ctx = this.ready();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    if (now - this.lastScreamAt < 0.085) return;
+    this.lastScreamAt = now;
+
+    const variant = Math.floor(Math.random() * 5);
+    const presets: [number, number, number, number, number, number][] = [
+      // [f0, f1, formant1, formant2, dur, vibHz]
+      [620, 440, 1150, 2650, 0.55, 16], // high-pitched terrified shriek
+      [230, 155, 760, 1850, 0.5, 12],   // deep guttural agony yell
+      [480, 740, 1020, 2350, 0.62, 22], // frantic rising terror wail
+      [740, 320, 1320, 2850, 0.42, 18], // sudden blood-curdling horror yelp
+      [350, 210, 900, 2100, 0.68, 14],  // long agonizing Carmageddon scream
+    ];
+    const [baseF0, baseF1, form1, form2, dur, vibHz] = presets[variant];
+    const pitchJitter = 0.88 + Math.random() * 0.28 + (manic ? 0.12 : 0);
+
+    const src = ctx.createOscillator();
+    src.type = variant % 2 === 0 ? 'sawtooth' : 'square';
+    src.frequency.setValueAtTime(baseF0 * pitchJitter, now);
+    src.frequency.exponentialRampToValueAtTime(Math.max(80, baseF1 * pitchJitter), now + dur);
+
+    // Vocal vibrato / panic quiver
+    const vib = ctx.createOscillator();
+    vib.frequency.value = vibHz;
+    const vibG = ctx.createGain();
+    vibG.gain.value = baseF0 * 0.065;
+    vib.connect(vibG);
+    vibG.connect(src.frequency);
+
+    // Dual parallel vocal formant filters + breathy scream noise
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.001, now);
+    env.gain.linearRampToValueAtTime(0.16, now + 0.035);
+    env.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+
+    for (const [ff, q, gAmt] of [[form1, 4.5, 0.7], [form2, 6.0, 0.45]] as const) {
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(ff * (0.94 + Math.random() * 0.14), now);
+      bp.Q.value = q;
+      const fg = ctx.createGain();
+      fg.gain.value = gAmt;
+      src.connect(bp);
+      bp.connect(fg);
+      fg.connect(env);
+    }
+    // Raspy glottal shriek noise layer
+    const rasp = this.noiseSource(false);
+    const rbp = ctx.createBiquadFilter();
+    rbp.type = 'bandpass';
+    rbp.frequency.value = form2;
+    rbp.Q.value = 3;
+    const rg = ctx.createGain();
+    rg.gain.value = 0.22;
+    rasp.connect(rbp);
+    rbp.connect(rg);
+    rg.connect(env);
+
+    env.connect(this.master!);
+    src.start(now);
+    vib.start(now);
+    rasp.start(now, Math.random());
+    src.stop(now + dur + 0.03);
+    vib.stop(now + dur + 0.03);
+    rasp.stop(now + dur + 0.03);
+  }
+
+  /** Distinct animal vocalizations on scatter or impact (horse, cow, sheep, dog, cat, rat, pigeon). */
+  public playAnimal(kind: 'horse' | 'cow' | 'sheep' | 'dog' | 'cat' | 'rat' | 'pigeon') {
+    const ctx = this.ready();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    if (now - this.lastAnimalAt < 0.08) return;
+    this.lastAnimalAt = now;
+
+    if (kind === 'cow') {
+      // Resonant farm cow moo (low sawtooth through nasal formant)
+      const o = ctx.createOscillator();
+      o.type = 'sawtooth';
+      o.frequency.setValueAtTime(145, now);
+      o.frequency.exponentialRampToValueAtTime(92, now + 0.62);
+      const f = ctx.createBiquadFilter();
+      f.type = 'bandpass';
+      f.frequency.setValueAtTime(420, now);
+      f.frequency.linearRampToValueAtTime(280, now + 0.62);
+      f.Q.value = 4.2;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.24, now + 0.06);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.65);
+      o.connect(f);
+      f.connect(g);
+      g.connect(this.master!);
+      o.start(now);
+      o.stop(now + 0.68);
+    } else if (kind === 'horse') {
+      // Panic horse whinny/neigh with rapid vibrato drop
+      const o = ctx.createOscillator();
+      o.type = 'sawtooth';
+      o.frequency.setValueAtTime(920, now);
+      o.frequency.exponentialRampToValueAtTime(340, now + 0.55);
+      const lfo = ctx.createOscillator();
+      lfo.frequency.value = 18;
+      const lg = ctx.createGain();
+      lg.gain.value = 85;
+      lfo.connect(lg);
+      lg.connect(o.frequency);
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 1400;
+      bp.Q.value = 3.5;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.18, now + 0.04);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.58);
+      o.connect(bp);
+      bp.connect(g);
+      g.connect(this.master!);
+      o.start(now);
+      lfo.start(now);
+      o.stop(now + 0.6);
+      lfo.stop(now + 0.6);
+    } else if (kind === 'sheep') {
+      // Fast tremolo sheep bleat
+      const o = ctx.createOscillator();
+      o.type = 'sawtooth';
+      o.frequency.setValueAtTime(420, now);
+      o.frequency.linearRampToValueAtTime(370, now + 0.42);
+      const lfo = ctx.createOscillator();
+      lfo.frequency.value = 26;
+      const lg = ctx.createGain();
+      lg.gain.value = 38;
+      lfo.connect(lg);
+      lg.connect(o.frequency);
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 1150;
+      bp.Q.value = 4.5;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.16, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.44);
+      o.connect(bp);
+      bp.connect(g);
+      g.connect(this.master!);
+      o.start(now);
+      lfo.start(now);
+      o.stop(now + 0.46);
+      lfo.stop(now + 0.46);
+    } else if (kind === 'dog') {
+      // Startled bark/yelp
+      this.tone('sawtooth', 580, 230, 0.16, 0.14);
+      this.noise(0.12, 0.12, 'bandpass', 1200, 600, 2.5);
+    } else if (kind === 'cat') {
+      this.tone('sawtooth', 1100, 1680, 0.12, 0.1);
+      this.tone('sawtooth', 1680, 720, 0.24, 0.09, 0.11);
+    } else if (kind === 'rat') {
+      this.tone('sine', 3300, 5100, 0.08, 0.08);
+      this.tone('sine', 4600, 2900, 0.07, 0.07, 0.07);
+    } else {
+      this.noise(0.24, 0.09, 'bandpass', 1600, 900, 2);
+    }
+  }
+
+  /** Visceral multi-layer wet crunch + arterial splat + bone snap; intensity 0..1. */
   public playGore(intensity = 0.5) {
-    const k = Math.max(0.2, Math.min(1, intensity));
-    this.noise(0.18 + k * 0.25, 0.16 + k * 0.18, 'lowpass', 700, 90, 1.4);
-    this.tone('sine', 110, 38, 0.22, 0.14 * k);
-    // bone crack
-    this.noise(0.05, 0.12 * k, 'bandpass', 2600, 1400, 6, 0.02);
-    if (k > 0.6) {
-      this.noise(0.04, 0.1, 'bandpass', 3400, 1800, 8, 0.09);
-      this.noise(0.35, 0.12, 'lowpass', 500, 120, 2, 0.05); // squelch
+    const k = Math.max(0.25, Math.min(1, intensity));
+    // Wet meaty crunch + low sub impact
+    this.noise(0.22 + k * 0.3, 0.22 + k * 0.22, 'lowpass', 950, 95, 1.5);
+    this.tone('sine', 125, 34, 0.26, 0.19 * k);
+    // Crisp bone-crack transients
+    this.noise(0.045, 0.18 * k, 'bandpass', 2800, 1400, 6.5, 0.015);
+    this.noise(0.04, 0.14 * k, 'bandpass', 3600, 1900, 8, 0.065);
+    // Liquid splatter & visceral squelch
+    this.noise(0.36, 0.16 * k, 'bandpass', 1400, 320, 2.2, 0.04);
+    if (k > 0.65) {
+      this.noise(0.45, 0.18, 'lowpass', 620, 100, 2.4, 0.08);
     }
   }
 
   public playExplosion(size = 1) {
-    this.noise(1.6 * size, 0.42, 'lowpass', 1600, 60, 0.7);
-    this.tone('sine', 90, 28, 0.9 * size, 0.28);
-    this.noise(0.18, 0.2, 'highpass', 2000, 900, 0.5);
+    this.noise(1.6 * size, 0.44, 'lowpass', 1600, 60, 0.7);
+    this.tone('sine', 90, 28, 0.9 * size, 0.3);
+    this.noise(0.18, 0.22, 'highpass', 2000, 900, 0.5);
   }
 
+  /** Thunderous building collapse + cascading structural cracks + shattering glass booms! */
   public playCollapse() {
-    this.noise(2.6, 0.38, 'lowpass', 600, 40, 0.6);
-    this.tone('sine', 55, 25, 2.2, 0.22);
-    for (let i = 0; i < 6; i++) this.noise(0.3, 0.12, 'bandpass', 300 + Math.random() * 600, 120, 2, 0.2 + i * 0.25);
+    this.noise(2.9, 0.46, 'lowpass', 720, 38, 0.65);
+    this.tone('sine', 62, 22, 2.4, 0.32);
+    this.playGlass();
+    this.noise(0.35, 0.24, 'highpass', 3200, 6500, 0.8, 0.12);
+    for (let i = 0; i < 8; i++) {
+      this.noise(0.32, 0.16, 'bandpass', 280 + Math.random() * 680, 110, 2.2, 0.16 + i * 0.22);
+    }
+    window.setTimeout(() => this.playGlass(), 240);
   }
 
   public playHydrant() {

@@ -6,9 +6,24 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { CarSpec } from './cars';
 import { additive, cachedGeo, glass, glow, isPixel, nightGlow, paint, registerNightReactive, setShadows, shadowBlob, std } from './materials';
 import { realisticAssets } from './realisticAssets';
-import { getBeamTexture, getLightPoolTexture, toTexture } from './textures';
+import { getBeamTexture, getLightPoolTexture, getSplatTexture, toTexture } from './textures';
 
-export type VehicleKind = 'sedan' | 'hatch' | 'suv' | 'van' | 'bus' | 'police' | 'swat' | 'taxi' | 'pickup' | 'sport';
+export type VehicleKind =
+  | 'sedan'
+  | 'hatch'
+  | 'suv'
+  | 'van'
+  | 'bus'
+  | 'police'
+  | 'swat'
+  | 'taxi'
+  | 'pickup'
+  | 'sport'
+  | 'muscle'
+  | 'monster'
+  | 'ambulance'
+  | 'rig'
+  | 'buggy';
 
 interface VehicleDef {
   L: number;
@@ -25,7 +40,10 @@ interface VehicleDef {
   tailY: number;
 }
 
-const DEFS: Record<'sedan' | 'hatch' | 'suv' | 'van' | 'bus' | 'swat' | 'pickup' | 'sport', VehicleDef> = {
+const DEFS: Record<
+  'sedan' | 'hatch' | 'suv' | 'van' | 'bus' | 'swat' | 'pickup' | 'sport' | 'muscle' | 'monster' | 'ambulance' | 'rig' | 'buggy',
+  VehicleDef
+> = {
   sedan: {
     L: 26, W: 11.8, wheelR: 2.3, wheelW: 2.1, wheelX: [-8.0, 8.3], sill: 1.7,
     top: [[13, 1.7], [13.25, 3.4], [12.7, 4.6], [11.5, 5.2], [4.6, 5.9], [-7.4, 6.0], [-11.7, 5.8], [-12.9, 4.9], [-13.1, 3.2], [-13, 1.7]],
@@ -65,6 +83,31 @@ const DEFS: Record<'sedan' | 'hatch' | 'suv' | 'van' | 'bus' | 'swat' | 'pickup'
     L: 26, W: 12.4, wheelR: 2.35, wheelW: 2.5, wheelX: [-8.2, 8.4], sill: 1.5,
     top: [[13, 1.5], [13.35, 2.9], [12.4, 3.9], [10.8, 4.4], [3.6, 5.0], [-8.0, 5.4], [-12.6, 5.3], [-13.2, 3.8], [-13, 1.5]],
     cabin: [[3.9, 4.8], [-0.5, 7.5], [-5.0, 7.6], [-9.1, 5.2]], cabinW: 0.8, roof: [-5.2, -0.2, 7.55], headY: 3.6, tailY: 4.4,
+  },
+  muscle: {
+    L: 28, W: 13.0, wheelR: 2.55, wheelW: 2.6, wheelX: [-8.6, 9.0], sill: 1.7,
+    top: [[14, 1.7], [14.3, 3.5], [13.8, 4.9], [12.2, 5.5], [3.4, 5.9], [-9.4, 6.2], [-13.4, 6.0], [-14.2, 4.5], [-14, 1.7]],
+    cabin: [[3.7, 5.7], [-0.2, 8.7], [-6.8, 8.8], [-10.4, 6.0]], cabinW: 0.84, roof: [-7.0, 0.0, 8.75], headY: 4.4, tailY: 5.0,
+  },
+  monster: {
+    L: 32, W: 15.6, wheelR: 4.55, wheelW: 3.9, wheelX: [-10.0, 10.2], sill: 5.2,
+    top: [[16, 5.2], [16.3, 7.8], [15.4, 10.2], [13.8, 10.8], [6.4, 11.4], [-3.2, 11.4], [-15.6, 11.4], [-16.0, 9.4], [-16.0, 5.2]],
+    cabin: [[6.6, 11.2], [3.4, 15.6], [-2.4, 15.8], [-3.2, 11.2]], cabinW: 0.88, roof: [-2.6, 3.6, 15.75], headY: 9.2, tailY: 10.0,
+  },
+  ambulance: {
+    L: 32, W: 13.4, wheelR: 2.75, wheelW: 2.4, wheelX: [-10.2, 10.2], sill: 2.2,
+    top: [[16, 2.2], [16.2, 4.8], [15.6, 7.4], [12.8, 8.2], [10.4, 13.8], [6.2, 14.0], [6.0, 15.6], [-15.8, 15.6], [-16.0, 14.2], [-16.0, 2.2]],
+    cabin: [[12.7, 8.4], [10.5, 13.2], [6.6, 13.3], [6.6, 8.5]], cabinW: 1.01, roof: null, headY: 5.8, tailY: 7.4,
+  },
+  rig: {
+    L: 38, W: 15.2, wheelR: 3.85, wheelW: 3.3, wheelX: [-12.5, 12.2], sill: 3.4,
+    top: [[19, 3.4], [19.2, 7.6], [18.4, 10.6], [8.0, 11.0], [7.2, 17.6], [-5.2, 17.6], [-6.0, 10.2], [-18.6, 10.2], [-19.0, 7.4], [-19.0, 3.4]],
+    cabin: [[7.8, 11.3], [7.2, 16.6], [-4.4, 16.6], [-4.8, 11.3]], cabinW: 0.96, roof: [-4.6, 7.4, 17.65], headY: 6.4, tailY: 7.4,
+  },
+  buggy: {
+    L: 24, W: 12.8, wheelR: 2.95, wheelW: 2.7, wheelX: [-8.2, 8.4], sill: 2.2,
+    top: [[12, 2.2], [12.2, 3.6], [10.2, 4.4], [4.2, 5.2], [-5.6, 5.8], [-11.8, 6.2], [-12.2, 4.4], [-12, 2.2]],
+    cabin: null, cabinW: 0.78, roof: null, headY: 3.8, tailY: 5.2,
   },
 };
 
@@ -278,6 +321,8 @@ export interface CarRig {
   width: number;
   headlights: THREE.Object3D;
   underglow?: THREE.Mesh;
+  /** Dynamic hood/bumper blood stain overlay mesh whose opacity rises with pedestrian kills. */
+  hoodBlood?: THREE.Mesh;
 }
 
 function addLights(root: THREE.Group, d: VehicleDef, brakeMat?: THREE.MeshBasicMaterial) {
@@ -366,10 +411,75 @@ export function buildVehicle(kind: VehicleKind, color: number, opts: { player?: 
       const midX = (d.roof[0] + d.roof[1]) / 2;
       parts.push({ g: box(0.9, d.roof[2] - d.cabin[0][1], d.W * d.cabinW + 0.15, midX, (d.roof[2] + d.cabin[0][1]) / 2, 0), c: 0x0d0e10 });
     }
-    if (kind === 'swat' || kind === 'pickup') {
-      // Push / bull bar
-      parts.push({ g: box(1.2, 4.2, d.W * 0.8, d.L / 2 + 1.0, d.sill + 2.4, 0), c: 0x111215 });
-      parts.push({ g: box(1.0, 0.8, d.W * 0.9, d.L / 2 + 1.0, d.sill + 4.6, 0), c: 0x111215 });
+    if (kind === 'swat' || kind === 'pickup' || kind === 'monster' || kind === 'ambulance' || kind === 'van' || kind === 'rig' || kind === 'buggy' || kind === 'muscle') {
+      // Heavy steel push / bull bar
+      parts.push({ g: box(1.3, 4.2, d.W * 0.84, d.L / 2 + 1.0, d.sill + 2.4, 0), c: 0x16181d });
+      parts.push({ g: box(1.1, 0.9, d.W * 0.92, d.L / 2 + 1.0, d.sill + 4.6, 0), c: 0x16181d });
+    }
+    if (kind === 'monster' || kind === 'van' || kind === 'swat' || kind === 'rig' || kind === 'buggy' || kind === 'muscle') {
+      // Carmageddon spiked front ram teeth!
+      const spikeCount = kind === 'rig' || kind === 'monster' ? 6 : 5;
+      for (let si = 0; si < spikeCount; si++) {
+        const sz = ((si / (spikeCount - 1)) - 0.5) * d.W * 0.78;
+        const cone = new THREE.ConeGeometry(0.65, 2.8, 6);
+        cone.rotateZ(-Math.PI / 2);
+        cone.translate(d.L / 2 + 2.6, d.sill + 2.6, sz);
+        parts.push({ g: cone, c: 0xb8bec6 });
+      }
+    }
+    if (kind === 'muscle') {
+      // Exposed chrome V8 supercharger blower + crimson intake scoop sticking out of the hood
+      parts.push({ g: box(4.6, 2.4, 3.8, 7.2, 6.7, 0), c: 0xd8dde4 });
+      parts.push({ g: box(1.8, 1.4, 3.2, 9.6, 7.6, 0), c: 0xdc2626 });
+      // Rear ducktail spoiler + dual chrome exhausts
+      parts.push({ g: box(1.8, 1.2, d.W * 0.96, -12.8, 6.6, 0), c: 0x111214 });
+      parts.push({ g: box(2.0, 0.7, 0.7, -14.2, 2.4, -3.6), c: 0xd8dde4 });
+      parts.push({ g: box(2.0, 0.7, 0.7, -14.2, 2.4, 3.6), c: 0xd8dde4 });
+    }
+    if (kind === 'ambulance') {
+      // Red rescue stripes + side medical crosses
+      for (const side of [-1, 1]) {
+        parts.push({ g: box(20, 1.4, 0.25, -4, 7.2, side * (d.W / 2 + 0.08)), c: 0xdc2626 });
+        parts.push({ g: box(1.4, 5.2, 0.3, -5, 11.4, side * (d.W / 2 + 0.08)), c: 0xdc2626 });
+        parts.push({ g: box(5.2, 1.4, 0.3, -5, 11.4, side * (d.W / 2 + 0.08)), c: 0xdc2626 });
+      }
+    }
+    if (kind === 'rig') {
+      // Towering twin chrome smokestacks + side diesel tanks + heavy angled war plow
+      for (const side of [-1, 1]) {
+        const st = new THREE.CylinderGeometry(0.75, 0.85, 16, 10);
+        st.translate(-4.8, 15, side * (d.W / 2 + 0.6));
+        parts.push({ g: st, c: 0xd4d9e0 });
+        const tank = new THREE.CylinderGeometry(1.7, 1.7, 8, 10);
+        tank.rotateZ(Math.PI / 2);
+        tank.translate(2.5, 4.4, side * (d.W / 2 - 0.6));
+        parts.push({ g: tank, c: 0x9ca3af });
+      }
+      parts.push({ g: box(2.4, 5.4, d.W * 1.06, d.L / 2 + 1.8, 4.4, 0), c: 0x262930 });
+    }
+    if (kind === 'buggy') {
+      // Exposed tubular Mad-Max roll cage + twin rear nitro canisters
+      for (const side of [-1, 1]) {
+        parts.push({ g: box(0.65, 5.2, 0.65, 3.8, 7.4, side * 4.4), c: 0x2a2e35 });
+        parts.push({ g: box(0.65, 5.2, 0.65, -4.8, 7.8, side * 4.4), c: 0x2a2e35 });
+        parts.push({ g: box(9.4, 0.65, 0.65, -0.5, 10.0, side * 4.4), c: 0x2a2e35 });
+        const nos = new THREE.CylinderGeometry(0.9, 0.9, 5.4, 10);
+        nos.rotateZ(Math.PI / 2 - 0.25);
+        nos.translate(-8.2, 7.6, side * 2.4);
+        parts.push({ g: nos, c: 0x0ea5e9 });
+      }
+      parts.push({ g: box(0.65, 0.65, 9.4, 3.8, 10.0, 0), c: 0x2a2e35 });
+      parts.push({ g: box(0.65, 0.65, 9.4, -4.8, 10.0, 0), c: 0x2a2e35 });
+    }
+    if (kind === 'monster') {
+      // Exposed lifted red coilover shock struts
+      for (const wx of d.wheelX) {
+        for (const side of [-1, 1]) {
+          const sh = new THREE.CylinderGeometry(0.55, 0.55, 5.2, 8);
+          sh.translate(wx, 5.0, side * (d.W * 0.34));
+          parts.push({ g: sh, c: 0xef4444 });
+        }
+      }
     }
     if (kind === 'bus') {
       for (let x = -24; x < 26; x += 8) parts.push({ g: box(0.6, 6.6, d.W + 0.18, x, 11.4, 0), c: 0x111214 });
@@ -403,12 +513,12 @@ export function buildVehicle(kind: VehicleKind, color: number, opts: { player?: 
   }
 
   // Roof equipment
-  if (kind === 'police' || kind === 'swat') {
-    const barY = (d.roof ? d.roof[2] : 15) + 0.4;
-    const barX = d.roof ? (d.roof[0] + d.roof[1]) / 2 : 6;
+  if (kind === 'police' || kind === 'swat' || kind === 'ambulance') {
+    const barY = (d.roof ? d.roof[2] : kind === 'ambulance' ? 15.6 : 15) + 0.4;
+    const barX = d.roof ? (d.roof[0] + d.roof[1]) / 2 : 7;
     const base = new THREE.Mesh(box(2.2, 0.6, d.W * 0.7, barX, barY, 0), std(0x15171b, 0.5, 0.3));
     const r = new THREE.Mesh(box(1.8, 1.0, d.W * 0.32, barX, barY + 0.7, -d.W * 0.18), sirenMats.red);
-    const b = new THREE.Mesh(box(1.8, 1.0, d.W * 0.32, barX, barY + 0.7, d.W * 0.18), sirenMats.blue);
+    const b = new THREE.Mesh(box(1.8, 1.0, d.W * 0.32, barX, barY + 0.7, d.W * 0.18), kind === 'ambulance' ? sirenMats.red : sirenMats.blue);
     cabinGroup.add(base, r, b);
   }
   if (kind === 'taxi') {
@@ -418,17 +528,17 @@ export function buildVehicle(kind: VehicleKind, color: number, opts: { player?: 
   if (kind === 'bus') {
     body.add(new THREE.Mesh(box(0.4, 1.6, d.W * 0.7, d.L / 2 + 0.05, 14.7, 0), nightGlow(0xffb020, 1.2, 3.2, 'busdest')));
   }
-  if (kind === 'pickup') {
-    // Roll bar + roof light bar + spare wheel
+  if (kind === 'pickup' || kind === 'monster') {
+    const lift = kind === 'monster' ? 1.8 : 0;
     const rb = mergeColored([
-      { g: box(1.0, 4.4, 0.9, -3.6, 12.0, -d.W * 0.42), c: 0x8d939a },
-      { g: box(1.0, 4.4, 0.9, -3.6, 12.0, d.W * 0.42), c: 0x8d939a },
-      { g: box(1.0, 0.9, d.W * 0.9, -3.6, 14.1, 0), c: 0x8d939a },
-      { g: box(9.0, 0.8, d.W * 0.86, -9.2, 9.9, 0), c: 0x1a1c1f },
+      { g: box(1.0, 4.4, 0.9, -3.6, 12.0 + lift, -d.W * 0.42), c: 0x8d939a },
+      { g: box(1.0, 4.4, 0.9, -3.6, 12.0 + lift, d.W * 0.42), c: 0x8d939a },
+      { g: box(1.0, 0.9, d.W * 0.9, -3.6, 14.1 + lift, 0), c: 0x8d939a },
+      { g: box(9.0, 0.8, d.W * 0.86, -9.2, 9.9 + lift, 0), c: 0x1a1c1f },
     ]);
     cabinGroup.add(new THREE.Mesh(rb, trimMat()));
     for (const z of [-3.6, -1.2, 1.2, 3.6]) {
-      cabinGroup.add(new THREE.Mesh(box(0.8, 1.0, 1.8, 1.0, 14.6, z), nightGlow(0xfff3c4, 1.2, 3.4, 'kc')));
+      cabinGroup.add(new THREE.Mesh(box(0.8, 1.0, 1.8, 1.0, 14.6 + lift, z), nightGlow(0xfff3c4, 1.2, 3.4, 'kc')));
     }
   }
   if (kind === 'sport') {
@@ -448,13 +558,15 @@ export function buildVehicle(kind: VehicleKind, color: number, opts: { player?: 
 
   // Wheels
   const wheels: WheelRig[] = [];
-  const wg = wheelGeo(d.wheelR, d.wheelW, kind === 'pickup' || kind === 'swat');
-  for (const wx of d.wheelX) {
+  const offroad = kind === 'pickup' || kind === 'swat' || kind === 'monster' || kind === 'rig' || kind === 'buggy';
+  const wg = wheelGeo(d.wheelR, d.wheelW, offroad);
+  const axles = kind === 'rig' ? [-13.8, -6.5, 12.2] : d.wheelX;
+  for (const wx of axles) {
     for (const side of [-1, 1]) {
       const pivot = new THREE.Group();
-      pivot.position.set(wx, d.wheelR, side * (d.W / 2 - d.wheelW * 0.38));
+      pivot.position.set(wx, d.wheelR, side * (d.W / 2 - d.wheelW * (kind === 'monster' ? 0.1 : 0.38)));
       const spin = new THREE.Mesh(wg, wheelMat());
-      if (side < 0) spin.rotation.y = Math.PI; // rim faces outward on both sides
+      if (side < 0) spin.rotation.y = Math.PI;
       const spinHolder = new THREE.Group();
       spinHolder.add(spin);
       pivot.add(spinHolder);
@@ -515,57 +627,116 @@ function addHeadlightFx(rig: CarRig, frontX: number, y: number, halfW: number) {
   rig.headlights = fx;
 }
 
-// ── Player car: real Ferrari 458 GLB (realistic) or procedural (pixel / fallback / 4×4) ──
+// ── Player car: 12 distinct realistic 3D vehicles (Ferrari 458 GLB, Khronos Concept GLB + bespoke PBR fleet) ──
 export function buildPlayerCar(spec: CarSpec): CarRig {
   const color = new THREE.Color(spec.bodyColor).getHex();
-  const wantsFerrari = !isPixel() && spec.style !== 'truck';
-  const ferrari = wantsFerrari ? realisticAssets.createFerrari(spec.bodyColor) : null;
-  let rig: CarRig;
+  let rig: CarRig | null = null;
 
-  if (ferrari) {
-    const root = new THREE.Group();
-    const body = new THREE.Group();
-    root.add(body);
-    body.add(ferrari.object);
-    const blob = new THREE.Mesh(cachedGeo('blob_plane', () => new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2)), shadowBlob(0.6));
-    blob.scale.set(31, 1, 16);
-    blob.position.y = 0.12;
-    root.add(blob);
-    const cabinGroup = new THREE.Group();
-    body.add(cabinGroup);
-    const brakeMat = ferrari.brakeMat;
-    rig = {
-      root,
-      body,
-      cabinGroup,
-      wheels: ferrari.wheels,
-      steeringWheel: ferrari.steeringWheel,
-      brakeMat,
-      hideInCockpit: [cabinGroup, ...ferrari.glass],
-      showInCockpit: [],
-      realInterior: true,
-      eye: ferrari.eye,
-      lookHeight: 5.0,
-      length: 27.6,
-      width: 12.4,
-      headlights: new THREE.Object3D(),
-    };
-    if (spec.style === 'taxi') {
-      const sign = new THREE.Mesh(box(2.6, 1.7, 5.8, -1.5, 8.6, 0), nightGlow(0xffd23a, 0.5, 1.15, 'taxi'));
-      const base = new THREE.Mesh(box(3.0, 0.4, 6.2, -1.5, 7.7, 0), std(0x15171b, 0.5, 0.2));
-      cabinGroup.add(sign, base);
-      setShadows(cabinGroup, true, false);
+  if (spec.style === 'sport' || spec.style === 'hyper') {
+    const ferrari = realisticAssets.createFerrari(spec.bodyColor);
+    if (ferrari) {
+      const root = new THREE.Group();
+      const body = new THREE.Group();
+      root.add(body);
+      body.add(ferrari.object);
+      const blob = new THREE.Mesh(cachedGeo('blob_plane', () => new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2)), shadowBlob(0.6));
+      blob.scale.set(31, 1, 16);
+      blob.position.y = 0.12;
+      root.add(blob);
+      const cabinGroup = new THREE.Group();
+      body.add(cabinGroup);
+      rig = {
+        root,
+        body,
+        cabinGroup,
+        wheels: ferrari.wheels,
+        steeringWheel: ferrari.steeringWheel,
+        brakeMat: ferrari.brakeMat,
+        hideInCockpit: [cabinGroup, ...ferrari.glass],
+        showInCockpit: [],
+        realInterior: true,
+        eye: ferrari.eye,
+        lookHeight: 5.0,
+        length: 27.6,
+        width: 12.4,
+        headlights: new THREE.Object3D(),
+      };
+      if (spec.style === 'hyper') {
+        // Carbon GT wing + spiked crimson splitter on Hyper Noir!
+        const aero = mergeColored([
+          { g: box(2.2, 0.35, 13.0, -12.2, 6.8, 0), c: 0x111214 },
+          { g: box(1.1, 1.8, 0.45, -12.0, 5.8, -4.0), c: 0xe11d48 },
+          { g: box(1.1, 1.8, 0.45, -12.0, 5.8, 4.0), c: 0xe11d48 },
+          { g: box(2.4, 0.45, 12.6, 13.4, 1.7, 0), c: 0x111214 },
+        ]);
+        cabinGroup.add(new THREE.Mesh(aero, trimMat()));
+      }
     }
-  } else {
-    const kind: VehicleKind = spec.style === 'truck' ? 'pickup' : spec.style === 'taxi' ? 'taxi' : 'sport';
-    rig = buildVehicle(kind, color, { player: true });
+  } else if (spec.style === 'coupe' || spec.style === 'police') {
+    const concept = realisticAssets.createConceptCar(color, spec.style === 'police' ? 'police' : 'civil');
+    if (concept) {
+      rig = concept;
+      if (spec.style === 'coupe') {
+        // Carbon GT drift wing
+        const wing = mergeColored([
+          { g: box(2.4, 0.4, 13.4, -11.8, 7.6, 0), c: 0x111214 },
+          { g: box(1.0, 2.2, 0.45, -11.6, 6.4, -4.2), c: 0xf43f5e },
+          { g: box(1.0, 2.2, 0.45, -11.6, 6.4, 4.2), c: 0xf43f5e },
+        ]);
+        rig.cabinGroup.add(new THREE.Mesh(wing, trimMat()));
+      } else {
+        // Steel pursuit push-bar on Interceptor
+        const ram = mergeColored([
+          { g: box(1.2, 3.6, 9.6, 14.0, 3.2, 0), c: 0x111318 },
+          { g: box(1.0, 0.8, 10.6, 14.0, 5.0, 0), c: 0x111318 },
+        ]);
+        rig.body.add(new THREE.Mesh(ram, trimMat()));
+      }
+    }
   }
 
-  // Neon underglow for the S15
-  if (spec.style === 'coupe') {
+  if (!rig) {
+    const styleMap: Record<CarSpec['style'], VehicleKind> = {
+      sport: 'sport',
+      coupe: 'sport',
+      muscle: 'muscle',
+      taxi: 'taxi',
+      police: 'police',
+      monster: 'monster',
+      ambulance: 'ambulance',
+      van: 'van',
+      swat: 'swat',
+      hyper: 'sport',
+      rig: 'rig',
+      buggy: 'buggy',
+    };
+    rig = buildVehicle(styleMap[spec.style], color, { player: true });
+  }
+
+  // Dynamic crimson blood splatter overlay painted on the front hood as you mow through crowds!
+  const hoodBloodMat = new THREE.MeshPhysicalMaterial({
+    map: getSplatTexture(),
+    color: 0x8b060b,
+    transparent: true,
+    opacity: 0,
+    roughness: 0.14,
+    clearcoat: 1.0,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+  });
+  const hoodBlood = new THREE.Mesh(new THREE.PlaneGeometry(rig.length * 0.42, rig.width * 0.78).rotateX(-Math.PI / 2), hoodBloodMat);
+  hoodBlood.position.set(rig.length * 0.24, spec.heavy ? 9.8 : 5.4, 0);
+  hoodBlood.renderOrder = 4;
+  rig.body.add(hoodBlood);
+  rig.hoodBlood = hoodBlood;
+
+  // Neon underglow for drift/hyper/buggy styles
+  if (spec.style === 'coupe' || spec.style === 'hyper' || spec.style === 'buggy') {
+    const ugColor = spec.style === 'hyper' ? 0xf43f5e : spec.style === 'buggy' ? 0xa855f7 : 0x22d3ee;
     const ug = new THREE.Mesh(
       cachedGeo('pool_plane', () => new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2)),
-      additive(getLightPoolTexture(), 0x22d3ee, 0.75, 'underglow')
+      additive(getLightPoolTexture(), ugColor, 0.8, `underglow_${spec.style}`)
     );
     ug.scale.set(rig.length * 1.25, 1, rig.width * 1.7);
     ug.position.y = 0.4;
@@ -574,7 +745,7 @@ export function buildPlayerCar(spec: CarSpec): CarRig {
     rig.underglow = ug;
   }
 
-  addHeadlightFx(rig, rig.length / 2 - 0.5, spec.style === 'truck' ? 7.4 : 3.6, rig.width * 0.3);
+  addHeadlightFx(rig, rig.length / 2 - 0.5, spec.heavy ? 7.4 : 3.8, rig.width * 0.3);
   return rig;
 }
 

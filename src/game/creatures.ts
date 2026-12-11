@@ -36,8 +36,22 @@ function addBlob(root: THREE.Group, size: number) {
 
 export function buildLivingRig(spawn: LivingSpawn): LivingRig {
   const root = new THREE.Group();
-  const shSize = spawn.kind === 'human' ? 7 : spawn.kind === 'pigeon' ? 3.2 : spawn.kind === 'rat' ? 2 : spawn.kind === 'horse' ? 16 : 6;
+  const shSize =
+    spawn.kind === 'human'
+      ? 7
+      : spawn.kind === 'pigeon'
+        ? 3.2
+        : spawn.kind === 'rat'
+          ? 2.2
+          : spawn.kind === 'horse' || spawn.kind === 'cow'
+            ? 15
+            : spawn.kind === 'sheep'
+              ? 8
+              : 6;
   addBlob(root, shSize);
+
+  if (spawn.kind === 'cow') return buildCow(root, spawn);
+  if (spawn.kind === 'sheep') return buildSheep(root, spawn);
 
   if (!isPixel()) {
     const hash = Math.abs(spawn.id.split('').reduce((a, c) => (a * 31 + c.charCodeAt(0)) | 0, 7));
@@ -45,7 +59,7 @@ export function buildLivingRig(spawn: LivingSpawn): LivingRig {
     if (spawn.kind === 'rat') {
       const rat = realisticAssets.createProp('rat');
       if (rat) {
-        rat.rotation.y = Math.PI / 2; // scan faces -Z → face +X
+        rat.rotation.y = Math.PI / 2;
         const holder = new THREE.Group();
         holder.add(rat);
         root.add(holder);
@@ -54,8 +68,11 @@ export function buildLivingRig(spawn: LivingSpawn): LivingRig {
       return buildRat(root);
     }
     if (spawn.kind === 'human') anim = realisticAssets.createHuman(spawn.primaryColor, hash);
-    else if (spawn.kind === 'dog' || spawn.kind === 'cat') anim = realisticAssets.createQuadruped(spawn.kind, spawn.primaryColor);
-    else if (spawn.kind === 'horse') anim = realisticAssets.createHorse();
+    else if (spawn.kind === 'dog' || spawn.kind === 'cat') {
+      // Mix real GLB fox-based hounds with procedural stray dogs for visual variety
+      if (spawn.kind === 'dog' && hash % 3 === 0) return buildQuadruped(root, spawn);
+      anim = realisticAssets.createQuadruped(spawn.kind, spawn.primaryColor);
+    } else if (spawn.kind === 'horse') anim = realisticAssets.createHorse();
     else anim = realisticAssets.createBird();
     if (anim) {
       root.add(anim.object);
@@ -72,6 +89,110 @@ export function buildLivingRig(spawn: LivingSpawn): LivingRig {
   }
   if (spawn.kind === 'pigeon') return buildPigeon(root);
   return buildHuman(root, spawn);
+}
+
+function buildCow(root: THREE.Group, spawn: LivingSpawn): LivingRig {
+  const coat = std(spawn.primaryColor, 0.85, 0);
+  const spotMat = std(spawn.primaryColor === 0x27272a ? 0xe5e7eb : 0x18181b, 0.88, 0);
+  const hornMat = std(0xe7dcc4, 0.55, 0.05);
+  const snoutMat = std(0xf4a8b0, 0.65, 0);
+  const body = new THREE.Mesh(new THREE.BoxGeometry(12.2, 5.8, 5.6), coat);
+  body.position.set(0, 7.2, 0);
+  root.add(body);
+  // Characteristic dairy cow spots
+  const sp1 = new THREE.Mesh(new THREE.BoxGeometry(4.2, 3.6, 5.75), spotMat);
+  sp1.position.set(-2.2, 7.6, 0);
+  const sp2 = new THREE.Mesh(new THREE.BoxGeometry(3.4, 2.8, 5.75), spotMat);
+  sp2.position.set(3.2, 6.8, 0);
+  const udder = new THREE.Mesh(new THREE.SphereGeometry(1.5, 8, 6), snoutMat);
+  udder.position.set(-2.6, 4.1, 0);
+  root.add(sp1, sp2, udder);
+
+  const head = new THREE.Group();
+  head.position.set(7.4, 8.8, 0);
+  head.add(new THREE.Mesh(new THREE.BoxGeometry(4.0, 3.8, 3.6), coat));
+  const snout = new THREE.Mesh(new THREE.BoxGeometry(2.1, 2.2, 3.2), snoutMat);
+  snout.position.set(2.4, -0.7, 0);
+  head.add(snout);
+  for (const side of [-1, 1]) {
+    const eye = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.55, 0.55), eyeMat());
+    eye.position.set(1.6, 0.5, side * 1.65);
+    const ear = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.0, 2.1), spotMat);
+    ear.position.set(-0.5, 0.9, side * 2.4);
+    const horn = new THREE.Mesh(new THREE.ConeGeometry(0.42, 2.0, 6), hornMat);
+    horn.position.set(0.2, 2.3, side * 1.3);
+    horn.rotation.x = side * 0.4;
+    head.add(eye, ear, horn);
+  }
+  root.add(head);
+
+  const legGeo = new THREE.BoxGeometry(1.55, 4.8, 1.55);
+  const mk = (x: number, z: number) => {
+    const m = new THREE.Mesh(legGeo, coat);
+    m.position.set(x, 2.4, z);
+    root.add(m);
+    return m;
+  };
+  const fl = mk(4.2, -1.8);
+  const fr = mk(4.2, 1.8);
+  const bl = mk(-4.2, -1.8);
+  const br = mk(-4.2, 1.8);
+  const tail = new THREE.Mesh(new THREE.BoxGeometry(0.6, 4.4, 0.6), spotMat);
+  tail.position.set(-6.4, 6.2, 0);
+  tail.rotation.z = 0.25;
+  root.add(tail);
+  root.traverse((o) => ((o as THREE.Mesh).isMesh && !((o as THREE.Mesh).material as THREE.Material).transparent ? ((o as THREE.Mesh).castShadow = true) : null));
+  return { root, fl, fr, bl, br, tail, head };
+}
+
+function buildSheep(root: THREE.Group, spawn: LivingSpawn): LivingRig {
+  const wool = std(spawn.primaryColor, 0.96, 0);
+  const faceMat = std(0x27272a, 0.85, 0);
+  const woolBody = new THREE.Group();
+  const centers: [number, number, number, number][] = [
+    [0, 4.6, 0, 2.9],
+    [2.1, 4.8, 0, 2.3],
+    [-2.2, 4.7, 0, 2.4],
+    [0, 4.8, 1.4, 2.1],
+    [0, 4.8, -1.4, 2.1],
+  ];
+  for (const [cx, cy, cz, r] of centers) {
+    const puff = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 1), wool);
+    puff.position.set(cx, cy, cz);
+    woolBody.add(puff);
+  }
+  root.add(woolBody);
+
+  const head = new THREE.Group();
+  head.position.set(4.5, 5.6, 0);
+  head.add(new THREE.Mesh(new THREE.BoxGeometry(2.4, 2.2, 2.1), faceMat));
+  const crown = new THREE.Mesh(new THREE.SphereGeometry(1.1, 7, 6), wool);
+  crown.position.set(-0.2, 1.2, 0);
+  head.add(crown);
+  for (const side of [-1, 1]) {
+    const ear = new THREE.Mesh(new THREE.BoxGeometry(0.7, 1.3, 0.6), faceMat);
+    ear.position.set(-0.4, 0.1, side * 1.25);
+    ear.rotation.x = side * 0.45;
+    head.add(ear);
+  }
+  root.add(head);
+
+  const legGeo = new THREE.BoxGeometry(0.85, 2.8, 0.85);
+  const mk = (x: number, z: number) => {
+    const m = new THREE.Mesh(legGeo, faceMat);
+    m.position.set(x, 1.4, z);
+    root.add(m);
+    return m;
+  };
+  const fl = mk(2.0, -1.1);
+  const fr = mk(2.0, 1.1);
+  const bl = mk(-2.0, -1.1);
+  const br = mk(-2.0, 1.1);
+  const tail = new THREE.Mesh(new THREE.SphereGeometry(0.9, 6, 5), wool);
+  tail.position.set(-4.3, 4.8, 0);
+  root.add(tail);
+  root.traverse((o) => ((o as THREE.Mesh).isMesh && !((o as THREE.Mesh).material as THREE.Material).transparent ? ((o as THREE.Mesh).castShadow = true) : null));
+  return { root, fl, fr, bl, br, tail, head };
 }
 
 function buildQuadruped(root: THREE.Group, spawn: LivingSpawn): LivingRig {

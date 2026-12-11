@@ -286,7 +286,7 @@ class RealisticAssetManager {
         loadHdr,
         loadGlb(ASSET + 'models/ferrari.glb'),
         loadGlb(ASSET + 'models/soldier.glb'),
-        Promise.resolve(null),
+        loadGlb(ASSET + 'models/cesiumman.glb'),
         loadGlb(ASSET + 'models/fox.glb'),
         loadGlb(ASSET + 'models/parrot.glb'),
         loadGlb(ASSET + 'models/stork.glb'),
@@ -478,8 +478,34 @@ class RealisticAssetManager {
 
   private static readonly HUMAN_MODELS: HumanModel[] = ['soldier', 'michelle', 'rpm'];
 
-  /** Animated, skinned pedestrian: real scanned/rigged Mixamo characters with Idle/Walk/Run. */
+  /** Animated, skinned pedestrian: real scanned/rigged GLB characters (soldier, michelle, rpm_man, cesiumman). */
   public createHuman(tintHex: number, variant: number): AnimatedInstance | null {
+    // 1 in 4 pedestrians uses CesiumMan with its native walk clip for maximum crowd variety
+    if (variant % 4 === 3 && this.bundle.cesium) {
+      const gltf = this.bundle.cesium;
+      const { raw, wrapper, mixer } = this.instantiate(gltf, 'cesium', HUMAN_HEIGHT * (0.94 + ((variant >> 3) % 5) * 0.02), Math.PI / 2);
+      const tint = new THREE.Color(tintHex);
+      const meshes: THREE.Mesh[] = [];
+      raw.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        const m = (mesh.material as THREE.MeshStandardMaterial).clone();
+        m.color = m.color.clone().lerp(tint, 0.45);
+        m.roughness = 0.72;
+        mesh.material = m;
+        mesh.castShadow = true;
+        mesh.frustumCulled = false;
+        meshes.push(mesh);
+      });
+      const clip = gltf.animations[0];
+      const walk = clip ? mixer.clipAction(clip) : null;
+      if (walk) {
+        walk.timeScale = 0.95 + (variant % 4) * 0.06;
+        walk.play();
+        walk.time = Math.random() * walk.getClip().duration;
+      }
+      return { object: wrapper, mixer, walk, run: walk, idle: walk, armL: null, armR: null, raw, meshes };
+    }
     const avail = RealisticAssetManager.HUMAN_MODELS.filter((m) => this.humanGltf(m));
     if (!avail.length) return null;
     const model = avail[variant % avail.length];

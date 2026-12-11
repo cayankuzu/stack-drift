@@ -3,6 +3,7 @@
 // Game coordinates: (x, y) ground plane, h / z = height → three.js (x, h, y).
 import * as THREE from 'three';
 import type { FxSystem } from './particles';
+import { getTerrainSlope, groundHeightAt } from './worldGen';
 
 export interface GorePiece {
   obj: THREE.Object3D;
@@ -253,8 +254,8 @@ function organMesh(kind: OrganKind): THREE.Mesh {
   }
 }
 
-const MAX_PIECES = 220;
-const MAX_POOLS = 60;
+const MAX_PIECES = 320;
+const MAX_POOLS = 110;
 
 export class GoreSystem {
   readonly group = new THREE.Group();
@@ -337,10 +338,14 @@ export class GoreSystem {
     if (this.spurts.length > 24) this.spurts.shift();
   }
 
-  addPool(x: number, y: number, size: number, grow = 7) {
+  addPool(x: number, y: number, size: number, grow = 6) {
     const mesh = new THREE.Mesh(this.poolGeo, goreMats.pool());
-    mesh.position.set(x, 0.32 + Math.random() * 0.03, y);
-    mesh.rotation.y = Math.random() * Math.PI * 2;
+    const gy = groundHeightAt(x, y);
+    const { dhdx, dhdy } = getTerrainSlope(x, y);
+    mesh.position.set(x, gy + 0.34 + Math.random() * 0.04, y);
+    const normal = new THREE.Vector3(-dhdx, 1, -dhdy).normalize();
+    mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), normal);
+    mesh.rotateY(Math.random() * Math.PI * 2);
     mesh.scale.setScalar(0.01);
     mesh.renderOrder = 3;
     mesh.receiveShadow = true;
@@ -365,21 +370,22 @@ export class GoreSystem {
   /** Run over loose parts: they squash, bleed and get flung. Returns how many were hit. */
   crush(x: number, y: number, radius: number, vx: number, vy: number, fx: FxSystem): number {
     let hits = 0;
+    const gCar = groundHeightAt(x, y);
     for (const p of this.pieces) {
-      if (p.z > 6) continue;
+      if (p.z > gCar + 6) continue;
       const d = Math.hypot(p.x - x, p.y - y);
       if (d > radius + p.radius) continue;
       const sp = Math.hypot(vx, vy);
       if (sp < 25) continue;
       hits++;
       p.resting = false;
-      p.vx = vx * 0.7 + (Math.random() - 0.5) * 60;
-      p.vy = vy * 0.7 + (Math.random() - 0.5) * 60;
-      p.vz = 15 + Math.random() * 25;
+      p.vx = vx * 0.75 + (Math.random() - 0.5) * 70;
+      p.vy = vy * 0.75 + (Math.random() - 0.5) * 70;
+      p.vz = 18 + Math.random() * 32;
       p.squish = Math.max(0.35, p.squish * 0.7);
-      p.bleed = Math.max(p.bleed, 1.2);
-      for (let i = 0; i < fx.n(6); i++) fx.sprite('blood', p.x, p.y, 1.5, (Math.random() - 0.5) * 70 + vx * 0.2, (Math.random() - 0.5) * 70 + vy * 0.2, 20 + Math.random() * 50, 2.4, 0.6, 0x6a0606, 320);
-      fx.decal('splat', p.x, p.y, 3 + Math.random() * 3, 4 + Math.random() * 6, Math.atan2(vy, vx), 0x5c0507);
+      p.bleed = Math.max(p.bleed, 1.8);
+      for (let i = 0; i < fx.n(8); i++) fx.sprite('blood', p.x, p.y, gCar + 1.8, (Math.random() - 0.5) * 85 + vx * 0.25, (Math.random() - 0.5) * 85 + vy * 0.25, 24 + Math.random() * 60, 2.8, 0.65, 0x800608, 320);
+      fx.decal('splat', p.x, p.y, 4 + Math.random() * 4, 6 + Math.random() * 8, Math.atan2(vy, vx), 0x6b0407);
     }
     return hits;
   }
