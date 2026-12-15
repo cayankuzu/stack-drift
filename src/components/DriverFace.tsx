@@ -213,6 +213,9 @@ export interface Live {
   gazeAt: number;
   flesh: number;
   twitch: number;
+  /** Head-slam timer after a hard brake / sudden stop. */
+  lurch: number;
+  prevSpeed: number;
 }
 
 export const freshLive = (): Live => ({
@@ -234,6 +237,8 @@ export const freshLive = (): Live => ({
   gazeAt: 1,
   flesh: 0,
   twitch: 0,
+  lurch: 0,
+  prevSpeed: 0,
 });
 
 function pickExpr(p: DriverFaceProps, L: Live): Expr {
@@ -302,11 +307,20 @@ function pickExpr(p: DriverFaceProps, L: Live): Expr {
         break;
     }
   }
+  if (L.lurch > 0) {
+    // Hard brake: skull slams forward into the wheel, then snaps back
+    const k = L.lurch / 0.7;
+    return { ...e, brow: 'up', eyes: k > 0.5 ? 'wide' : 'squint', mouth: k > 0.5 ? 'scream' : 'grit', gy: 1, bob: Math.round(k * 3), shake: 1.6 * k, label: 'Sert fren!' };
+  }
   if (p.airborne) return { ...e, brow: 'up', eyes: 'wide', mouth: 'scream', gy: -0.8, shake: 0.35, label: 'Havada' };
   if (p.nitroActive) return { ...e, brow: 'mad', eyes: 'crazy', mouth: 'scream', shake: 0.9, gx: 0, gy: 0, label: 'Nitro cinneti' };
   if (p.driftAngle > 12) return { ...e, brow: 'mad', eyes: 'crazy', mouth: p.driftAngle > 28 ? 'tongue' : 'grin', gx: Math.sin(L.t * 4) * 0.5, label: 'Drift sırıtışı' };
   if (hpK < 0.25) return { ...e, brow: 'up', eyes: 'wide', mouth: 'slack', sweat: true, shake: 0.45, label: 'Ölmek üzere' };
-  if (p.speedKmh > 130) return { ...e, brow: 'angry', eyes: 'wide', mouth: 'grin', gx: 0, gy: 0, sweat: p.speedKmh > 180, shake: 0.2, label: 'Hız deliliği' };
+  if (p.speedKmh > 170) {
+    const flap = Math.sin(L.t * 13) > 0;
+    return { ...e, brow: 'mad', eyes: 'crazy', mouth: flap ? 'tongue' : 'laugh', gx: 0, gy: -0.2, sweat: true, shake: 0.55, label: 'Hız cinneti' };
+  }
+  if (p.speedKmh > 130) return { ...e, brow: 'angry', eyes: 'wide', mouth: 'grin', gx: 0, gy: 0, sweat: p.speedKmh > 150, shake: 0.25, label: 'Hız deliliği' };
   if (p.wantedStars >= 2) return { ...e, brow: 'angry', eyes: 'wide', mouth: 'grit', gx: Math.sin(L.t * 4.5) > 0 ? 1 : -1, sweat: true, label: 'Polis takibi' };
   if (L.still > 5.0 && !p.paused && p.driverId === 'butcher') {
     const eat = L.t % 6 > 4.6;
@@ -1354,6 +1368,38 @@ export function drawDriverPortrait(ctx: CanvasRenderingContext2D, p: DriverFaceP
     }
   }
 
+  // Permanent festering sores: swollen boils weeping yellow-green pus (they throb)
+  if (gore && p.driverId !== 'plague') {
+    for (let i = 0; i < 7; i++) {
+      const s = dna.splats[(i * 29 + 11) % dna.splats.length];
+      const bx = s.x;
+      const by = s.y;
+      if (!inHead(bx, by) || Math.abs(bx - CX) < 5 || (by > 36 && by < 46)) continue;
+      const throb = 0.5 + 0.5 * Math.sin(t * 2.6 + i * 1.7);
+      P(bx - 1, by, '#7a2a22');
+      P(bx + 1, by, '#7a2a22');
+      P(bx, by - 1, '#93402e');
+      P(bx, by, throb > 0.5 ? '#e8d65a' : '#c9b843');
+      P(bx, by + 1, '#5c1c14');
+      if (i % 2 === 0) {
+        const ooze = 1 + Math.round(((t * 0.7 + i) % 3) * throb);
+        for (let k = 1; k <= ooze; k++) P(bx, by + 1 + k, '#b6c24a', 0.85);
+      }
+    }
+  }
+  // Speed wind: blood, spit and snot ripped sideways off the face
+  if (p.speedKmh > 110 && !dead && p.driverId !== 'plague') {
+    const k = Math.min(1, (p.speedKmh - 110) / 90);
+    const n = 2 + Math.round(k * 5);
+    for (let i = 0; i < n; i++) {
+      const y0 = 60 + (i % 3) * 3 + Math.round(Math.sin(t * 9 + i) * 1.5);
+      const len = 3 + Math.round(k * 9 + ((t * 23 + i * 7) % 5));
+      const x0 = CX + 9 + (i % 2) * 2;
+      const bloody = gore && (L.blood > 0.3 || i % 2 === 0);
+      for (let j = 0; j < len; j++) P(x0 + j, y0 - Math.round(j * 0.25), bloody ? (j === len - 1 ? '#ef232b' : '#8e0a10') : '#cbd4b0', 0.8 - j / (len * 1.6));
+    }
+  }
+
   // Sweat drops
   if (sweat && p.driverId !== 'plague') {
     for (let i = 0; i < 3; i++) {
@@ -1367,8 +1413,8 @@ export function drawDriverPortrait(ctx: CanvasRenderingContext2D, p: DriverFaceP
   ctx.putImageData(img, 0, 0);
 
   // Buzzing flies (always on Rot-Skull, or when any driver is low HP / dead)
-  if (hpK < 0.36 || dead || p.driverId === 'rotskull') {
-    const flyN = dead ? 6 : hpK < 0.36 ? 5 : 2;
+  {
+    const flyN = dead ? 7 : hpK < 0.36 ? 5 : p.driverId === 'rotskull' || L.blood > 0.6 ? 3 : 1;
     for (let i = 0; i < flyN; i++) {
       const a = t * (2.5 + i * 0.6) + i * 2.1;
       const fx = CX + Math.cos(a) * (22 + i * 2.5) + Math.sin(t * 13 + i) * 1.5;
@@ -1462,6 +1508,18 @@ export function DriverFace(props: DriverFaceProps) {
             break;
         }
       }
+      // Sudden deceleration (hard brake / impact) -> head slam + fresh nosebleed
+      if (!p.paused && p.phase === 'playing') {
+        const decel = (L.prevSpeed - p.speedKmh) / Math.max(0.03, dt);
+        if (L.lurch <= 0 && L.prevSpeed > 55 && decel > (p.braking ? 110 : 260)) {
+          L.lurch = 0.7;
+          L.nosebleed = Math.max(L.nosebleed, 3 + Math.min(5, L.prevSpeed / 40));
+          L.blood = Math.min(1, L.blood + 0.12);
+          if (L.prevSpeed > 120) L.cut = Math.min(1, L.cut + 0.25);
+        }
+      }
+      L.prevSpeed = p.speedKmh;
+      L.lurch = Math.max(0, L.lurch - dt);
       if (L.act && L.t - L.act.t0 > L.act.dur) L.act = null;
       if (p.hp > prevHp + 10) L.cut = Math.max(0, L.cut - 0.35);
       prevHp = p.hp;

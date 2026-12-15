@@ -174,6 +174,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
         <button type="button" className="btn-play" onClick={onClose}>
           {inGame ? 'DEVAM ET' : 'TAMAM'}
         </button>
+        <a className="credits-link" href={`${import.meta.env.BASE_URL}assets/sfx/CREDITS.txt`} target="_blank" rel="noreferrer">
+          Ses &amp; model kaynakları (CC0 / CC-BY)
+        </a>
       </div>
     </div>
   );

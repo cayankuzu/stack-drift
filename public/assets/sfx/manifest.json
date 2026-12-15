@@ -1,0 +1,75 @@
+{
+ "screamF": [
+  "screamF_01.mp3",
+  "screamF_02.mp3",
+  "screamF_03.mp3",
+  "screamF_04.mp3",
+  "screamF_05.mp3",
+  "screamF_06.mp3",
+  "screamF_07.mp3",
+  "screamF_08.mp3",
+  "screamF_09.mp3"
+ ],
+ "screamM": [
+  "screamM_01.mp3",
+  "screamM_02.mp3",
+  "screamM_03.mp3",
+  "screamM_04.mp3",
+  "screamM_05.mp3",
+  "screamM_06.mp3",
+  "screamM_07.mp3",
+  "screamM_08.mp3"
+ ],
+ "pain": [
+  "pain_01.mp3",
+  "pain_02.mp3",
+  "pain_03.mp3",
+  "pain_04.mp3",
+  "pain_05.mp3",
+  "pain_06.mp3",
+  "pain_07.mp3",
+  "pain_08.mp3"
+ ],
+ "death": [
+  "death_01.mp3",
+  "death_02.mp3",
+  "death_03.mp3",
+  "death_04.mp3",
+  "death_05.mp3",
+  "death_06.mp3",
+  "death_07.mp3",
+  "death_08.mp3",
+  "death_09.mp3"
+ ],
+ "gore": [
+  "gore_01.mp3",
+  "gore_02.mp3",
+  "gore_03.mp3",
+  "gore_04.mp3",
+  "gore_05.mp3",
+  "gore_06.mp3",
+  "gore_07.mp3",
+  "gore_08.mp3",
+  "gore_09.mp3",
+  "gore_10.mp3",
+  "gore_11.mp3",
+  "gore_12.mp3",
+  "gore_13.mp3",
+  "gore_14.mp3"
+ ],
+ "splat": [
+  "splat_01.mp3",
+  "splat_02.mp3",
+  "splat_03.mp3",
+  "splat_04.mp3",
+  "splat_05.mp3",
+  "splat_06.mp3",
+  "splat_07.mp3",
+  "splat_08.mp3",
+  "splat_09.mp3",
+  "splat_10.mp3",
+  "splat_11.mp3",
+  "splat_12.mp3",
+  "splat_13.mp3"
+ ]
+}

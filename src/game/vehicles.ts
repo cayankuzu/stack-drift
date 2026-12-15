@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { CarSpec } from './cars';
 import { additive, cachedGeo, glass, glow, isPixel, nightGlow, paint, registerNightReactive, setShadows, shadowBlob, std } from './materials';
-import { realisticAssets } from './realisticAssets';
+import { realisticAssets, type KenneyCar } from './realisticAssets';
 import { getBeamTexture, getLightPoolTexture, getSplatTexture, toTexture } from './textures';
 
 export type VehicleKind =
@@ -632,7 +632,13 @@ export function buildPlayerCar(spec: CarSpec): CarRig {
   const color = new THREE.Color(spec.bodyColor).getHex();
   let rig: CarRig | null = null;
 
-  if (spec.style === 'sport' || spec.style === 'hyper') {
+  if (spec.model) {
+    rig = realisticAssets.createKenneyCar(spec.model as KenneyCar);
+  }
+
+  if (rig) {
+    /* modelled Kenney vehicle */
+  } else if (spec.style === 'sport' || spec.style === 'hyper') {
     const ferrari = realisticAssets.createFerrari(spec.bodyColor);
     if (ferrari) {
       const root = new THREE.Group();
@@ -709,6 +715,7 @@ export function buildPlayerCar(spec: CarSpec): CarRig {
       hyper: 'sport',
       rig: 'rig',
       buggy: 'buggy',
+      kenney: 'sedan',
     };
     rig = buildVehicle(styleMap[spec.style], color, { player: true });
   }
@@ -752,7 +759,25 @@ export function buildPlayerCar(spec: CarSpec): CarRig {
 const REAL_CAR_KINDS: VehicleKind[] = ['sedan', 'hatch', 'suv', 'sport', 'taxi'];
 
 /** Realistic mode uses the real modelled car (Khronos Car Concept); buses / vans / trucks stay procedural. */
+const KENNEY_TRAFFIC: Partial<Record<VehicleKind, KenneyCar[]>> = {
+  sedan: ['sedan', 'sedan-sports'],
+  hatch: ['hatchback-sports'],
+  suv: ['suv', 'suv-luxury'],
+  sport: ['race', 'sedan-sports'],
+  taxi: ['taxi'],
+  van: ['van', 'delivery', 'garbage-truck', 'truck', 'firetruck'],
+  pickup: ['truck'],
+  ambulance: ['ambulance'],
+};
+
 export function buildTrafficCar(kind: VehicleKind, color: number): CarRig {
+  const kenney = KENNEY_TRAFFIC[kind];
+  // Mix modelled Kenney vehicles into traffic for variety (vans/trucks/ambulances always modelled)
+  if (!isPixel() && kenney && (!REAL_CAR_KINDS.includes(kind) || Math.random() < 0.5)) {
+    const key = kenney[Math.floor(Math.random() * kenney.length)];
+    const rig = realisticAssets.createKenneyCar(key);
+    if (rig) return attachFarLod(rig, kind, color);
+  }
   if (!isPixel() && REAL_CAR_KINDS.includes(kind)) {
     const real = realisticAssets.createConceptCar(color, kind === 'taxi' ? 'taxi' : 'civil');
     if (real) return attachFarLod(real, kind, kind === 'taxi' ? 0xf5c518 : color);
@@ -761,6 +786,10 @@ export function buildTrafficCar(kind: VehicleKind, color: number): CarRig {
 }
 
 export function buildPoliceCar(kind: 'police' | 'swat'): CarRig {
+  if (!isPixel() && kind === 'police' && Math.random() < 0.5) {
+    const rig = realisticAssets.createKenneyCar('police');
+    if (rig) return attachFarLod(rig, kind, 0x0d1117);
+  }
   if (!isPixel() && kind === 'police') {
     const real = realisticAssets.createConceptCar(0xffffff, 'police');
     if (real) return attachFarLod(real, kind, 0x0d1117);

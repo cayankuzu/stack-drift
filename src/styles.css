@@ -3610,3 +3610,15 @@ button {
 .mix-grid.two {
   grid-template-columns: 1fr 1fr;
 }
+
+.credits-link {
+  display: block;
+  margin-top: 8px;
+  text-align: center;
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.38);
+  text-decoration: none;
+}
+.credits-link:hover {
+  color: rgba(255, 255, 255, 0.7);
+}

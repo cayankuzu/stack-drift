@@ -12,7 +12,13 @@ export type CarId =
   | 'armored-truck'
   | 'hyper-noir'
   | 'wreck-rig'
-  | 'doom-buggy';
+  | 'doom-buggy'
+  | 'venom-sedan'
+  | 'rage-hatch'
+  | 'cartel-suv'
+  | 'neon-racer'
+  | 'meat-grinder'
+  | 'inferno-engine';
 
 export type CarStyle =
   | 'sport'
@@ -26,7 +32,8 @@ export type CarStyle =
   | 'swat'
   | 'hyper'
   | 'rig'
-  | 'buggy';
+  | 'buggy'
+  | 'kenney';
 
 export interface CarSpec {
   id: CarId;
@@ -46,6 +53,8 @@ export interface CarSpec {
   heavy?: boolean;
   /** Spiked bullbar / cowcatcher front ram bonus. */
   hasSpikes?: boolean;
+  /** Kenney Car Kit model key (public/assets/models/kenney/<model>.glb). */
+  model?: string;
   physics: CarPhysicsSpec;
 }
 
@@ -312,6 +321,143 @@ export const CARS: CarSpec[] = [
       peakTorqueNm: 510, peakRpm: 5400, redline: 7800, idleRpm: 920,
       gears: [3.2, 2.15, 1.56, 1.22, 0.98, 0.8], reverseRatio: 3.2, finalDrive: 3.95,
       wheelRadius: 0.35, cdA: 0.85, mu: 1.08, steerLock: 0.68, brakeG: 1.15, drive: 'awd', handbrakeGrip: 0.34,
+    },
+  },
+  {
+    id: 'venom-sedan',
+    name: 'VENOM SEDAN',
+    subtitle: 'Sokak Canavarı · Çevik',
+    bodyColor: '#dc2626',
+    accentColor: '#bbf7d0',
+    roofColor: '#14532d',
+    maxSpeed: 340,
+    turnSpeed: 3.6,
+    driftGrip: 0.88,
+    maxHp: 115,
+    nitroRate: 1.2,
+    unlockCoins: 10,
+    style: 'kenney',
+    model: 'sedan-sports',
+    physics: {
+      massKg: 1420, cgToFront: 1.22, cgToRear: 1.38, cgHeight: 0.47,
+      peakTorqueNm: 560, peakRpm: 5600, redline: 7800, idleRpm: 900,
+      gears: [3.2, 2.15, 1.6, 1.26, 1.02, 0.85], reverseRatio: 3.1, finalDrive: 3.8,
+      wheelRadius: 0.33, cdA: 0.8, mu: 1.08, steerLock: 0.63, brakeG: 1.1, drive: 'rwd', handbrakeGrip: 0.38,
+    },
+  },
+  {
+    id: 'rage-hatch',
+    name: 'ÖFKE HATCH',
+    subtitle: 'Kısa Şase · Keskin Drift',
+    bodyColor: '#16a34a',
+    accentColor: '#111827',
+    roofColor: '#b45309',
+    maxSpeed: 330,
+    turnSpeed: 4.0,
+    driftGrip: 0.85,
+    maxHp: 100,
+    nitroRate: 1.35,
+    unlockCoins: 25,
+    style: 'kenney',
+    model: 'hatchback-sports',
+    physics: {
+      massKg: 1150, cgToFront: 1.12, cgToRear: 1.22, cgHeight: 0.46,
+      peakTorqueNm: 430, peakRpm: 5800, redline: 8000, idleRpm: 950,
+      gears: [3.3, 2.2, 1.6, 1.25, 1.0, 0.83], reverseRatio: 3.2, finalDrive: 4.1,
+      wheelRadius: 0.31, cdA: 0.74, mu: 1.04, steerLock: 0.68, brakeG: 1.1, drive: 'rwd', handbrakeGrip: 0.34,
+    },
+  },
+  {
+    id: 'cartel-suv',
+    name: 'KARTEL SUV',
+    subtitle: 'Lüks Zırh · Ağır',
+    bodyColor: '#eab308',
+    accentColor: '#e5e7eb',
+    roofColor: '#020617',
+    maxSpeed: 322,
+    turnSpeed: 3.2,
+    driftGrip: 0.9,
+    maxHp: 165,
+    nitroRate: 1.05,
+    unlockCoins: 45,
+    style: 'kenney',
+    model: 'suv-luxury',
+    heavy: true,
+    physics: {
+      massKg: 2350, cgToFront: 1.4, cgToRear: 1.5, cgHeight: 0.66,
+      peakTorqueNm: 820, peakRpm: 4400, redline: 6400, idleRpm: 780,
+      gears: [3.4, 2.25, 1.55, 1.18, 0.94, 0.78], reverseRatio: 3.3, finalDrive: 3.7,
+      wheelRadius: 0.38, cdA: 1.1, mu: 1.06, steerLock: 0.58, brakeG: 1.0, drive: 'awd', handbrakeGrip: 0.46,
+    },
+  },
+  {
+    id: 'neon-racer',
+    name: 'NEON RACER',
+    subtitle: 'Gelecek Yarış · Uçan Nitro',
+    bodyColor: '#2563eb',
+    accentColor: '#f0abfc',
+    roofColor: '#0e7490',
+    maxSpeed: 372,
+    turnSpeed: 3.7,
+    driftGrip: 0.87,
+    maxHp: 95,
+    nitroRate: 1.6,
+    unlockCoins: 85,
+    style: 'kenney',
+    model: 'race-future',
+    physics: {
+      massKg: 1100, cgToFront: 1.2, cgToRear: 1.3, cgHeight: 0.4,
+      peakTorqueNm: 600, peakRpm: 6400, redline: 8800, idleRpm: 1000,
+      gears: [3.0, 2.1, 1.58, 1.25, 1.02, 0.84], reverseRatio: 3.0, finalDrive: 3.6,
+      wheelRadius: 0.33, cdA: 0.68, mu: 1.16, steerLock: 0.6, brakeG: 1.22, drive: 'awd', handbrakeGrip: 0.36,
+    },
+  },
+  {
+    id: 'meat-grinder',
+    name: 'ET ÖĞÜTÜCÜ',
+    subtitle: 'Çöp Kamyonu · Kalabalık Kıyıcı',
+    bodyColor: '#16a34a',
+    accentColor: '#7f1d1d',
+    roofColor: '#365314',
+    maxSpeed: 300,
+    turnSpeed: 2.75,
+    driftGrip: 0.95,
+    maxHp: 260,
+    nitroRate: 0.95,
+    unlockCoins: 110,
+    style: 'kenney',
+    model: 'garbage-truck',
+    heavy: true,
+    hasSpikes: true,
+    physics: {
+      massKg: 3800, cgToFront: 1.6, cgToRear: 1.7, cgHeight: 0.9,
+      peakTorqueNm: 1200, peakRpm: 3200, redline: 5200, idleRpm: 680,
+      gears: [3.9, 2.5, 1.65, 1.22, 0.95, 0.8], reverseRatio: 3.7, finalDrive: 3.9,
+      wheelRadius: 0.46, cdA: 1.7, mu: 1.0, steerLock: 0.5, brakeG: 0.9, drive: 'awd', handbrakeGrip: 0.54,
+    },
+  },
+  {
+    id: 'inferno-engine',
+    name: 'CEHENNEM İTFAİYESİ',
+    subtitle: 'Dev Gövde · Yıkım Koçbaşı',
+    bodyColor: '#dc2626',
+    accentColor: '#fde047',
+    roofColor: '#7f1d1d',
+    maxSpeed: 304,
+    turnSpeed: 2.7,
+    driftGrip: 0.95,
+    maxHp: 280,
+    nitroRate: 1.0,
+    unlockCoins: 140,
+    style: 'kenney',
+    model: 'firetruck',
+    heavy: true,
+    hasSpikes: true,
+    physics: {
+      massKg: 4200, cgToFront: 1.7, cgToRear: 1.8, cgHeight: 0.92,
+      peakTorqueNm: 1300, peakRpm: 3100, redline: 5000, idleRpm: 660,
+      gears: [4.0, 2.55, 1.68, 1.24, 0.96, 0.8], reverseRatio: 3.8, finalDrive: 3.95,
+      wheelRadius: 0.47, cdA: 1.8, mu: 1.0, steerLock: 0.48, brakeG: 0.88, drive: 'awd', handbrakeGrip: 0.56,
     },
   },
 ];

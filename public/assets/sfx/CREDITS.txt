@@ -1,0 +1,34 @@
+STACK DRIFT — recorded sound credits
+All files were trimmed, peak-normalised and converted to mono MP3 for the game.
+
+screamF_* (female screams)
+  - "Female screams" collection by congusbongus (OpenGameArt), sources:
+      women_scream_AAA by thanvannispen (freesound.org/people/thanvannispen/sounds/9429/) — CC-BY 3.0
+      Girl_Two_Screams / Girl_Scream by tcrocker68 (freesound) — CC0
+      pandoramachine annalisaloeffler screams_03 by pushkin (freesound) — CC0
+      WomanScream by Archeos (freesound) — CC0
+  - "Female High-Pitched Scream SFX" by WuxiaScrub (opengameart.org/content/female-high-pitched-scream-sfx) — CC0
+  - "Girly scream" by ferk (opengameart.org/content/girly-scream) — CC-BY 3.0
+
+screamM_* (male screams)
+  - "Aargh! (male screams)" by congusbongus (opengameart.org/content/aargh-male-screams), sources:
+      Helmut Scream by creativeheroes (freesound.org/people/creativeheroes/sounds/84353/) — CC-BY 3.0
+      Male_Thijs_loud_scream by thanvannispen (freesound.org/people/thanvannispen/sounds/9432/) — CC-BY 3.0
+      human male scream multi by JohnsonBrandEditing (freesound.org/people/JohnsonBrandEditing/sounds/173944/) — CC0
+
+pain_*, death_07..09
+  - "11 male human pain/death sounds" by Michel Baradari, published by qubodup
+    (opengameart.org/content/11-male-human-paindeath-sounds) — CC-BY 3.0
+
+death_01..06
+  - "Death Sounds" by macro (opengameart.org/content/death-sounds) — CC-BY 3.0
+
+gore_*, splat_*
+  - "8 Wet Squish/Slurp Impacts" and "2 Wooden Squish/Splatter Sequences" by independent.nu ljudbank,
+    published by qubodup (opengameart.org) — CC0
+  - "Squish sounds effects" by ezduzziteh (opengameart.org/content/squish-sounds-effects) — CC0
+
+Licences: CC0 https://creativecommons.org/publicdomain/zero/1.0/
+          CC-BY 3.0 https://creativecommons.org/licenses/by/3.0/
+
+Vehicle models (public/assets/models/kenney): Car Kit by Kenney (www.kenney.nl) — CC0

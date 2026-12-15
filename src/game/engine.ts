@@ -730,6 +730,7 @@ export class StackDriftEngine {
   private buildingsDestroyed = 0;
   private lastVisibleLiving = 0;
   private crowdVisLast = 0;
+  private crowdPanicBoost = 0;
   private crowdVisRadius = 420;
   private readonly crowdFrustum = new THREE.Frustum();
   private readonly crowdProj = new THREE.Matrix4();
@@ -2821,6 +2822,24 @@ export class StackDriftEngine {
     }
 
     this.splats++;
+    // Witnesses: the crowd around the kill shrieks in terror
+    if (v !== 'clean') {
+      this.crowdPanicBoost = Math.min(1, this.crowdPanicBoost + 0.32);
+      let wit: ActiveLiving | null = null;
+      let bestD = 150;
+      for (const o of this.living) {
+        if (!o.alive || o === lv) continue;
+        const d = Math.abs(o.x - lv.x) + Math.abs(o.y - lv.y);
+        if (d < bestD && Math.random() < 0.5) {
+          bestD = d;
+          wit = o;
+        }
+      }
+      if (wit) {
+        const w = wit;
+        window.setTimeout(() => arcadeSound.playPanicShout(w.gender, this.panFor(w.x, w.y)), 160 + Math.random() * 380);
+      }
+    }
     this.bumpCombo();
     this.nitro = Math.min(100, this.nitro + 10);
     if (this.selectedCar.style === 'ambulance') this.hp = Math.min(this.maxHp, this.hp + 2);
@@ -2870,7 +2889,7 @@ export class StackDriftEngine {
     this.gore.spatter(this.fx, lv.x, lv.y, impactAngle, 34 + kmh * 0.7, extreme ? 38 : 22);
 
     lv.severed = new Set();
-    const shred = kmh > (extreme ? 78 : 115) || (!fromCar && force >= 180) || (this.nitroActive && kmh > 48) || (!!this.selectedCar.hasSpikes && kmh > 65);
+    const shred = kmh > (extreme ? 62 : 92) || (!fromCar && force >= 180) || (this.nitroActive && kmh > 48) || (!!this.selectedCar.hasSpikes && kmh > 65);
     if (shred) {
       lv.dead = 'shredded';
       const groups: GoreSegment[][] = [['head'], ['chest', 'neck'], ['pelvis'], ['upperArmL', 'foreArmL'], ['upperArmR', 'foreArmR'], ['thighL', 'shinL'], ['thighR', 'shinR']];
@@ -4236,6 +4255,7 @@ export class StackDriftEngine {
     this.crowdFrustum.setFromProjectionMatrix(this.crowdProj);
     const sph = this.crowdSphere;
     let visCount = 0;
+    let fleeNear = 0;
 
     this.crowd.beginFrame();
 
@@ -4264,7 +4284,8 @@ export class StackDriftEngine {
       const wasFleeing = lv.fleeing;
 
       if (dist < 135 && dist > 0.1 && this.phase !== 'menu') {
-        if (!wasFleeing && Math.random() < 0.14) {
+        fleeNear++;
+        if (!wasFleeing && Math.random() < 0.22) {
           arcadeSound.playPanicShout(lv.gender, this.panFor(lv.x, lv.y));
         }
         lv.fleeing = true;
@@ -4351,6 +4372,10 @@ export class StackDriftEngine {
       }
     }
     this.crowd.endFrame();
+    // Crowd terror soundscape: fleeing people nearby + fresh carnage push the panic level up
+    this.crowdPanicBoost = Math.max(0, this.crowdPanicBoost - dt * 0.12);
+    const spdK = Math.min(1, Math.hypot(this.pvx, this.pvy) / 70);
+    arcadeSound.updateCrowdPanic(this.phase === 'playing' ? Math.min(1, (fleeNear / 16) * (0.25 + 0.75 * spdK) + this.crowdPanicBoost) : 0, dt);
     this.lastVisibleLiving = visCount;
     this.crowdVisLast = visCount;
   }
@@ -4859,6 +4884,17 @@ export class StackDriftEngine {
     if (rig.hoodBlood) {
       const m = rig.hoodBlood.material as THREE.MeshPhysicalMaterial;
       m.opacity = this.settings.violence === 'clean' ? 0 : Math.min(0.92, this.splatterAlpha * 1.15);
+      // Gore-soaked bumper keeps dripping blood and bits of meat onto the road
+      if (m.opacity > 0.25 && this.phase === 'playing' && Math.random() < m.opacity * 0.55) {
+        const fwdX = Math.cos(this.pAngle);
+        const fwdY = Math.sin(this.pAngle);
+        const off = rig.length * 0.46;
+        const lat = (Math.random() - 0.5) * rig.width * 0.8;
+        const dx = this.px + fwdX * off - fwdY * lat;
+        const dy = this.py + fwdY * off + fwdX * lat;
+        this.fx.sprite('blood', dx, dy, this.pGround + 2.5, this.pvx * 0.85, this.pvy * 0.85, -4, 1.1 + Math.random() * 1.4, 0.7, Math.random() < 0.6 ? 0x6b0406 : 0x3d0203, 280);
+        if (Math.random() < 0.06) this.fx.decal('splat', dx, dy, 3 + Math.random() * 4, 4 + Math.random() * 5, Math.random() * Math.PI * 2, 0x5a0507);
+      }
     }
 
     // Wheels: spin with the driven wheel speed, front pair shows the real road-wheel angle

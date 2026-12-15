@@ -1,4 +1,4 @@
-// Classic Procedural Web Audio Engine (Restored!) — zero audio file cutouts, zero loop seams, instant zero-latency response.
+// Hybrid Web Audio engine: procedural engine/drift/crashes + real recorded human screams & flesh — zero audio file cutouts, zero loop seams, instant zero-latency response.
 // Layers: meaty multi-oscillator V8 engine with 5-gear RPM + turbo whine, dual-bandpass tire drift screech,
 // road wind roar, wailing police siren, rain ambience, formant-synthesized horror/arcade screams & panic shouts,
 // multi-layer wet gore/bone-crack, heavy metal crashes, glass shatter, thunderous building collapses & explosions.
@@ -6,9 +6,14 @@
 
 type MixBus = 'engine' | 'sfx' | 'scream';
 
-const MAX_SCREAM_POLYPHONY = 4;
-const SCREAM_COOLDOWN_SEC = 0.11;
-const PANIC_COOLDOWN_SEC = 3.2;
+const MAX_SCREAM_POLYPHONY = 6;
+const SCREAM_COOLDOWN_SEC = 0.09;
+const PANIC_COOLDOWN_SEC = 0.9;
+
+/** Real recorded human voice / flesh samples (CC0 + CC-BY, see public/assets/sfx/CREDITS.txt). */
+type SampleKind = 'screamF' | 'screamM' | 'death' | 'pain' | 'gore' | 'splat';
+type SampleManifest = Partial<Record<SampleKind, string[]>>;
+const SFX_BASE = `${(import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? '/'}assets/sfx/`;
 
 class ArcadeSound {
   private ctx: AudioContext | null = null;
@@ -48,10 +53,128 @@ class ArcadeSound {
   private screechTargetGain = 0;
   private playedCounts: Record<string, number> = {};
 
-  /** Procedural engine needs zero external file downloads — resolves immediately. */
+  private rawSamples: Partial<Record<SampleKind, ArrayBuffer[]>> = {};
+  private samples: Partial<Record<SampleKind, AudioBuffer[]>> = {};
+  private lastSampleIdx: Partial<Record<SampleKind, number>> = {};
+  private samplesDecoding = false;
+  private preloadPromise: Promise<void> | null = null;
+  private crowdLevel = 0;
+  private crowdNextAt = 0;
+  private crowdBed: GainNode | null = null;
+
+  /** Engine/drift stay procedural; human voices and flesh impacts come from real recordings. */
   public preload(): Promise<void> {
     this.exposeDebug();
-    return Promise.resolve();
+    if (this.preloadPromise) return this.preloadPromise;
+    this.preloadPromise = (async () => {
+      try {
+        const res = await fetch(`${SFX_BASE}manifest.json`);
+        if (!res.ok) return;
+        const man = (await res.json()) as SampleManifest;
+        const jobs: Promise<void>[] = [];
+        for (const [kind, files] of Object.entries(man) as [SampleKind, string[]][]) {
+          this.rawSamples[kind] = [];
+          for (const f of files) {
+            jobs.push(
+              fetch(`${SFX_BASE}${f}`)
+                .then((r) => (r.ok ? r.arrayBuffer() : null))
+                .then((ab) => {
+                  if (ab) this.rawSamples[kind]!.push(ab);
+                })
+                .catch(() => undefined),
+            );
+          }
+        }
+        await Promise.all(jobs);
+        if (this.ctx) this.decodeSamples();
+      } catch {
+        /* procedural fallback stays active */
+      }
+    })();
+    return this.preloadPromise;
+  }
+
+  private decodeSamples() {
+    const ctx = this.ctx;
+    if (!ctx || this.samplesDecoding) return;
+    const kinds = Object.keys(this.rawSamples) as SampleKind[];
+    if (!kinds.length) return;
+    this.samplesDecoding = true;
+    for (const kind of kinds) {
+      const list = this.rawSamples[kind] ?? [];
+      this.samples[kind] = this.samples[kind] ?? [];
+      for (const ab of list) {
+        ctx
+          .decodeAudioData(ab.slice(0))
+          .then((buf) => this.samples[kind]!.push(buf))
+          .catch(() => undefined);
+      }
+    }
+    this.rawSamples = {};
+    this.samplesDecoding = false;
+  }
+
+  private hasSamples(kind: SampleKind) {
+    return (this.samples[kind]?.length ?? 0) > 0;
+  }
+
+  /** Plays a random recording of `kind` (never the same one twice in a row). */
+  private playSample(
+    kind: SampleKind,
+    vol: number,
+    opts: { rate?: number; pan?: number; bus?: MixBus; delay?: number; lowpass?: number; onEnd?: () => void } = {},
+  ): boolean {
+    const ctx = this.ready();
+    const list = this.samples[kind];
+    if (!ctx || !list || !list.length) return false;
+    let idx = Math.floor(Math.random() * list.length);
+    if (list.length > 1 && idx === this.lastSampleIdx[kind]) idx = (idx + 1) % list.length;
+    this.lastSampleIdx[kind] = idx;
+    const t = ctx.currentTime + (opts.delay ?? 0);
+    const src = ctx.createBufferSource();
+    src.buffer = list[idx];
+    src.playbackRate.value = opts.rate ?? 1;
+    const g = ctx.createGain();
+    g.gain.value = vol;
+    let node: AudioNode = src;
+    if (opts.lowpass && opts.lowpass < 18000) {
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = opts.lowpass;
+      src.connect(lp);
+      node = lp;
+    }
+    node.connect(g);
+    this.connectOutput(ctx, g, opts.bus ?? 'scream', opts.pan ?? 0);
+    if (opts.onEnd) src.onended = opts.onEnd;
+    src.start(t);
+    return true;
+  }
+
+  /**
+   * Distant crowd terror: while people are fleeing, overlapping real screams/shouts are
+   * scattered around the stereo field (pitched, filtered by distance) over a panicked murmur bed.
+   * level: 0 = calm, 1 = full-blown massacre panic.
+   */
+  public updateCrowdPanic(level: number, dt: number) {
+    const ctx = this.ctx;
+    if (!ctx || this.muted) return;
+    this.crowdLevel += (Math.max(0, Math.min(1, level)) - this.crowdLevel) * Math.min(1, dt * 1.5);
+    const lv = this.crowdLevel;
+    if (this.crowdBed) this.crowdBed.gain.setTargetAtTime(lv * 0.05, ctx.currentTime, 0.4);
+    if (lv < 0.04) return;
+    const now = ctx.currentTime;
+    if (now < this.crowdNextAt) return;
+    this.crowdNextAt = now + (0.95 - lv * 0.75) * (0.55 + Math.random() * 0.9);
+    const female = Math.random() < 0.55;
+    const kind: SampleKind = Math.random() < 0.18 ? 'pain' : female ? 'screamF' : 'screamM';
+    const far = Math.random();
+    const ok = this.playSample(kind, (0.07 + lv * 0.16) * (1 - far * 0.55), {
+      rate: (female ? 1.0 : 0.92) * (0.86 + Math.random() * 0.3),
+      pan: (Math.random() * 2 - 1) * 0.85,
+      lowpass: 1400 + (1 - far) * 5200,
+    });
+    if (!ok) this.fireFormantScream(0.025 + lv * 0.03, false, female ? 'female' : 'male', (Math.random() * 2 - 1) * 0.8);
   }
 
   private exposeDebug() {
@@ -66,6 +189,8 @@ class ArcadeSound {
       activeScreams: this.activeScreams,
       maxScreams: MAX_SCREAM_POLYPHONY,
       playedCounts: this.playedCounts,
+      samples: Object.fromEntries(Object.entries(this.samples).map(([k, v]) => [k, v?.length ?? 0])),
+      crowdLevel: +this.crowdLevel.toFixed(2),
       mix: {
         master: Math.round(this.volume * 100),
         engine: Math.round(this.engineMix * 100),
@@ -124,6 +249,33 @@ class ArcadeSound {
       const ch = buf.getChannelData(0);
       for (let i = 0; i < ch.length; i++) ch[i] = Math.random() * 2 - 1;
       this.noiseBuf = buf;
+
+      // Panicked crowd murmur bed (voice-band noise with a nervous wobble), driven by updateCrowdPanic
+      {
+        const bed = this.noiseSource(true);
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = 820;
+        bp.Q.value = 1.4;
+        const wob = ctx.createGain();
+        wob.gain.value = 0.7;
+        const lfo = ctx.createOscillator();
+        lfo.frequency.value = 3.3;
+        const lfoG = ctx.createGain();
+        lfoG.gain.value = 0.3;
+        lfo.connect(lfoG);
+        lfoG.connect(wob.gain);
+        const bedG = ctx.createGain();
+        bedG.gain.value = 0;
+        bed.connect(bp);
+        bp.connect(wob);
+        wob.connect(bedG);
+        bedG.connect(screamBus);
+        bed.start();
+        lfo.start();
+        this.crowdBed = bedG;
+      }
+      if (this.preloadPromise) this.preloadPromise.then(() => this.decodeSamples());
 
       // ── Meaty V8 Engine: fundamental saw + deep sub-square + detuned saw + muscular fifth harmonic ──
       const ef = ctx.createBiquadFilter();
@@ -483,6 +635,7 @@ class ArcadeSound {
       this.tone('triangle', 1300, 1300, 0.08, 0.03, 0.04, 'sfx');
       return;
     }
+    if (this.playSample('splat', 0.55, { rate: 0.85 + Math.random() * 0.3 })) return;
     this.noise(0.22, 0.22, 'lowpass', 900, 120, 1.2, 0, 'scream');
     this.tone('sine', 140, 50, 0.2, 0.13, 0, 'scream');
   }
@@ -577,6 +730,21 @@ class ArcadeSound {
     const now = ctx.currentTime;
     if (now - this.lastScreamAt < SCREAM_COOLDOWN_SEC) return;
     this.lastScreamAt = now;
+    const kind: SampleKind = (gender ?? (Math.random() < 0.5 ? 'female' : 'male')) === 'female' ? 'screamF' : 'screamM';
+    if (this.hasSamples(kind) && this.activeScreams < MAX_SCREAM_POLYPHONY) {
+      this.activeScreams++;
+      this.bumpCount('scream');
+      const done = () => {
+        this.activeScreams = Math.max(0, this.activeScreams - 1);
+      };
+      const rate = (0.9 + Math.random() * 0.2) * (manic ? 1.08 : 1);
+      if (this.playSample(kind, manic ? 0.95 : 0.8, { rate, pan, onEnd: done })) {
+        // A second, agonised voice layered on top for the really sick hits
+        if (manic && this.hasSamples('pain')) this.playSample('pain', 0.5, { rate: 0.85 + Math.random() * 0.2, pan, delay: 0.12 + Math.random() * 0.2 });
+        return;
+      }
+      done();
+    }
     this.fireFormantScream(manic ? 0.18 : 0.15, manic, gender, pan);
   }
 
@@ -587,6 +755,8 @@ class ArcadeSound {
     const now = ctx.currentTime;
     if (now - this.lastPanicAt < PANIC_COOLDOWN_SEC) return;
     this.lastPanicAt = now;
+    const kind: SampleKind = (gender ?? (Math.random() < 0.5 ? 'female' : 'male')) === 'female' ? 'screamF' : 'screamM';
+    if (this.playSample(kind, 0.32, { rate: 0.95 + Math.random() * 0.25, pan, lowpass: 4200 })) return;
     this.fireFormantScream(0.05, false, gender, pan);
   }
 
@@ -600,6 +770,9 @@ class ArcadeSound {
     this.bumpCount('gore');
 
     const k = Math.max(0.25, Math.min(1, intensity));
+    // Real wet flesh: squelch + splatter recordings on top of the synthetic bone crunch
+    this.playSample('gore', 0.55 + k * 0.45, { rate: 0.8 + Math.random() * 0.35, pan });
+    if (k > 0.5) this.playSample('splat', 0.45 + k * 0.4, { rate: 0.75 + Math.random() * 0.3, pan, delay: 0.04 + Math.random() * 0.08 });
     this.noise(0.22 + k * 0.3, 0.22 + k * 0.22, 'lowpass', 950, 95, 1.5, 0, 'scream', pan);
     this.tone('sine', 125, 34, 0.26, 0.19 * k, 0, 'scream', pan);
     // Crisp bone-crack transients
@@ -617,6 +790,7 @@ class ArcadeSound {
     const ctx = this.ready();
     if (!ctx) return;
     this.bumpCount('gurgle');
+    if (this.playSample('death', 0.7, { rate: 0.85 + Math.random() * 0.2, pan, delay: 0.2 + Math.random() * 0.25 })) return;
     const now = ctx.currentTime + 0.25;
     const n = this.noiseSource(false);
     const lp = ctx.createBiquadFilter();
@@ -652,6 +826,7 @@ class ArcadeSound {
   public playBodyImpact(speed01: number, pan = 0) {
     this.bumpCount('bodyhit');
     const k = Math.max(0.3, Math.min(1, speed01));
+    this.playSample('splat', 0.4 + k * 0.5, { rate: 0.7 + Math.random() * 0.3, pan, bus: 'sfx' });
     this.tone('sine', 95, 40, 0.18, 0.22 * k, 0, 'sfx', pan);
     this.noise(0.12, 0.2 * k, 'lowpass', 1400, 200, 1.2, 0, 'sfx', pan);
     for (let i = 0; i < 3; i++) this.noise(0.03, 0.12 * k, 'bandpass', 2200 + Math.random() * 1800, 1500, 7, 0.02 + i * 0.03 + Math.random() * 0.02, 'sfx', pan);

@@ -9,6 +9,51 @@ import { clone as cloneSkinned, retargetClip } from 'three/examples/jsm/utils/Sk
 import { bakeSkinnedArchetype, SkinnedArchetype } from './skinnedCrowd';
 import type { CarRig, WheelRig } from './vehicles';
 
+/** Kenney Car Kit (CC0, www.kenney.nl) — low-poly but clean real modelled vehicles. */
+export const KENNEY_CARS = [
+  'sedan',
+  'sedan-sports',
+  'hatchback-sports',
+  'suv',
+  'suv-luxury',
+  'van',
+  'taxi',
+  'police',
+  'ambulance',
+  'truck',
+  'delivery',
+  'garbage-truck',
+  'firetruck',
+  'race',
+  'race-future',
+] as const;
+export type KenneyCar = (typeof KENNEY_CARS)[number];
+/** Target length in world units (Ferrari 458 ≈ 27.6). */
+const KENNEY_LENGTH: Record<KenneyCar, number> = {
+  sedan: 27,
+  'sedan-sports': 27,
+  'hatchback-sports': 24.5,
+  suv: 28.5,
+  'suv-luxury': 29,
+  van: 30,
+  taxi: 27,
+  police: 28,
+  ambulance: 33,
+  truck: 31,
+  delivery: 34,
+  'garbage-truck': 41,
+  firetruck: 46,
+  race: 28,
+  'race-future': 29,
+};
+interface KenneyTemplate {
+  body: { geometry: THREE.BufferGeometry; material: THREE.Material }[];
+  wheels: { centre: THREE.Vector3; geometry: THREE.BufferGeometry; front: boolean; radius: number }[];
+  length: number;
+  width: number;
+  height: number;
+}
+
 /** Public asset root; follows Vite's base so the game also works under a sub-path (GitHub Pages). */
 const ASSET = import.meta.env.BASE_URL + 'assets/';
 
@@ -101,6 +146,7 @@ export interface RealisticAssetBundle {
   concept: GLTF | null;
   humans: Record<QuatHumanKey, GLTF | null>;
   props: Record<PropModel, GLTF | null>;
+  kenney: Partial<Record<KenneyCar, GLTF | null>>;
 }
 
 /** Body segments a pedestrian can be torn into (Mixamo + Quaternius skeletons). */
@@ -321,6 +367,7 @@ class RealisticAssetManager {
     michelle: null,
     rpmMan: null,
     concept: null,
+    kenney: {},
     humans: {
       man_casual: null,
       man_punk: null,
@@ -396,6 +443,7 @@ class RealisticAssetManager {
       const propKeys = Object.keys(PROP_FILES) as PropModel[];
       const propPromise = Promise.all(propKeys.map((k) => loadGlb(`${ASSET}models/props/${PROP_FILES[k]}.glb`)));
       const humanPromise = Promise.all(QUAT_HUMAN_KEYS.map((k) => loadGlb(`${ASSET}models/humans/${k}.glb`)));
+      const kenneyPromise = Promise.all(KENNEY_CARS.map((k) => loadGlb(`${ASSET}models/kenney/${k}.glb`)));
 
       const [hdr, ferrari, soldier, michelle, rpmMan, concept, ...texes] = await Promise.all([
         loadHdr,
@@ -406,7 +454,8 @@ class RealisticAssetManager {
         loadGlb(ASSET + 'models/carconcept_lite.glb'),
         ...texPromises,
       ]);
-      const [props, humans] = await Promise.all([propPromise, humanPromise]);
+      const [props, humans, kenney] = await Promise.all([propPromise, humanPromise, kenneyPromise]);
+      KENNEY_CARS.forEach((k, i) => (this.bundle.kenney[k] = kenney[i]));
       propKeys.forEach((k, i) => (this.bundle.props[k] = props[i]));
       QUAT_HUMAN_KEYS.forEach((k, i) => (this.bundle.humans[k] = humans[i]));
       draco.dispose();
@@ -996,6 +1045,114 @@ class RealisticAssetManager {
   }
 
   /** Real modelled car (CarRig-compatible) painted per spawn with gritty tactical/dark liveries. */
+  private kenneyTemplates = new Map<KenneyCar, KenneyTemplate | null>();
+  private kenneyMat: THREE.MeshStandardMaterial | null = null;
+
+  public hasKenney(key: KenneyCar) {
+    return !!this.bundle.kenney[key];
+  }
+
+  private kenneyTemplate(key: KenneyCar): KenneyTemplate | null {
+    if (this.kenneyTemplates.has(key)) return this.kenneyTemplates.get(key)!;
+    const gltf = this.bundle.kenney[key];
+    if (!gltf) {
+      this.kenneyTemplates.set(key, null);
+      return null;
+    }
+    const scene = gltf.scene;
+    scene.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(scene);
+    const size = box.getSize(new THREE.Vector3());
+    const c = box.getCenter(new THREE.Vector3());
+    const s = KENNEY_LENGTH[key] / Math.max(0.01, size.z);
+    // Kenney models face +Z; our rigs drive along +X.
+    const M = new THREE.Matrix4()
+      .makeRotationY(Math.PI / 2)
+      .multiply(new THREE.Matrix4().makeScale(s, s, s))
+      .multiply(new THREE.Matrix4().makeTranslation(-c.x, -box.min.y, -c.z));
+    const bodyGeos: THREE.BufferGeometry[] = [];
+    const wheels: KenneyTemplate['wheels'] = [];
+    let srcMat: THREE.MeshStandardMaterial | null = null;
+    scene.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      srcMat = srcMat ?? (mesh.material as THREE.MeshStandardMaterial);
+      let isWheel = false;
+      for (let q: THREE.Object3D | null = mesh; q; q = q.parent) if (q.name.startsWith('wheel')) isWheel = true;
+      const g = mesh.geometry.clone();
+      g.applyMatrix4(new THREE.Matrix4().multiplyMatrices(M, mesh.matrixWorld));
+      for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal' && k !== 'uv') g.deleteAttribute(k);
+      if (isWheel) {
+        g.computeBoundingBox();
+        const centre = g.boundingBox!.getCenter(new THREE.Vector3());
+        g.translate(-centre.x, -centre.y, -centre.z);
+        const radius = (g.boundingBox!.max.y - g.boundingBox!.min.y) / 2;
+        wheels.push({ centre, geometry: g, front: centre.x > 0, radius });
+      } else {
+        bodyGeos.push(g.index ? g.toNonIndexed() : g);
+      }
+    });
+    if (!this.kenneyMat && srcMat) {
+      const src = srcMat as THREE.MeshStandardMaterial;
+      this.kenneyMat = new THREE.MeshStandardMaterial({ map: src.map, roughness: 0.42, metalness: 0.32, envMapIntensity: 0.85 });
+    }
+    const mat = this.kenneyMat ?? new THREE.MeshStandardMaterial({ color: 0x777777 });
+    const merged = bodyGeos.length ? mergeGeometries(bodyGeos, false) : null;
+    const body = merged ? [{ geometry: merged, material: mat as THREE.Material }] : bodyGeos.map((g) => ({ geometry: g, material: mat as THREE.Material }));
+    for (const b of body) b.geometry.computeBoundingSphere();
+    const t: KenneyTemplate = { body, wheels, length: size.z * s, width: size.x * s, height: size.y * s };
+    this.kenneyTemplates.set(key, t);
+    return t;
+  }
+
+  /** Builds a drivable rig (spinning/steering wheels) from a Kenney Car Kit model. */
+  public createKenneyCar(key: KenneyCar): CarRig | null {
+    const t = this.kenneyTemplate(key);
+    if (!t) return null;
+    const root = new THREE.Group();
+    const body = new THREE.Group();
+    root.add(body);
+    const cabinGroup = new THREE.Group();
+    body.add(cabinGroup);
+    for (const part of t.body) {
+      const m = new THREE.Mesh(part.geometry, part.material);
+      m.castShadow = true;
+      body.add(m);
+    }
+    const wheels: WheelRig[] = [];
+    for (const w of t.wheels) {
+      const pivot = new THREE.Group();
+      pivot.position.copy(w.centre);
+      const spin = new THREE.Group();
+      spin.add(new THREE.Mesh(w.geometry, t.body[0]?.material ?? this.kenneyMat!));
+      pivot.add(spin);
+      root.add(pivot);
+      wheels.push({ pivot, spin, front: w.front, radius: w.radius, axis: 'z', dir: -1 });
+    }
+    root.userData.lod = { small: [], shadow: [] };
+    if (key === 'police') {
+      const red = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.8, t.width * 0.24), sirenRed());
+      red.position.set(-1.2, t.height + 0.35, -t.width * 0.14);
+      const blue = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.8, t.width * 0.24), sirenBlue());
+      blue.position.set(-1.2, t.height + 0.35, t.width * 0.14);
+      cabinGroup.add(red, blue);
+    }
+    return {
+      root,
+      body,
+      cabinGroup,
+      wheels,
+      hideInCockpit: [cabinGroup],
+      showInCockpit: [],
+      realInterior: false,
+      eye: new THREE.Vector3(t.length * 0.02, t.height * 0.86, -t.width * 0.16),
+      lookHeight: Math.max(6.4, t.height * 0.78),
+      length: t.length,
+      width: t.width,
+      headlights: new THREE.Object3D(),
+    };
+  }
+
   public createConceptCar(colorHex: number, livery: 'civil' | 'taxi' | 'police' = 'civil'): CarRig | null {
     const t = this.buildConceptTemplate();
     if (!t) return null;
