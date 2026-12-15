@@ -1,4 +1,5 @@
 import type { CarSpec } from '../game/cars';
+import { carThumbs } from '../game/carThumbs';
 
 interface CarPreviewProps {
   car: CarSpec;
@@ -11,6 +12,14 @@ interface CarPreviewProps {
  * roof lightbar/taxi sign/spoilers, bullbar spikes & wheel sizes.
  */
 export function CarPreview({ car, size = 'card' }: CarPreviewProps) {
+  const thumb = carThumbs[car.id];
+  if (thumb) {
+    return (
+      <div className={`car-preview-wrap is-${size} is-render`} aria-hidden="true">
+        <img src={thumb} alt="" className="car-preview-img" draggable={false} />
+      </div>
+    );
+  }
   const body = car.bodyColor;
   const accent = car.accentColor;
   const roof = car.roofColor;

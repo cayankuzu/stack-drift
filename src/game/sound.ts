@@ -6,9 +6,9 @@
 
 type MixBus = 'engine' | 'sfx' | 'scream';
 
-const MAX_SCREAM_POLYPHONY = 3;
+const MAX_SCREAM_POLYPHONY = 4;
 const SCREAM_COOLDOWN_SEC = 0.11;
-const PANIC_COOLDOWN_SEC = 1.9;
+const PANIC_COOLDOWN_SEC = 3.2;
 
 class ArcadeSound {
   private ctx: AudioContext | null = null;
@@ -90,11 +90,11 @@ class ArcadeSound {
       this.ctx = ctx;
 
       const comp = ctx.createDynamicsCompressor();
-      comp.threshold.value = -12;
-      comp.knee.value = 10;
-      comp.ratio.value = 4;
-      comp.attack.value = 0.004;
-      comp.release.value = 0.18;
+      comp.threshold.value = -6;
+      comp.knee.value = 12;
+      comp.ratio.value = 2.5;
+      comp.attack.value = 0.01;
+      comp.release.value = 0.3;
 
       const master = ctx.createGain();
       master.gain.value = this.muted ? 0 : this.volume;
@@ -104,7 +104,7 @@ class ArcadeSound {
 
       // Dedicated real-time 3-bus sub-mixer feeding Master -> Compressor
       const engineBus = ctx.createGain();
-      engineBus.gain.value = this.engineMix * 1.15;
+      engineBus.gain.value = this.engineMix * 1.7;
       engineBus.connect(master);
       this.engineBus = engineBus;
 
@@ -114,7 +114,7 @@ class ArcadeSound {
       this.sfxBus = sfxBus;
 
       const screamBus = ctx.createGain();
-      screamBus.gain.value = this.screamMix * 0.95;
+      screamBus.gain.value = this.screamMix * 0.62;
       screamBus.connect(master);
       this.screamBus = screamBus;
 
@@ -288,9 +288,9 @@ class ArcadeSound {
     this.screamMix = Math.max(0, Math.min(1, screamVol));
     if (this.ctx) {
       const t = this.ctx.currentTime;
-      this.engineBus?.gain.setTargetAtTime(this.engineMix * 1.15, t, 0.05);
+      this.engineBus?.gain.setTargetAtTime(this.engineMix * 1.7, t, 0.05);
       this.sfxBus?.gain.setTargetAtTime(this.sfxMix, t, 0.05);
-      this.screamBus?.gain.setTargetAtTime(this.screamMix * 0.95, t, 0.05);
+      this.screamBus?.gain.setTargetAtTime(this.screamMix * 0.62, t, 0.05);
     }
     this.exposeDebug();
   }
@@ -321,8 +321,8 @@ class ArcadeSound {
     this.gearPhase += (rpm - this.gearPhase) * 0.3;
     const base = 52 + this.gearPhase * 120 + gear * 10 + (nitroActive ? 28 : 0);
     this.engineTargetFreq = base;
-    this.engineTargetGain = 0.068 + sr * 0.048;
-    this.screechTargetGain = drifting ? 0.095 : braking && sr > 0.3 ? 0.048 : 0;
+    this.engineTargetGain = 0.11 + sr * 0.09;
+    this.screechTargetGain = drifting ? 0.14 : braking && sr > 0.3 ? 0.07 : 0;
 
     this.engineOscs[0].frequency.setTargetAtTime(base, now, 0.04);
     this.engineOscs[1].frequency.setTargetAtTime(base * 0.5, now, 0.04);
@@ -350,8 +350,8 @@ class ArcadeSound {
     const k = shifting ? 0.09 : 0.03;
 
     this.engineTargetFreq = base;
-    this.engineTargetGain = (0.064 + r * 0.052) * (0.62 + load * 0.38) * (shifting ? 0.65 : 1);
-    this.screechTargetGain = Math.max(0, Math.min(1, screech)) * 0.115;
+    this.engineTargetGain = (0.11 + r * 0.1) * (0.7 + load * 0.3) * (shifting ? 0.7 : 1);
+    this.screechTargetGain = Math.max(0, Math.min(1, screech)) * 0.16;
 
     this.engineOscs[0].frequency.setTargetAtTime(base, now, k);
     this.engineOscs[1].frequency.setTargetAtTime(base * 0.5, now, k);
@@ -496,13 +496,16 @@ class ArcadeSound {
 
     const presets: [number, number, number, number, number, number][] = [
       // [f0, f1, formant1, formant2, dur, vibHz]
-      [620, 440, 1150, 2650, 0.55, 16], // high-pitched terrified shriek
-      [230, 155, 760, 1850, 0.5, 12],   // deep guttural agony yell
-      [480, 740, 1020, 2350, 0.62, 22], // frantic rising terror wail
-      [740, 320, 1320, 2850, 0.42, 18], // sudden blood-curdling horror yelp
-      [350, 210, 900, 2100, 0.68, 14],  // long agonizing Carmageddon scream
+      [620, 440, 1150, 2650, 0.95, 16], // high-pitched terrified shriek
+      [230, 155, 760, 1850, 0.85, 12],  // deep guttural agony yell
+      [480, 740, 1020, 2350, 1.05, 22], // frantic rising terror wail
+      [740, 320, 1320, 2850, 0.6, 18],  // sudden blood-curdling yelp
+      [350, 210, 900, 2100, 1.2, 14],   // long agonizing scream
+      [900, 520, 1500, 3100, 0.75, 26], // shrill hysterical shriek
+      [180, 120, 640, 1600, 1.1, 9],    // choking, dying groan
+      [560, 280, 980, 2450, 0.9, 30],   // gargled sobbing howl
     ];
-    const poolIdx = gender === 'female' ? [0, 2, 3] : gender === 'male' ? [1, 4, 2] : [0, 1, 2, 3, 4];
+    const poolIdx = gender === 'female' ? [0, 2, 3, 5, 7] : gender === 'male' ? [1, 4, 2, 6, 7] : [0, 1, 2, 3, 4, 5, 6, 7];
     const variant = poolIdx[Math.floor(Math.random() * poolIdx.length)];
     const [baseF0, baseF1, form1, form2, dur, vibHz] = presets[variant];
     const genderShift = gender === 'female' ? 1.14 : gender === 'male' ? 0.86 : 1.0;
@@ -584,7 +587,7 @@ class ArcadeSound {
     const now = ctx.currentTime;
     if (now - this.lastPanicAt < PANIC_COOLDOWN_SEC) return;
     this.lastPanicAt = now;
-    this.fireFormantScream(0.085, false, gender, pan);
+    this.fireFormantScream(0.05, false, gender, pan);
   }
 
   /** Visceral multi-layer wet crunch + arterial splat + bone snap; intensity 0..1. */
@@ -607,6 +610,51 @@ class ArcadeSound {
     if (k > 0.65) {
       this.noise(0.45, 0.18, 'lowpass', 620, 100, 2.4, 0.08, 'scream', pan);
     }
+  }
+
+  /** Wet, choking death rattle of a crushed pedestrian. */
+  public playDeathGurgle(pan = 0) {
+    const ctx = this.ready();
+    if (!ctx) return;
+    this.bumpCount('gurgle');
+    const now = ctx.currentTime + 0.25;
+    const n = this.noiseSource(false);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'bandpass';
+    lp.frequency.setValueAtTime(520, now);
+    lp.frequency.exponentialRampToValueAtTime(180, now + 1.3);
+    lp.Q.value = 3.5;
+    const am = ctx.createGain();
+    am.gain.value = 0;
+    const lfo = ctx.createOscillator();
+    lfo.type = 'square';
+    lfo.frequency.setValueAtTime(11 + Math.random() * 5, now);
+    lfo.frequency.linearRampToValueAtTime(5, now + 1.3);
+    const lfoG = ctx.createGain();
+    lfoG.gain.value = 0.5;
+    lfo.connect(lfoG);
+    lfoG.connect(am.gain);
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(0.16, now + 0.08);
+    env.gain.exponentialRampToValueAtTime(0.0008, now + 1.4);
+    n.connect(lp);
+    lp.connect(am);
+    am.connect(env);
+    this.connectOutput(ctx, env, 'scream', pan);
+    n.start(now, Math.random());
+    lfo.start(now);
+    n.stop(now + 1.45);
+    lfo.stop(now + 1.45);
+  }
+
+  /** Body hitting the bonnet/grille: dull meat thump + ribs cracking. */
+  public playBodyImpact(speed01: number, pan = 0) {
+    this.bumpCount('bodyhit');
+    const k = Math.max(0.3, Math.min(1, speed01));
+    this.tone('sine', 95, 40, 0.18, 0.22 * k, 0, 'sfx', pan);
+    this.noise(0.12, 0.2 * k, 'lowpass', 1400, 200, 1.2, 0, 'sfx', pan);
+    for (let i = 0; i < 3; i++) this.noise(0.03, 0.12 * k, 'bandpass', 2200 + Math.random() * 1800, 1500, 7, 0.02 + i * 0.03 + Math.random() * 0.02, 'sfx', pan);
   }
 
   public playExplosion(size = 1) {

@@ -755,17 +755,17 @@ const REAL_CAR_KINDS: VehicleKind[] = ['sedan', 'hatch', 'suv', 'sport', 'taxi']
 export function buildTrafficCar(kind: VehicleKind, color: number): CarRig {
   if (!isPixel() && REAL_CAR_KINDS.includes(kind)) {
     const real = realisticAssets.createConceptCar(color, kind === 'taxi' ? 'taxi' : 'civil');
-    if (real) return real;
+    if (real) return attachFarLod(real, kind, kind === 'taxi' ? 0xf5c518 : color);
   }
-  return buildVehicle(kind, color);
+  return attachFarLod(buildVehicle(kind, color), kind, color);
 }
 
 export function buildPoliceCar(kind: 'police' | 'swat'): CarRig {
   if (!isPixel() && kind === 'police') {
     const real = realisticAssets.createConceptCar(0xffffff, 'police');
-    if (real) return real;
+    if (real) return attachFarLod(real, kind, 0x0d1117);
   }
-  return buildVehicle(kind, 0x0d1117);
+  return attachFarLod(buildVehicle(kind, 0x0d1117), kind, 0x0d1117);
 }
 
 /** Collision radius per vehicle kind (cars are approximated as circles in the arcade physics). */
@@ -773,4 +773,66 @@ export function vehicleRadius(kind: VehicleKind): number {
   if (kind === 'bus') return 22;
   if (kind === 'van' || kind === 'swat') return 15;
   return 12.5;
+}
+
+// ── Far LOD: whole vehicle baked into ONE vertex-coloured mesh (1 draw call instead of 10–35) ──
+const farLodGeoCache = new Map<string, THREE.BufferGeometry>();
+let farLodMat: THREE.MeshStandardMaterial | null = null;
+
+function bakeFarLodGeometry(kind: VehicleKind, color: number): THREE.BufferGeometry {
+  const key = `${kind}_${color}`;
+  const hit = farLodGeoCache.get(key);
+  if (hit) return hit;
+  const rig = buildVehicle(kind, color);
+  rig.root.updateMatrixWorld(true);
+  const parts: THREE.BufferGeometry[] = [];
+  const c = new THREE.Color();
+  rig.root.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    const mat = m.material as THREE.MeshStandardMaterial;
+    if (!mat || mat.transparent && mat.opacity < 0.6 && !(mat as THREE.MeshPhysicalMaterial).isMeshStandardMaterial) return;
+    if ((mat as unknown as { blending?: number }).blending === THREE.AdditiveBlending) return;
+    if (m.scale.x > 10) return; // contact shadow blob
+    const g = (m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone()) as THREE.BufferGeometry;
+    g.applyMatrix4(m.matrixWorld);
+    const n = g.attributes.position.count;
+    const col = new Float32Array(n * 3);
+    const src = g.attributes.color;
+    c.copy(mat.color ?? new THREE.Color(0x777777));
+    for (let i = 0; i < n; i++) {
+      const r = (src ? src.getX(i) : 1) * c.r;
+      const gg = (src ? src.getY(i) : 1) * c.g;
+      const b = (src ? src.getZ(i) : 1) * c.b;
+      col[i * 3] = Math.min(1, r);
+      col[i * 3 + 1] = Math.min(1, gg);
+      col[i * 3 + 2] = Math.min(1, b);
+    }
+    for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal') g.deleteAttribute(k);
+    if (!g.attributes.normal) g.computeVertexNormals();
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    parts.push(g);
+  });
+  const merged = mergeGeometries(parts, false) ?? new THREE.BoxGeometry(20, 6, 10);
+  merged.computeBoundingSphere();
+  farLodGeoCache.set(key, merged);
+  return merged;
+}
+
+/** Adds a single-mesh far LOD to a vehicle rig; the engine swaps it in by distance. */
+export function attachFarLod(rig: CarRig, kind: VehicleKind, color: number): CarRig {
+  farLodMat ??= new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.42, metalness: 0.35, envMapIntensity: 0.7 });
+  const lodKind: VehicleKind = kind === 'police' ? 'police' : kind;
+  const far = new THREE.Mesh(bakeFarLodGeometry(lodKind, color), farLodMat);
+  // Match the near model's footprint so the swap is invisible at distance.
+  const d = defFor(lodKind);
+  far.scale.set(rig.length / d.L, 1, rig.width / d.W);
+  far.visible = false;
+  far.castShadow = false;
+  far.receiveShadow = false;
+  far.matrixAutoUpdate = true;
+  rig.root.add(far);
+  rig.root.userData.farMesh = far;
+  rig.root.userData.lodLevel = 0;
+  return rig;
 }

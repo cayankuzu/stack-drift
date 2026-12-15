@@ -1,6 +1,8 @@
 // STACK DRIFT engine — AAA-style renderer (PBR, IBL, real-time shadows, bloom, atmospheres)
 // wrapped around the arcade core: Carmageddon street chaos × Crazy Taxi checkpoints × GTA 1/2 wanted levels.
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
@@ -23,6 +25,7 @@ import {
   buildMedkitMesh,
   buildRampMesh,
   buildRubbleMesh,
+  shardGeometry,
   buildSmashPropMesh,
   buildStreetLampMesh,
   buildTrafficLightRig,
@@ -47,6 +50,7 @@ import {
   ViolenceLevel,
 } from './settings';
 import { arcadeSound } from './sound';
+import { carThumbs } from './carThumbs';
 import { paintSkyCanvas, setFacadeBaseImages, setMaxAnisotropy, SkyKind, toTexture } from './textures';
 import { buildPlayerCar, buildPoliceCar, buildTrafficCar, CarRig, sirenMats, VehicleKind, vehicleRadius } from './vehicles';
 import {
@@ -368,6 +372,9 @@ interface ActiveLiving {
   severed?: Set<string>;
   crushCd?: number;
   lieZ?: number;
+  /** Seconds left of dragging its broken body across the asphalt (survived a slow hit). */
+  crawl?: number;
+  moanT?: number;
   trail?: number;
 }
 
@@ -381,6 +388,8 @@ interface CellRuntime {
   lastUsedFrame: number;
   fountainMesh: THREE.Group | null;
   buildingMeshes: Map<string, THREE.Group>;
+  /** All intact buildings of the block merged per material (a handful of draw calls per block). */
+  bldBatch: THREE.Group | null;
   treeMeshes: Map<string, THREE.Group>;
   lampMeshes: Map<string, THREE.Group>;
   coinMeshes: Map<string, THREE.Mesh>;
@@ -390,6 +399,23 @@ interface CellRuntime {
   barrelMeshes: Map<string, THREE.Group>;
   medkitMeshes: Map<string, THREE.Group>;
   trafficLights: { prop: TrafficLightProp; rig: TrafficLightRig; axis: 'x' | 'y' }[];
+}
+
+interface BuildingShard {
+  mesh: THREE.Mesh;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  wx: number;
+  wy: number;
+  wz: number;
+  half: number;
+  age: number;
+  delay: number;
+  settled: boolean;
 }
 
 interface Collapse {
@@ -703,6 +729,11 @@ export class StackDriftEngine {
   private hitFlash = 0;
   private buildingsDestroyed = 0;
   private lastVisibleLiving = 0;
+  private crowdVisLast = 0;
+  private crowdVisRadius = 420;
+  private readonly crowdFrustum = new THREE.Frustum();
+  private readonly crowdProj = new THREE.Matrix4();
+  private readonly crowdSphere = new THREE.Sphere();
   private frameNo = 0;
 
   // Crazy Taxi checkpoint
@@ -724,6 +755,7 @@ export class StackDriftEngine {
   private carPartGeos: { panel: THREE.BoxGeometry; hood: THREE.BoxGeometry; bumper: THREE.BoxGeometry; wheel: THREE.CylinderGeometry; engine: THREE.BoxGeometry } | null = null;
   private living: ActiveLiving[] = [];
   private collapses: Collapse[] = [];
+  private shards: BuildingShard[] = [];
   private nextPoliceId = 1;
   private policeSpawnTimer = 2.4;
 
@@ -819,6 +851,11 @@ export class StackDriftEngine {
       if (this.disposed) return;
       const pbr = realisticAssets.bundle.pbr;
       setFacadeBaseImages(pbr.brick.map?.image, pbr.concrete.map?.image, pbr.metal.map?.image);
+      try {
+        this.renderCarThumbnails();
+      } catch (err) {
+        console.warn('car thumbnails failed', err);
+      }
       this.rebuildWorld();
       this.applyAtmosphere();
       // Pre-compile all WebGL shaders & upload textures BEFORE dismissing loading screen so zero models hitch/pop in!
@@ -831,6 +868,87 @@ export class StackDriftEngine {
     };
     this.onLoading?.(0, false);
     realisticAssets.loadAll(this.renderer, (p) => this.onLoading?.(p, false)).then(finishLoading);
+  }
+
+  /** Studio renders of the real 3D garage cars for the menu, garage and HUD previews. */
+  private renderCarThumbnails() {
+    const W = 360;
+    const H = 180;
+    const rt = new THREE.WebGLRenderTarget(W, H, { samples: 4 });
+    rt.texture.colorSpace = THREE.SRGBColorSpace;
+    const scene = new THREE.Scene();
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const room = new RoomEnvironment();
+    const studioEnv = pmrem.fromScene(room, 0.04);
+    scene.environment = studioEnv.texture;
+    scene.environmentIntensity = 1.0;
+    scene.add(new THREE.HemisphereLight(0xfff4ee, 0x2a1416, 1.6));
+    const key = new THREE.DirectionalLight(0xffffff, 2.6);
+    key.position.set(40, 60, 30);
+    const rim = new THREE.DirectionalLight(0xff5a4a, 1.4);
+    rim.position.set(-50, 20, -40);
+    scene.add(key, rim);
+    const cam = new THREE.PerspectiveCamera(28, W / H, 1, 1000);
+    const pixels = new Uint8Array(W * H * 4);
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx2d = canvas.getContext('2d');
+    if (!ctx2d) return;
+    const img = ctx2d.createImageData(W, H);
+    const prevClear = new THREE.Color();
+    this.renderer.getClearColor(prevClear);
+    const prevAlpha = this.renderer.getClearAlpha();
+    const box = new THREE.Box3();
+    const tmpBox = new THREE.Box3();
+    const c = new THREE.Vector3();
+    const size = new THREE.Vector3();
+    for (const car of CARS) {
+      const rig = buildPlayerCar(car);
+      rig.headlights.visible = false;
+      if (rig.underglow) rig.underglow.visible = false;
+      if (rig.hoodBlood) rig.hoodBlood.visible = false;
+      rig.root.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (m.isMesh && m.scale.x > 10 && m.position.y < 0.5) m.visible = false; // contact blob
+      });
+      scene.add(rig.root);
+      rig.root.updateMatrixWorld(true);
+      box.makeEmpty();
+      rig.root.traverseVisible((o) => {
+        const m = o as THREE.Mesh;
+        if (!m.isMesh || !m.geometry) return;
+        const mat = m.material as THREE.Material;
+        if (mat && (mat.transparent || (mat as THREE.MeshBasicMaterial).blending === THREE.AdditiveBlending)) return;
+        if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
+        tmpBox.copy(m.geometry.boundingBox!).applyMatrix4(m.matrixWorld);
+        box.union(tmpBox);
+      });
+      if (box.isEmpty()) box.setFromObject(rig.root, true);
+      box.getCenter(c);
+      box.getSize(size);
+      const dist = Math.max(size.x, size.z) * 1.2 + size.y * 0.6;
+      cam.position.set(c.x + dist * 0.62, c.y + dist * 0.3, c.z + dist * 0.78);
+      cam.lookAt(c.x, c.y - size.y * 0.08, c.z);
+      this.renderer.setRenderTarget(rt);
+      this.renderer.setClearColor(0x000000, 0);
+      this.renderer.clear();
+      this.renderer.render(scene, cam);
+      this.renderer.readRenderTargetPixels(rt, 0, 0, W, H, pixels);
+      for (let y = 0; y < H; y++) {
+        const src = (H - 1 - y) * W * 4;
+        img.data.set(pixels.subarray(src, src + W * 4), y * W * 4);
+      }
+      ctx2d.putImageData(img, 0, 0);
+      carThumbs[car.id] = canvas.toDataURL('image/png');
+      scene.remove(rig.root);
+    }
+    this.renderer.setRenderTarget(null);
+    this.renderer.setClearColor(prevClear, prevAlpha);
+    rt.dispose();
+    studioEnv.dispose();
+    pmrem.dispose();
+    room.dispose();
   }
 
   // ───────────────────────────── Settings / quality ─────────────────────────────
@@ -1146,6 +1264,8 @@ export class StackDriftEngine {
     for (const t of this.traffic) this.entityGroup.remove(t.rig.root);
     this.traffic = [];
     this.collapses = [];
+    for (const sh of this.shards) this.entityGroup.remove(sh.mesh);
+    this.shards = [];
     this.fx.clear();
   }
 
@@ -1643,7 +1763,7 @@ export class StackDriftEngine {
       const key = `${cx},${cy}`;
       const wantFull = Math.abs(dx) <= fullR && Math.abs(dy) <= fullR;
       needed.add(key);
-      if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1) livingNeeded.add(key);
+      if (Math.abs(dx) <= 2 && Math.abs(dy) <= 2) livingNeeded.add(key);
 
       let rt = this.cells.get(key);
       if (!rt) {
@@ -1719,7 +1839,6 @@ export class StackDriftEngine {
         continue;
       }
       const m = buildBuildingMesh(b);
-      group.add(m);
       buildingMeshes.set(b.id, m);
     }
     for (const r of cell.ramps) group.add(buildRampMesh(r.x, r.y, r.angle));
@@ -1738,6 +1857,7 @@ export class StackDriftEngine {
       lastUsedFrame: this.frameNo,
       fountainMesh: null,
       buildingMeshes,
+      bldBatch: null,
       treeMeshes: new Map(),
       lampMeshes: new Map(),
       coinMeshes: new Map(),
@@ -1748,10 +1868,70 @@ export class StackDriftEngine {
       medkitMeshes: new Map(),
       trafficLights: [],
     };
+    this.rebuildBuildingBatch(rt);
     if (full) this.upgradeCellToFull(rt);
     this.worldGroup.add(group);
     this.cells.set(key, rt);
     return rt;
+  }
+
+  /** Merges every intact building of a block into one mesh per material; rebuilt when one is demolished. */
+  private rebuildBuildingBatch(rt: CellRuntime) {
+    if (rt.bldBatch) {
+      rt.group.remove(rt.bldBatch);
+      rt.bldBatch.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
+      rt.bldBatch = null;
+    }
+    const buckets = new Map<string, { mat: THREE.Material; geos: THREE.BufferGeometry[]; cast: boolean; receive: boolean; order: number }>();
+    const loose: THREE.Object3D[] = [];
+    for (const grp of rt.buildingMeshes.values()) {
+      grp.updateMatrixWorld(true);
+      grp.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (!m.isMesh) return;
+        if (Array.isArray(m.material) || (m as unknown as THREE.InstancedMesh).isInstancedMesh) {
+          const c = m.clone();
+          c.matrixAutoUpdate = false;
+          c.matrix.copy(m.matrixWorld);
+          loose.push(c);
+          return;
+        }
+        const g = m.geometry;
+        const sig = Object.keys(g.attributes)
+          .sort()
+          .map((k) => `${k}${g.attributes[k].itemSize}`)
+          .join(',');
+        const key = `${m.material.uuid}|${sig}|${g.index ? 'i' : 'n'}|${m.renderOrder}`;
+        let b = buckets.get(key);
+        if (!b) buckets.set(key, (b = { mat: m.material, geos: [], cast: false, receive: false, order: m.renderOrder }));
+        const cg = g.clone();
+        cg.applyMatrix4(m.matrixWorld);
+        cg.morphAttributes = {};
+        b.geos.push(cg);
+        b.cast ||= m.castShadow;
+        b.receive ||= m.receiveShadow;
+      });
+    }
+    const batch = new THREE.Group();
+    for (const b of buckets.values()) {
+      const merged = b.geos.length === 1 ? b.geos[0] : mergeGeometries(b.geos, false);
+      if (!merged) {
+        for (const g of b.geos) batch.add(new THREE.Mesh(g, b.mat));
+        continue;
+      }
+      if (merged !== b.geos[0]) for (const g of b.geos) g.dispose();
+      merged.computeBoundingSphere();
+      const mesh = new THREE.Mesh(merged, b.mat);
+      mesh.castShadow = b.cast;
+      mesh.receiveShadow = b.receive;
+      mesh.renderOrder = b.order;
+      mesh.matrixAutoUpdate = false;
+      batch.add(mesh);
+    }
+    for (const l of loose) batch.add(l);
+    batch.matrixAutoUpdate = false;
+    rt.group.add(batch);
+    rt.bldBatch = batch;
   }
 
   private upgradeCellToFull(rt: CellRuntime) {
@@ -1791,6 +1971,7 @@ export class StackDriftEngine {
         continue;
       }
       const rig = buildTrafficLightRig(tl.x, tl.y, tl.rot, groundHeightAt(tl.x, tl.y));
+      rig.group.userData.tall = true;
       clutterGroup.add(rig.group);
       rt.trafficLights.push({ prop: tl, rig, axis: Math.abs(Math.cos(tl.rot)) > 0.5 ? 'y' : 'x' });
     }
@@ -1819,6 +2000,7 @@ export class StackDriftEngine {
       setShadows(rig.root, false, false);
       rig.root.position.set(pc.x, getTerrainHeight(pc.x, pc.y), pc.y);
       this.alignToTerrain(rig.root, pc.x, pc.y, pc.angle);
+      rig.root.userData.parked = true;
       clutterGroup.add(rig.root);
       rt.parkedRigs.set(pc.id, rig);
     }
@@ -1861,8 +2043,8 @@ export class StackDriftEngine {
   private spawnLivingForCell(rt: CellRuntime) {
     // MASSIVE GPU-instanced human-only crowds & groups (topluluklar) — 30 draw calls TOTAL at 60 FPS!
     const preset = this.settings.qualityPreset;
-    const maxLiving = preset === 'high' ? 320 : preset === 'medium' ? 230 : 160;
-    const perCellCap = preset === 'high' ? 84 : preset === 'medium' ? 60 : 42;
+    const maxLiving = preset === 'high' ? 900 : preset === 'medium' ? 600 : 340;
+    const perCellCap = preset === 'high' ? 96 : preset === 'medium' ? 66 : 40;
     const spawns = [...rt.cell.livingSpawns].sort(
       (a, b) => Math.hypot(a.x - this.px, a.y - this.py) - Math.hypot(b.x - this.px, b.y - this.py)
     );
@@ -1977,9 +2159,11 @@ export class StackDriftEngine {
     const baseY = groundHeightAt(b.x, b.y);
     const mesh = rt.buildingMeshes.get(b.id);
     rt.buildingMeshes.delete(b.id);
-    // INSTANT SHATTER: immediately swap intact building out for low rubble pile (ZERO ghosted sinking skyscraper!)
+    // The building physically breaks into heavy facade-textured slabs that topple, tumble and pile up.
     if (mesh) {
+      this.shatterBuildingIntoShards(b, mesh, impactVx, impactVy);
       rt.group.remove(mesh);
+      this.rebuildBuildingBatch(rt);
       disposeUncached(mesh);
     }
     rt.group.add(buildRubbleMesh(b));
@@ -2044,6 +2228,160 @@ export class StackDriftEngine {
             ? `BENZİNLİK UÇTU! +${pts}`
             : `BİNA PARÇALANDI! +${pts}`;
     this.pushEvent(msg, 'gold');
+  }
+
+  private shatterBuildingIntoShards(b: BuildingRect, mesh: THREE.Object3D, impactVx: number, impactVy: number) {
+    // Facade material = the biggest mesh of the building; roof/trim = second biggest.
+    const ranked: { m: THREE.Material; v: number }[] = [];
+    mesh.traverse((o) => {
+      const mm = o as THREE.Mesh;
+      if (!mm.isMesh || Array.isArray(mm.material)) return;
+      const mat = mm.material as THREE.Material & { transparent?: boolean; blending?: number };
+      if (mat.transparent || mat.blending === THREE.AdditiveBlending) return;
+      mm.geometry.computeBoundingBox();
+      const bb = mm.geometry.boundingBox!;
+      ranked.push({ m: mat, v: (bb.max.x - bb.min.x) * (bb.max.y - bb.min.y) * (bb.max.z - bb.min.z) });
+    });
+    ranked.sort((a, c) => c.v - a.v);
+    const facade = ranked[0]?.m ?? new THREE.MeshStandardMaterial({ color: 0x6c6560, roughness: 0.9 });
+    const trim = ranked[1]?.m ?? facade;
+    const baseY = groundHeightAt(b.x, b.y);
+    const nx = b.halfW > 26 ? 3 : 2;
+    const nz = b.halfH > 26 ? 3 : 2;
+    const ny = Math.max(2, Math.min(7, Math.round(b.height / 20)));
+    const budget = this.settings.qualityPreset === 'low' ? 30 : this.settings.qualityPreset === 'medium' ? 48 : 72;
+    const total = nx * ny * nz;
+    const keepEvery = total > budget ? total / budget : 1;
+    const sx = (b.halfW * 2) / nx;
+    const sy = b.height / ny;
+    const sz = (b.halfH * 2) / nz;
+    const impSpd = Math.hypot(impactVx, impactVy);
+    const dirX = impSpd > 5 ? impactVx / impSpd : 0;
+    const dirY = impSpd > 5 ? impactVy / impSpd : 0;
+    let n = 0;
+    for (let k = 0; k < ny; k++) {
+      for (let i = 0; i < nx; i++) {
+        for (let j = 0; j < nz; j++) {
+          n++;
+          if (keepEvery > 1 && Math.floor(n % keepEvery) !== 0) continue;
+          const lx = (i + 0.5) / nx - 0.5;
+          const lz = (j + 0.5) / nz - 0.5;
+          const x = b.x + lx * b.halfW * 2;
+          const y = b.y + lz * b.halfH * 2;
+          const z = baseY + (k + 0.5) * sy;
+          const jitter = 0.72 + Math.random() * 0.32;
+          const m = new THREE.Mesh(shardGeometry(sx * jitter, sy * (0.7 + Math.random() * 0.3), sz * jitter), Math.random() < 0.85 ? facade : trim);
+          m.castShadow = k < 2;
+          m.receiveShadow = false;
+          m.position.set(x, z, y);
+          m.rotation.set((Math.random() - 0.5) * 0.2, Math.random() * 0.3, (Math.random() - 0.5) * 0.2);
+          this.entityGroup.add(m);
+          const out = 18 + Math.random() * 40;
+          const lowK = 1 - k / ny; // ground floors get rammed out, upper floors pancake down
+          const push = Math.min(260, impSpd * 0.75) * lowK * (0.5 + Math.random() * 0.7);
+          this.shards.push({
+            mesh: m,
+            x,
+            y,
+            z,
+            vx: lx * out * 2 + dirX * push + (Math.random() - 0.5) * 20,
+            vy: lz * out * 2 + dirY * push + (Math.random() - 0.5) * 20,
+            vz: Math.random() * 30 + (k === 0 ? 25 : 0),
+            wx: (Math.random() - 0.5) * 3.2,
+            wy: (Math.random() - 0.5) * 2.0,
+            wz: (Math.random() - 0.5) * 3.2,
+            half: Math.min(sx, sy, sz) * 0.42,
+            age: 0,
+            // Upper floors hang for a heartbeat, then the whole thing comes down.
+            delay: k * 0.06 + Math.random() * 0.08,
+            settled: false,
+          });
+        }
+      }
+    }
+    // Cap live shards so repeated demolitions never stack up.
+    while (this.shards.length > 220) {
+      const old = this.shards.shift()!;
+      this.entityGroup.remove(old.mesh);
+    }
+  }
+
+  private updateShards(dt: number) {
+    const g = JUMP_GRAVITY * 0.82;
+    for (let i = this.shards.length - 1; i >= 0; i--) {
+      const s = this.shards[i];
+      s.age += dt;
+      if (s.delay > 0) {
+        s.delay -= dt;
+        continue;
+      }
+      if (!s.settled) {
+        s.vz -= g * dt;
+        s.x += s.vx * dt;
+        s.y += s.vy * dt;
+        s.z += s.vz * dt;
+        s.mesh.rotation.x += s.wx * dt;
+        s.mesh.rotation.y += s.wy * dt;
+        s.mesh.rotation.z += s.wz * dt;
+        const ground = groundHeightAt(s.x, s.y) + s.half;
+        if (s.z < ground) {
+          s.z = ground;
+          const impact = -s.vz;
+          if (impact > 60 && Math.random() < 0.35) {
+            this.fx.dustBurst(s.x, s.y, ground, 4, 30, 0x58524c);
+            if (Math.hypot(s.x - this.px, s.y - this.py) < 260 && Math.random() < 0.25) arcadeSound.playWallHit();
+          }
+          s.vz = impact > 40 ? impact * 0.18 : 0;
+          s.vx *= 0.45;
+          s.vy *= 0.45;
+          s.wx *= 0.4;
+          s.wy *= 0.4;
+          s.wz *= 0.4;
+          if (Math.abs(s.vz) < 1 && Math.hypot(s.vx, s.vy) < 6) s.settled = true;
+        }
+        // Falling slabs crush anyone underneath.
+        if (s.vz < -40) {
+          for (const lv of this.living) {
+            if (!lv.alive) continue;
+            if (Math.abs(lv.x - s.x) < s.half * 1.6 && Math.abs(lv.y - s.y) < s.half * 1.6 && s.z - s.half < 14) {
+              this.hitLiving(lv, false, s.x, s.y, 300);
+            }
+          }
+        }
+        s.mesh.position.set(s.x, s.z, s.y);
+      }
+      // Debris lingers, then sinks into the rubble pile.
+      if (s.age > 11) {
+        s.mesh.position.y -= dt * 6;
+        if (s.age > 14) {
+          this.entityGroup.remove(s.mesh);
+          this.shards.splice(i, 1);
+        }
+      }
+    }
+    // Driving into the debris pile shoves the car and scrapes it.
+    if (this.phase === 'playing' && this.pz < 6) {
+      for (const s of this.shards) {
+        if (s.delay > 0) continue;
+        const dx = this.px - s.x;
+        const dy = this.py - s.y;
+        const r = s.half + 7;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < r * r && s.z - s.half < 10) {
+          const d = Math.sqrt(d2) || 1;
+          const sp = Math.hypot(this.pvx, this.pvy);
+          s.vx -= (dx / d) * sp * 0.5;
+          s.vy -= (dy / d) * sp * 0.5;
+          s.vz += sp * 0.12;
+          s.settled = false;
+          s.wx += (Math.random() - 0.5) * 3;
+          s.wz += (Math.random() - 0.5) * 3;
+          this.pvx *= 0.93;
+          this.pvy *= 0.93;
+          this.kerbJolt = Math.min(1, this.kerbJolt + 0.25);
+        }
+      }
+    }
   }
 
   private updateCollapses(dt: number) {
@@ -2444,9 +2782,12 @@ export class StackDriftEngine {
     lv.spinX = (Math.random() - 0.5) * 16 * throwK;
     lv.spinZ = (5 + Math.random() * 9) * throwK;
 
-    // Dramatic REAL recorded human female/male scream on impact!
     const pan = this.panFor(lv.x, lv.y);
+    arcadeSound.playBodyImpact(kmh / 120, pan);
     arcadeSound.playScream(kmh > 85 || this.combo >= 4, lv.gender, pan);
+    // Slow hits leave broken survivors who drag themselves across the road, moaning, leaving a blood trail.
+    lv.crawl = fromCar && kmh < 42 && Math.random() < 0.6 ? 9 + Math.random() * 14 : 0;
+    if (!lv.crawl) arcadeSound.playDeathGurgle(pan);
 
     const gy = groundHeightAt(lv.x, lv.y);
     const h = gy + 6.5;
@@ -2564,8 +2905,9 @@ export class StackDriftEngine {
     const parts: (keyof typeof SEVER_BONES)[] = [];
     const roll = Math.random;
     if (kmh > 25 || extreme) {
-      const pool: (keyof typeof SEVER_BONES)[] = ['armL', 'armR', 'legL', 'legR'];
-      const count = kmh < 50 ? 1 : 1 + Math.floor(roll() * 2);
+      const pool: (keyof typeof SEVER_BONES)[] =
+        kmh > 55 ? ['armL', 'armR', 'legL', 'legR', 'head', 'foreArmL', 'foreArmR', 'shinL', 'shinR'] : ['armL', 'armR', 'legL', 'legR', 'foreArmL', 'shinR'];
+      const count = kmh < 40 ? 1 : 1 + Math.floor(roll() * (kmh > 60 ? 3 : 2));
       for (let i = 0; i < count; i++) {
         const p = pool[Math.floor(roll() * pool.length)];
         if (!parts.includes(p)) parts.push(p);
@@ -2575,7 +2917,7 @@ export class StackDriftEngine {
     if (extreme && kmh > 35) {
       this.gore.spillOrgans(lv.x, lv.y, gy + 6, lv.vx * 0.45, lv.vy * 0.45, kmh > 60 ? 7 : 4, 65);
     }
-    this.gore.addPool(lv.x, lv.y, 18, 5);
+    this.gore.addPool(lv.x, lv.y, 22 + Math.random() * 8, 5);
     arcadeSound.playGore(Math.min(1, 0.45 + kmh / 100), pan);
   }
 
@@ -2623,6 +2965,7 @@ export class StackDriftEngine {
 
     this.updateWorldAnimations(dt);
     this.updateCollapses(dt);
+    this.updateShards(dt);
 
     if (this.phase === 'menu') {
       // Attract mode: cruise the centre line smoothly over the rolling hills while the camera orbits.
@@ -2931,8 +3274,18 @@ export class StackDriftEngine {
   private carLod(rig: CarRig, dist: number, cull: number) {
     const vis = dist < cull;
     rig.root.visible = vis;
+    if (!vis) return;
+    const far = rig.root.userData.farMesh as THREE.Mesh | undefined;
+    if (far) {
+      const want = dist > 170 ? 1 : 0;
+      if (rig.root.userData.lodLevel !== want) {
+        rig.root.userData.lodLevel = want;
+        for (const c of rig.root.children) c.visible = c === far ? want === 1 : want === 0;
+      }
+      if (want === 1) return;
+    }
     const lod = rig.root.userData.lod as { small: THREE.Object3D[]; shadow: THREE.Mesh[]; level?: number } | undefined;
-    if (!lod || !vis) return;
+    if (!lod) return;
     const level = dist < 240 ? 0 : dist < 560 ? 1 : 2;
     if (lod.level === level) return;
     lod.level = level;
@@ -2995,7 +3348,34 @@ export class StackDriftEngine {
       if (!cellVisible || rt.detailLevel !== 'full') continue;
       const inInner = Math.abs(rt.cell.cx - pcxNow) <= 1 && Math.abs(rt.cell.cy - pcyNow) <= 1;
       rt.midGroup.visible = inInner || cDist < 940;
-      rt.clutterGroup.visible = inInner || cDist < 660;
+      rt.clutterGroup.visible = inInner || cDist < 700;
+      // Per-object distance culling of street furniture (staggered across frames).
+      if ((this.frameNo + rt.cell.cx * 3 + rt.cell.cy * 7) % 5 === 0) {
+        const lowQ = this.settings.qualityPreset === 'low';
+        const propR = lowQ ? 230 : 330;
+        const treeR = lowQ ? 480 : 640;
+        if (rt.clutterGroup.visible) {
+          for (const ch of rt.clutterGroup.children) {
+            if (ch.userData.parked) continue;
+            const pp = ch.position;
+            const bx = pp.x !== 0 || pp.z !== 0 ? pp : (ch.children[0]?.position ?? pp);
+            const d = Math.hypot(bx.x - camX, bx.z - camZ);
+            ch.visible = d < (ch.userData.tall ? propR * 1.8 : propR);
+          }
+        }
+        if (rt.midGroup.visible) {
+          for (const ch of rt.midGroup.children) {
+            const pp = ch.position.x !== 0 || ch.position.z !== 0 ? ch.position : (ch.children[0]?.position ?? ch.position);
+            ch.visible = Math.hypot(pp.x - camX, pp.z - camZ) < treeR;
+          }
+        }
+      }
+      if (rt.clutterGroup.visible) {
+        for (const pr of rt.parkedRigs.values()) {
+          const pp = pr.root.position;
+          this.carLod(pr, Math.hypot(pp.x - camX, pp.z - camZ), 900);
+        }
+      }
 
       for (const c of rt.cell.coins) {
         const cm = rt.coinMeshes.get(c.id);
@@ -3843,12 +4223,18 @@ export class StackDriftEngine {
     const airborne = this.pz > 1.5;
     const camX = this.camera.position.x;
     const camZ = this.camera.position.z;
-    this.camera.getWorldDirection(this.tmpV);
-    const cfLen = Math.hypot(this.tmpV.x, this.tmpV.z) || 1;
-    const cfx = this.tmpV.x / cfLen;
-    const cfz = this.tmpV.z / cfLen;
     const iso = this.settings.cameraMode === 'isometric';
-    const maxVis = Math.min(animDist * 1.05, 700);
+    // Crowd is GPU-skinned (~6k tris/person): keep visible people inside a real frustum,
+    // and adapt the draw radius so the on-screen count stays within the quality budget.
+    const q = this.settings.qualityPreset;
+    const visBudget = q === 'high' ? 230 : q === 'medium' ? 160 : 100;
+    if (this.crowdVisLast > visBudget) this.crowdVisRadius = Math.max(170, this.crowdVisRadius - 18);
+    else if (this.crowdVisLast < visBudget * 0.8) this.crowdVisRadius = Math.min(560, this.crowdVisRadius + 6);
+    const maxVis = Math.min(animDist * 0.85, this.crowdVisRadius);
+    this.camera.updateMatrixWorld();
+    this.crowdProj.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+    this.crowdFrustum.setFromProjectionMatrix(this.crowdProj);
+    const sph = this.crowdSphere;
     let visCount = 0;
 
     this.crowd.beginFrame();
@@ -3862,7 +4248,9 @@ export class StackDriftEngine {
           const dxCam = lv.x - camX;
           const dzCam = lv.y - camZ;
           const camD = Math.hypot(dxCam, dzCam);
-          if (camD < 700 && (iso || camD < 140 || (dxCam * cfx + dzCam * cfz) / (camD || 1) > -0.35)) {
+          sph.center.set(lv.x, groundHeightAt(lv.x, lv.y) + 2, lv.y);
+          sph.radius = 9;
+          if (camD < Math.max(maxVis, 260) && (iso || camD < 60 || this.crowdFrustum.intersectsSphere(sph))) {
             this.crowd.pushHuman(lv, groundHeightAt(lv.x, lv.y));
             visCount++;
           }
@@ -3926,12 +4314,17 @@ export class StackDriftEngine {
             }
           }
       }
-      lv.animPhase += dt * (lv.fleeing ? 18 : lv.idle ? 2.6 : 8.5);
+      lv.animPhase += dt * (lv.fleeing ? 9.6 : lv.idle ? 3.2 : 6.1);
 
       const dxCam = lv.x - camX;
       const dzCam = lv.y - camZ;
       const camD = Math.hypot(dxCam, dzCam);
-      const inCone = iso || camD < 150 || (dxCam * cfx + dzCam * cfz) / (camD || 1) > -0.35;
+      let inCone = iso || camD < 40;
+      if (!inCone && camD < maxVis) {
+        sph.center.set(lv.x, groundHeightAt(lv.x, lv.y) + 5, lv.y);
+        sph.radius = 8;
+        inCone = this.crowdFrustum.intersectsSphere(sph);
+      }
       if (camD < maxVis && inCone) {
         this.crowd.pushHuman(lv, groundHeightAt(lv.x, lv.y));
         visCount++;
@@ -3959,6 +4352,7 @@ export class StackDriftEngine {
     }
     this.crowd.endFrame();
     this.lastVisibleLiving = visCount;
+    this.crowdVisLast = visCount;
   }
 
   /** Ragdoll flight → corpse that stays on the street (and can be run over again). Returns true if still drawn. */
@@ -4011,7 +4405,7 @@ export class StackDriftEngine {
         } else {
           lv.vz = 0;
           lv.dead = 'corpse';
-          lv.lieZ = Math.random() < 0.5 ? Math.PI / 2 : -Math.PI / 2;
+          lv.lieZ = lv.crawl ? -Math.PI / 2 : Math.random() < 0.5 ? Math.PI / 2 : -Math.PI / 2;
           if (this.settings.violence === 'extreme' || this.settings.violence === 'high')
             this.gore.addPool(lv.x, lv.y, 13 + Math.random() * 7, 9);
         }
@@ -4029,6 +4423,27 @@ export class StackDriftEngine {
       if (lv.trail > 4) {
         lv.trail = 0;
         if (this.settings.violence !== 'arcade') this.fx.decal('splat', lv.x, lv.y, 3.5 + Math.random() * 2, 6 + Math.random() * 4, Math.atan2(lv.vy, lv.vx), 0x560406);
+      }
+    }
+    if (lv.dead === 'corpse' && lv.crawl && lv.crawl > 0) {
+      // Agonised crawl: slow jerky pulls away from the road, bleeding out.
+      lv.crawl -= dt;
+      lv.corpseAge = 1.5;
+      const pull = Math.max(0, Math.sin(this.elapsed * 3.1 + lv.animPhase)) * 5.5;
+      lv.vx = Math.cos(lv.angle) * pull;
+      lv.vy = Math.sin(lv.angle) * pull;
+      lv.moanT = (lv.moanT ?? 2 + Math.random() * 3) - dt;
+      if (lv.moanT <= 0) {
+        lv.moanT = 3 + Math.random() * 4;
+        if (Math.hypot(lv.x - this.px, lv.y - this.py) < 220) arcadeSound.playPanicShout(lv.gender, this.panFor(lv.x, lv.y));
+      }
+      if (Math.random() < dt * 1.5 && this.settings.violence !== 'arcade')
+        this.fx.sprite('blood', lv.x, lv.y, g + 1, (Math.random() - 0.5) * 12, (Math.random() - 0.5) * 12, 6, 1.6, 0.6, 0x5a0306, 200);
+      if (lv.crawl <= 0) {
+        lv.vx = lv.vy = 0;
+        lv.corpseAge = 2;
+        arcadeSound.playDeathGurgle(this.panFor(lv.x, lv.y));
+        this.gore.addPool(lv.x, lv.y, 12 + Math.random() * 6, 3);
       }
     }
     if (lv.dead === 'corpse') {

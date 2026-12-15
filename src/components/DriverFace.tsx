@@ -1278,6 +1278,80 @@ export function drawDriverPortrait(ctx: CanvasRenderingContext2D, p: DriverFaceP
       P(fx0 + 2, fy0 + 1, '#6e1010');
       P(fx0 + 1, fy0 + 2, '#4f0606');
     }
+    const plagueMask = p.driverId === 'plague';
+    // Nosebleed streaming from both nostrils over the lip
+    if (!plagueMask && p.driverId !== 'rotskull' && (L.blood > 0.3 || hpK < 0.62)) {
+      const len = Math.round(3 + Math.min(1, L.blood + (1 - hpK) * 0.6) * 7);
+      for (const nx0 of [G.noseX - 2.6, G.noseX + 2.6]) {
+        for (let k = 0; k < len; k++) {
+          const wob = Math.round(Math.sin(k * 0.9 + nx0) * 0.6);
+          P(nx0 + wob, 55 + k, k === len - 1 ? '#ef232b' : k % 3 ? '#8e0a10' : '#5a0507', 0.92);
+        }
+      }
+    }
+    // Bloody tears running from the eye sockets (heavy carnage / dying)
+    if (!plagueMask && (L.blood > 0.55 || hpK < 0.4 || dead)) {
+      const k0 = Math.min(1, Math.max(L.blood - 0.45, (0.4 - hpK) * 2, dead ? 1 : 0));
+      const len = Math.round(5 + k0 * 16 + Math.sin(t * 1.3) * 1.5);
+      for (const [ex0, ph] of [[CX - 9.5, 0], [CX + 9.2, 1.7]] as const) {
+        for (let k = 0; k < len; k++) {
+          const xx = ex0 + Math.round(Math.sin(k * 0.45 + ph) * 0.8);
+          P(xx, 44 + k, k > len - 2 ? '#ff2a33' : '#7a0509', 0.9);
+          if (k % 4 === 1) P(xx + 1, 44 + k, '#3a0204', 0.7);
+        }
+      }
+    }
+    // Windshield glass shards embedded in the face after crashes
+    if (hpK < 0.78 && !plagueMask) {
+      const shardN = Math.min(7, Math.round((0.78 - hpK) * 12) + 1);
+      for (let i = 0; i < shardN; i++) {
+        const s = dna.splats[(i * 13 + 5) % dna.splats.length];
+        if (!inHead(s.x, s.y) || Math.abs(s.x - CX) < 4) continue;
+        P(s.x - 1, s.y + 1, '#5a0507');
+        P(s.x + 1, s.y + 1, '#7a0509');
+        P(s.x, s.y + 2, '#b80f18', 0.85);
+        P(s.x, s.y, '#e6f4ff');
+        P(s.x, s.y - 1, '#b9d8f0');
+        if (i % 2) P(s.x + 1, s.y - 2, '#f8fdff');
+        else P(s.x - 1, s.y - 2, '#9ec6e8');
+      }
+    }
+    // Torn cheek: flesh ripped open showing raw muscle and molars
+    if ((hpK < 0.34 || dead) && !plagueMask) {
+      const tcx = CX + 14;
+      const tcy = 58;
+      for (let y = tcy - 4; y <= tcy + 4; y++) {
+        for (let x = tcx - 5; x <= tcx + 4; x++) {
+          const d = ((x - tcx) / 5) ** 2 + ((y - tcy) / 4) ** 2;
+          if (d > 1 || !inHead(x, y)) continue;
+          const c = d > 0.62 ? '#5e0a10' : (x + y) % 2 ? '#a0242c' : '#c4434a';
+          P(x, y, c);
+          if (d < 0.5 && Math.abs(y - tcy) <= 1 && x % 2 === 0) P(x, y, y === tcy ? '#e4d6a0' : '#b39a5e');
+        }
+      }
+      line(tcx - 5, tcy - 3, tcx + 3, tcy - 4, '#2a0204');
+      P(tcx - 1, tcy + 5, '#d1222b');
+      P(tcx - 1, tcy + 6 + Math.round((t * 3) % 4), '#ef232b');
+    }
+    // Maggots wriggling inside the wounds (rot-skull always, others when dying)
+    if (p.driverId === 'rotskull' || hpK < 0.3 || dead) {
+      const nests: Array<[number, number]> = [
+        [CX + 14, 58],
+        [32, 22],
+        [CX - 14, 50],
+      ];
+      const n = p.driverId === 'rotskull' ? 9 : dead ? 8 : 5;
+      for (let i = 0; i < n; i++) {
+        const [mx, my] = nests[i % nests.length];
+        const a = t * (1.6 + (i % 3) * 0.5) + i * 2.3;
+        const px = mx + Math.cos(a) * (1.5 + (i % 2)) ;
+        const py = my + Math.sin(a * 1.4) * 1.6;
+        if (!inHead(Math.round(px), Math.round(py))) continue;
+        P(px, py, '#f2ead0');
+        P(px + (Math.sin(a * 3) > 0 ? 1 : -1), py, '#d8cca4');
+        P(px, py + 1, '#8f8466', 0.6);
+      }
+    }
   }
 
   // Sweat drops

@@ -388,22 +388,77 @@ export const DRIVER_LINE_BANKS: Record<DriverId, LineBank> = {
   },
 };
 
+// ── Shared grotesque phrase grammar: every category combines an opener with a reaction, plus each
+// driver's own catch-phrase, giving every character hundreds of distinct lines without repeats.
+const OPENERS: Record<DriverLineCategory, readonly string[]> = {
+  start: ['MOTOR HIRLIYOR...', 'GECE BAŞLADI.', 'KAPILAR KİLİTLİ.', 'KOLTUK HÂLÂ ISLAK...', 'DİREKSİYON KAN KOKUYOR.', 'AÇLIK GERİ DÖNDÜ.'],
+  cruising: ['KALDIRIMDA ET KALABALIĞI...', 'HAVADA DEMİR KOKUSU VAR.', 'ŞU KALABALIĞA BAK...', 'SOKAK ÇOK SESSİZ...', 'BİRİ BANA BAKIYOR...', 'CAMDA HÂLÂ SAÇ TELLERİ VAR.', 'TAMPONDA BİR DİŞ TAKILI KALMIŞ.', 'RADYODAN ÇIĞLIK GELİYOR...'],
+  kill: ['ÇATIRDADI!', 'KAFATASI PATLADI!', 'KABURGALAR UN UFAK!', 'GÖZÜ CAMA YAPIŞTI!', 'BAĞIRSAKLARI TEKERDE!', 'KEMİK KIRILMA SESİ!', 'SICAK KAN CAMDA!', 'OMURGASI İKİYE AYRILDI!', 'DİŞLERİ ASFALTA SAÇILDI!', 'ÇENESİ KOPUP UÇTU!'],
+  multi_kill: ['ÜST ÜSTE YIĞILDILAR!', 'ET YIĞINI!', 'TOPLU MEZAR AÇILDI!', 'KIYMA MAKİNESİ ÇALIŞIYOR!', 'UZUVLAR HER YERDE!', 'ASFALT KAN GÖLÜ OLDU!'],
+  building_smash: ['BETON ÇÖKTÜ!', 'İÇİNDEKİLER EZİLDİ!', 'ENKAZ ALTINDA ÇIĞLIKLAR!', 'DUVARLAR KAN AĞLIYOR!', 'KOLONLAR KIRILDI!'],
+  ramp_jump: ['UÇUYORUM!', 'YUKARIDAN İNİYORUM!', 'HAVADA KAN KOKUSU!', 'YER ÇEKİMİ KURBAN İSTİYOR!'],
+  police_chase: ['SİRENLER YAKLAŞIYOR...', 'ÜNİFORMALI ET GELİYOR!', 'MAVİ IŞIKLAR, KIRMIZI SON!', 'PEŞİMDELER!'],
+  police_kill: ['POLİS HURDA OLDU!', 'ROZETİ CAMA YAPIŞTI!', 'SİREN SUSTU!', 'ÜNİFORMA PARÇALANDI!'],
+  heavy_damage: ['KAPUT EZİLDİ!', 'CAM PATLADI!', 'KAFAM DİREKSİYONA ÇARPTI!', 'AĞZIMDA KAN TADI!', 'KABURGAM ÇATLADI!'],
+  low_hp: ['MOTOR ÖKSÜRÜYOR...', 'KAN KAYBEDİYORUM...', 'GÖZÜM KARARIYOR...', 'ARAÇ DAĞILIYOR...', 'NEFES ALAMIYORUM...'],
+  drift: ['LASTİKLER ÇIĞLIK ATIYOR!', 'YAN YAN KAYIYORUM!', 'ASFALTI YIRTIYORUM!', 'KAN İZİYLE ÇİZİYORUM!'],
+  nitro: ['NİTRO!', 'CEHENNEM AÇILDI!', 'DAMARLARIM PATLIYOR!', 'HIZ! DAHA FAZLA HIZ!'],
+  heal: ['YARALARIM KAPANDI.', 'TAMİR TAMAM.', 'YENİDEN AÇIM.', 'DİKİŞLER TUTTU.'],
+};
+
+const REACTIONS: Record<DriverLineCategory, readonly string[]> = {
+  start: ['BUGÜN KİMSE EVİNE DÖNMEYECEK.', 'SAYMAYA BAŞLA.', 'SOKAKLAR KIRMIZI OLACAK.', 'HERKES KAÇSIN.'],
+  cruising: ['BİRİNİ SEÇECEĞİM.', 'SABRIM TÜKENİYOR.', 'HADİ, BİRİ YOLA ÇIKSIN.', 'İÇİMDEKİ SES DAHA FAZLA İSTİYOR.', 'BEKLE BENİ.'],
+  kill: ['DAHA FAZLA!', 'MÜKEMMEL SES!', 'SIRADAKİ!', 'TADI GÜZELDİ.', 'SİLECEKLER YETMİYOR!', 'BİR TANE DAHA!', 'HAHAHA!'],
+  multi_kill: ['DURMA!', 'DOYMUYORUM!', 'HEPSİ BENİM!', 'BU BİR ŞÖLEN!', 'SAYAMIYORUM ARTIK!'],
+  building_smash: ['TAŞ ÜSTÜNDE TAŞ KALMASIN!', 'SIRADAKİ BİNA!', 'HER ŞEY YIKILACAK!'],
+  ramp_jump: ['ALTIMDAKİLER EZİLSİN!', 'İNİŞ SERT OLACAK!', 'YAKALAYIN BENİ!'],
+  police_chase: ['GELİN BAKALIM!', 'HEPİNİZİ EZECEĞİM!', 'KAÇMIYORUM, AVLANIYORUM!'],
+  police_kill: ['SIRADAKİ DEVRİYE!', 'ADALET BU!', 'DAHA FAZLA GÖNDERİN!'],
+  heavy_damage: ['AMA DURMAYACAĞIM!', 'BU BENİ DAHA DA KIZDIRDI!', 'ACI GÜZEL!'],
+  low_hp: ['TAMİR LAZIM...', 'HENÜZ ÖLMEDİM...', 'SON BİR KURBAN DAHA...'],
+  drift: ['İZİMİ GÖRÜN!', 'KOKUYU ALIN!', 'DURDURULAMAM!'],
+  nitro: ['ÖNÜMDEN ÇEKİLİN!', 'KİMSE KAÇAMAZ!', 'ET KIYMA HIZI!'],
+  heal: ['AVA DEVAM.', 'DAHA FAZLA KAN.', 'TEKRAR BAŞLIYORUZ.'],
+};
+
+const SIGNATURE: Record<DriverId, readonly string[]> = {
+  butcher: ['TEZGAH HAZIR.', 'SATIRIMI BİLEDİM.', 'ET TAZE.'],
+  rotskull: ['ÇÜRÜMEK GÜZEL.', 'KURTLAR AÇ.', 'KEMİKLERİM GICIRDIYOR.'],
+  psycho: ['DİKİŞLERİM AÇILIYOR.', 'İPLİK KIRMIZI.', 'İĞNEM HAZIR.'],
+  clown: ['GÜLÜN BAKALIM!', 'SİRK AÇILDI!', 'ŞAKA DEĞİL!'],
+  plague: ['VEBA YAYILIYOR.', 'ÖKSÜRÜĞÜMDE KAN VAR.', 'HASTALIK BENİM.'],
+  revenant: ['MEZARDAN DÖNDÜM.', 'ÖLÜM BENİ İSTEMEDİ.', 'SOĞUK... ÇOK SOĞUK.'],
+};
+
 const recentHistory: string[] = [];
-const MAX_HISTORY = 12;
+const MAX_HISTORY = 24;
+
+function rnd<T>(a: readonly T[]): T {
+  return a[Math.floor(Math.random() * a.length)];
+}
 
 /**
  * Picks a non-repeating gritty Turkish caption matching the active horror pixel driver & gameplay event.
- * Strictly TEXT ONLY — plays zero audio/voice clips!
+ * Strictly TEXT ONLY — plays zero audio/voice clips! Half the time it uses the driver's hand-written
+ * bank, otherwise it composes a fresh line from the shared grammar + the driver's catch-phrase.
  */
 export function pickDriverLine(driverId: DriverId, category: DriverLineCategory): { text: string; duration: number } {
   const bank = DRIVER_LINE_BANKS[driverId] ?? DRIVER_LINE_BANKS.butcher;
   const pool = bank[category] ?? bank.cruising;
-  const fresh = pool.filter((line) => !recentHistory.includes(line));
-  const candidates = fresh.length > 0 ? fresh : pool;
-  const text = candidates[Math.floor(Math.random() * candidates.length)];
+  let text = '';
+  for (let attempt = 0; attempt < 8; attempt++) {
+    if (Math.random() < 0.45) {
+      text = rnd(pool);
+    } else {
+      const o = rnd(OPENERS[category] ?? OPENERS.cruising);
+      const r = Math.random() < 0.3 ? rnd(SIGNATURE[driverId] ?? SIGNATURE.butcher) : rnd(REACTIONS[category] ?? REACTIONS.cruising);
+      text = `${o} ${r}`;
+    }
+    if (!recentHistory.includes(text)) break;
+  }
   recentHistory.push(text);
   if (recentHistory.length > MAX_HISTORY) recentHistory.shift();
-  // Comfortable reading duration scaled by length (~2.2s–3.2s)
-  const duration = Math.max(2.1, Math.min(3.4, 1.3 + text.length * 0.045));
+  const duration = Math.max(2.1, Math.min(3.6, 1.3 + text.length * 0.045));
   return { text, duration };
 }

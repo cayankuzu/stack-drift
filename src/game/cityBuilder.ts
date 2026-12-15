@@ -86,7 +86,7 @@ function cyl(rt: number, rb: number, h: number, seg: number, x = 0, y = 0, z = 0
 const vcMat = (roughness = 0.7, metalness = 0.1, key = '') => std(0xffffff, roughness, metalness, { vertexColors: true }, `vc_${key}`);
 
 /** Scales BoxGeometry UVs so one texture tile covers (tileW × tileH) world units on every face. */
-function worldUVBox(w: number, h: number, d: number, tileW: number, tileH: number, roofTile = tileW): THREE.BoxGeometry {
+export function worldUVBox(w: number, h: number, d: number, tileW: number, tileH: number, roofTile = tileW): THREE.BoxGeometry {
   const g = new THREE.BoxGeometry(w, h, d);
   const uv = g.attributes.uv as THREE.BufferAttribute;
   for (let face = 0; face < 6; face++) {
@@ -109,6 +109,14 @@ function worldUVBox(w: number, h: number, d: number, tileW: number, tileH: numbe
   }
   uv.needsUpdate = true;
   return g;
+}
+
+/** Unit-ish debris slab with facade UVs for its real size (cached per rounded size). */
+export function shardGeometry(w: number, h: number, d: number): THREE.BufferGeometry {
+  const rw = Math.max(2, Math.round(w / 2) * 2);
+  const rh = Math.max(2, Math.round(h / 2) * 2);
+  const rd = Math.max(2, Math.round(d / 2) * 2);
+  return cachedGeo(`shard_${rw}_${rh}_${rd}`, () => worldUVBox(rw, rh, rd, FACADE_TILE_W, FACADE_TILE_H));
 }
 
 const UNIT_PLANE = () => cachedGeo('unit_plane_flat', () => new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2));

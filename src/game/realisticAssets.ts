@@ -6,6 +6,7 @@ import { GLTF, GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { clone as cloneSkinned, retargetClip } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { bakeSkinnedArchetype, SkinnedArchetype } from './skinnedCrowd';
 import type { CarRig, WheelRig } from './vehicles';
 
 /** Public asset root; follows Vite's base so the game also works under a sub-path (GitHub Pages). */
@@ -562,7 +563,7 @@ class RealisticAssetManager {
   }
 
   /** Soldier's Mixamo Idle/Walk/Run clips re-targeted onto ANY Mixamo OR Quaternius rigged character. */
-  private clipsFor(model: HumanModel): THREE.AnimationClip[] {
+  public clipsFor(model: HumanModel): THREE.AnimationClip[] {
     const cached = this.retargeted.get(model);
     if (cached) return cached;
     const src = this.bundle.soldier?.animations ?? [];
@@ -1142,6 +1143,31 @@ class RealisticAssetManager {
    * (torso+head, armL, armR, legL, legR pivoted cleanly at exact skeletal shoulders/hips!) for GPU InstancedMesh
    * rendering — enabling 300+ packed street crowds in ONLY 30 draw calls at rock-solid 60 FPS!
    */
+  private skinnedCrowdCache: SkinnedArchetype[] | null = null;
+  /** All 9 rigged Quaternius humans baked into GPU-skinned crowd archetypes with real mocap clips. */
+  public getSkinnedCrowd(): SkinnedArchetype[] {
+    if (this.skinnedCrowdCache) return this.skinnedCrowdCache;
+    const out: SkinnedArchetype[] = [];
+    for (const key of QUAT_HUMAN_KEYS) {
+      const gltf = this.bundle.humans[key];
+      if (!gltf) continue;
+      try {
+        const arch = bakeSkinnedArchetype(
+          key,
+          key.startsWith('woman_') ? 'female' : 'male',
+          gltf,
+          this.clipsFor(key),
+          this.normalizedScale(key, gltf.scene, HUMAN_HEIGHT)
+        );
+        if (arch) out.push(arch);
+      } catch (err) {
+        console.warn('crowd bake failed', key, err);
+      }
+    }
+    this.skinnedCrowdCache = out;
+    return out;
+  }
+
   public getInstancedHumanArchetypes(): InstancedHumanArchetype[] {
     if (this.instancedCrowdCache) return this.instancedCrowdCache;
     const out: InstancedHumanArchetype[] = [];

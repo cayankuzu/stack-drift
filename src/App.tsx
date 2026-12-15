@@ -16,7 +16,6 @@ import {
   Settings,
   Share2,
   Shield,
-  Skull,
   Star,
   Sunset,
   Trophy,
@@ -786,19 +785,6 @@ export function App() {
                 title={`${selectedCar.name} — Araç Değiştir (Oyun Bozulmadan)`}
               >
                 <CarPreview car={selectedCar} size="mini" />
-                <span className="hud-car-name">{selectedCar.name}</span>
-              </button>
-              <button
-                type="button"
-                className={`hud-icon-btn ${driverPickerOpen ? 'is-active-icon' : ''}`}
-                onClick={() => {
-                  setCarPickerOpen(false);
-                  setDriverPickerOpen((o) => !o);
-                }}
-                aria-label="Sürücü"
-                title="Sürücü Seç"
-              >
-                <Skull size={15} />
               </button>
               <button
                 type="button"

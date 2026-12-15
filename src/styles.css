@@ -3575,3 +3575,38 @@ button {
     scale: 1;
   }
 }
+
+/* Real 3D rendered car previews */
+.car-preview-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.6));
+}
+.car-preview-wrap.is-mini {
+  width: 64px;
+  height: 32px;
+}
+.car-preview-wrap.is-card {
+  width: 74px;
+  height: 38px;
+  padding: 0;
+}
+.car-preview-wrap.is-hero {
+  width: 150px;
+  height: 76px;
+}
+@media (max-width: 680px) {
+  .car-preview-wrap.is-mini {
+    width: 54px;
+    height: 28px;
+  }
+  .car-preview-wrap.is-card {
+    width: 60px;
+    height: 32px;
+  }
+}
+.mix-grid.two {
+  grid-template-columns: 1fr 1fr;
+}

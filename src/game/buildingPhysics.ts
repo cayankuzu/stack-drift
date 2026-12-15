@@ -50,12 +50,12 @@ export function calculateVehicleCollisionDamage(
   nitroActive: boolean,
   attackerIsPolice = false
 ): number {
-  if (fault < 0.45) return 0;
+  if (fault < 0.5) return 0;
   // Scale impact Δv by our own contribution so grazing bumps stay clean while hard player rams hurt reliably
   const ownDv = dvUnits * (0.55 + fault * 0.45);
   const base = calculateCrashArmorDamage(ownDv, heavy, hasSpikes, nitroActive);
   if (base <= 0) return 0;
-  const scale = attackerIsPolice ? 1.05 : 0.9;
+  const scale = attackerIsPolice ? 1.35 : 1.35;
   return Math.max(3, Math.min(34, Math.round(base * scale)));
 }
 
@@ -103,8 +103,8 @@ export function evaluateBuildingImpact(
   if (closingMs > 3.2) {
     // High-speed shatter threshold (m/s): lighter structures (barns/containers/silos) shatter easier than skyscrapers
     const isLight = !!(building.isContainer || building.isBarn || building.isSilo || building.isOverpassPillar);
-    const shatterThresholdMs = (isLight ? 21 : 31) / (Math.sqrt(massK) * (opts.hasSpikes ? 1.15 : 1) * (opts.nitroActive ? 1.28 : 1));
-    structDmg = (closingMs - 2.6) * 2.1 * massK * spikeK * nitroK;
+    const shatterThresholdMs = (isLight ? 12 : 19) / (Math.sqrt(massK) * (opts.hasSpikes ? 1.15 : 1) * (opts.nitroActive ? 1.28 : 1));
+    structDmg = (closingMs - 2.6) * 3.4 * massK * spikeK * nitroK;
     if (closingMs >= shatterThresholdMs) {
       // High-speed ram blasts straight through the structure!
       structDmg = Math.max(structDmg, building.hp + 1);
