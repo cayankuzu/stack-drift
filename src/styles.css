@@ -3622,3 +3622,241 @@ button {
 .credits-link:hover {
   color: rgba(255, 255, 255, 0.7);
 }
+
+/* ═════════ MOBILE v2: immersive landscape, two-column menu, rotate hint ═════════ */
+html,
+body {
+  overscroll-behavior: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+button,
+input,
+a {
+  touch-action: manipulation;
+}
+.menu-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.reset-touch-btn {
+  margin-top: 8px;
+  width: 100%;
+}
+.mix-grid.touch-tune {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 14px;
+  margin-top: 8px;
+}
+.mix-grid.touch-tune .mix-item span {
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+/* Portrait phone: ask to rotate (game pauses underneath) */
+.rotate-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 400;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+  background: radial-gradient(circle at 50% 40%, rgba(80, 6, 10, 0.96), rgba(4, 4, 8, 0.98) 70%);
+  color: #f8fafc;
+}
+.rotate-overlay strong {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 18px;
+  letter-spacing: 0.06em;
+  color: #fca5a5;
+}
+.rotate-overlay span {
+  font-size: 13px;
+  color: #cbd5e1;
+}
+.rotate-phone {
+  width: 64px;
+  height: 104px;
+  border: 3px solid #f8fafc;
+  border-radius: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 8px;
+  animation: rotate-hint 2.2s ease-in-out infinite;
+}
+@keyframes rotate-hint {
+  0%,
+  20% {
+    transform: rotate(0deg);
+  }
+  55%,
+  80% {
+    transform: rotate(-90deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+.rotate-btn {
+  width: auto;
+  margin-top: 10px;
+  padding: 12px 20px;
+  font-size: 14px;
+}
+
+/* Landscape phones / small tablets */
+@media (max-height: 540px) and (orientation: landscape) {
+  .menu-backdrop {
+    align-items: center;
+    justify-content: center;
+    padding: max(6px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom))
+      max(12px, env(safe-area-inset-left));
+  }
+  .menu-backdrop .menu-card.clean-menu-card {
+    width: 100%;
+    max-width: 920px;
+    height: calc(100dvh - 12px);
+    max-height: calc(100dvh - 12px);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+    gap: 16px;
+    padding: 10px 14px 12px;
+    overflow: hidden;
+  }
+  .menu-col {
+    gap: 8px;
+    min-height: 0;
+  }
+  .menu-col-left {
+    overflow-y: auto;
+    justify-content: space-between;
+  }
+  .menu-col-right .menu-section {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .menu-backdrop .scrollable-garage {
+    max-height: none;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .menu-backdrop .menu-cta-row {
+    position: static;
+    margin: 0;
+    padding: 0;
+    background: none;
+  }
+  .menu-backdrop .menu-cta-row .btn-play {
+    min-height: 46px;
+    padding-top: 10px;
+    padding-bottom: 10px;
+  }
+  .compact-title h1 {
+    font-size: 26px;
+  }
+  .driver-strip {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 5px;
+  }
+  .driver-strip .driver-mini-btn {
+    width: auto;
+    min-width: 0;
+  }
+  .driver-strip .driver-preview-canvas {
+    width: 100%;
+    height: auto;
+  }
+
+  /* Settings: two columns so everything fits without endless scrolling */
+  .settings-card.clean-settings {
+    max-width: min(760px, calc(100vw - 24px));
+    max-height: calc(100dvh - 12px);
+    padding: 10px 14px 12px;
+    gap: 8px;
+  }
+  .clean-settings .settings-scroll {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px 18px;
+    align-content: start;
+  }
+  .clean-settings .settings-scroll > :last-child {
+    grid-column: 1 / -1;
+  }
+  .clean-settings .mix-grid.touch-tune {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .clean-settings .btn-play {
+    min-height: 0;
+    height: 36px;
+    padding-top: 0;
+    padding-bottom: 0;
+    font-size: 14px;
+    flex-shrink: 0;
+  }
+  .menu-backdrop .car-card .car-head strong {
+    font-size: 11px;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    line-height: 1.1;
+    word-break: keep-all;
+    overflow-wrap: normal;
+    font-size: 10.5px;
+  }
+  .menu-backdrop .car-card .unlock-pill {
+    padding: 1px 5px;
+    font-size: 10px;
+  }
+  .menu-backdrop .car-card .car-preview-wrap.is-card {
+    width: 58px;
+    height: 30px;
+  }
+  .credits-link {
+    margin-top: 2px;
+  }
+
+  /* Touch dock: size/height settings really apply in landscape (capped by the short screen edge) */
+  .touch-dock {
+    bottom: calc(var(--btn-bottom, 20px) + env(safe-area-inset-bottom, 0px));
+    left: max(12px, env(safe-area-inset-left));
+    right: max(12px, env(safe-area-inset-right));
+  }
+  .steer-cluster {
+    width: min(40vw, calc(170px * var(--btn-scale, 1)));
+    height: min(30dvh, calc(64px * var(--btn-scale, 1)));
+  }
+  .split-steer-btn {
+    width: min(30dvh, calc(64px * var(--btn-scale, 1)));
+    height: min(30dvh, calc(64px * var(--btn-scale, 1)));
+  }
+  .action-cluster.is-autogas,
+  .action-cluster.is-pedals {
+    width: min(40vw, calc(170px * var(--btn-scale, 1)));
+  }
+  .action-cluster.is-autogas .hb-pad,
+  .action-cluster.is-autogas .nitro-pad,
+  .action-cluster.is-pedals .hb-pad,
+  .action-cluster.is-pedals .nitro-pad {
+    height: min(20dvh, calc(46px * var(--btn-scale, 1)));
+  }
+  .action-cluster.is-autogas .pedal-brake {
+    height: min(20dvh, calc(46px * var(--btn-scale, 1)));
+  }
+  .action-cluster.is-pedals .pedal-brake,
+  .action-cluster.is-pedals .gas-pad {
+    height: min(26dvh, calc(62px * var(--btn-scale, 1)));
+  }
+}

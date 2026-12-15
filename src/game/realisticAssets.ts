@@ -445,12 +445,15 @@ class RealisticAssetManager {
       const humanPromise = Promise.all(QUAT_HUMAN_KEYS.map((k) => loadGlb(`${ASSET}models/humans/${k}.glb`)));
       const kenneyPromise = Promise.all(KENNEY_CARS.map((k) => loadGlb(`${ASSET}models/kenney/${k}.glb`)));
 
+      const liteDevice =
+        typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0);
       const [hdr, ferrari, soldier, michelle, rpmMan, concept, ...texes] = await Promise.all([
         loadHdr,
         loadGlb(ASSET + 'models/ferrari.glb'),
         loadGlb(ASSET + 'models/soldier.glb'),
-        loadGlb(ASSET + 'models/michelle.glb'),
-        loadGlb(ASSET + 'models/rpm_man.glb'),
+        // Extra Mixamo humans are only variety for special NPCs: skip ~4.5 MB on phones/tablets
+        liteDevice ? Promise.resolve(null) : loadGlb(ASSET + 'models/michelle.glb'),
+        liteDevice ? Promise.resolve(null) : loadGlb(ASSET + 'models/rpm_man.glb'),
         loadGlb(ASSET + 'models/carconcept_lite.glb'),
         ...texPromises,
       ]);

@@ -37,6 +37,8 @@ export interface GameSettings {
   renderScale: number;
   /** Show live FPS counter badge in HUD. */
   showFps: boolean;
+  /** Touch devices: go fullscreen + lock landscape when a run starts. */
+  autoFullscreen: boolean;
 }
 
 /** Per-preset rendering budget for the Realistic PBR Three.js engine. */
@@ -137,6 +139,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   autoOptimize: true,
   renderScale: 1.0,
   showFps: false,
+  autoFullscreen: true,
 };
 
 function pick<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
@@ -172,6 +175,7 @@ export function sanitizeSettings(p: Record<string, unknown>, base: GameSettings 
     autoOptimize: typeof p.autoOptimize === 'boolean' ? p.autoOptimize : base.autoOptimize,
     renderScale: num(p.renderScale, 0.5, 1.0, base.renderScale),
     showFps: typeof p.showFps === 'boolean' ? p.showFps : base.showFps,
+    autoFullscreen: typeof p.autoFullscreen === 'boolean' ? p.autoFullscreen : base.autoFullscreen,
   };
 }
 
@@ -183,6 +187,7 @@ export function loadSettings(): GameSettings {
     ...applyQualityPreset(preset),
     autoGas: touch,
     renderScale: touch ? 0.85 : 1.0,
+    buttonScale: touch ? 1.1 : DEFAULT_SETTINGS.buttonScale,
   };
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);

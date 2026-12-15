@@ -152,6 +152,60 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
                   </button>
                 ))}
               </div>
+              <div className="mix-grid touch-tune">
+                <label className="mix-item">
+                  <span>Buton Boyutu · %{Math.round(settings.buttonScale * 100)}</span>
+                  <input
+                    type="range"
+                    min={75}
+                    max={150}
+                    step={5}
+                    className="clean-slider"
+                    aria-label="Buton Boyutu"
+                    value={Math.round(settings.buttonScale * 100)}
+                    onChange={(e) => onChange({ buttonScale: Number(e.target.value) / 100 })}
+                  />
+                </label>
+                <label className="mix-item">
+                  <span>Saydamlık · %{Math.round(settings.buttonOpacity * 100)}</span>
+                  <input
+                    type="range"
+                    min={35}
+                    max={100}
+                    step={5}
+                    className="clean-slider"
+                    aria-label="Buton Saydamlığı"
+                    value={Math.round(settings.buttonOpacity * 100)}
+                    onChange={(e) => onChange({ buttonOpacity: Number(e.target.value) / 100 })}
+                  />
+                </label>
+                <label className="mix-item">
+                  <span>Yükseklik · {settings.bottomOffset}px</span>
+                  <input
+                    type="range"
+                    min={8}
+                    max={84}
+                    step={4}
+                    className="clean-slider"
+                    aria-label="Buton Yüksekliği"
+                    value={settings.bottomOffset}
+                    onChange={(e) => onChange({ bottomOffset: Number(e.target.value) })}
+                  />
+                </label>
+                <label className="mix-item">
+                  <span>Sürüş Yardımı · %{Math.round(settings.drivingAssist * 100)}</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={10}
+                    className="clean-slider"
+                    aria-label="Sürüş Yardımı"
+                    value={Math.round(settings.drivingAssist * 100)}
+                    onChange={(e) => onChange({ drivingAssist: Number(e.target.value) / 100 })}
+                  />
+                </label>
+              </div>
               <div className="toggle-row">
                 <button
                   type="button"
@@ -162,7 +216,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
                   <span className="toggle-knob" />
                   <span>Oto Gaz</span>
                 </button>
+                <button
+                  type="button"
+                  className={`toggle-btn ${settings.autoFullscreen ? 'is-on' : ''}`}
+                  onClick={() => onChange({ autoFullscreen: !settings.autoFullscreen })}
+                  aria-pressed={settings.autoFullscreen}
+                >
+                  <span className="toggle-knob" />
+                  <span>Oto Tam Ekran</span>
+                </button>
               </div>
+              <button
+                type="button"
+                className="seg-btn compact reset-touch-btn"
+                onClick={() => onChange({ buttonScale: 1.1, buttonOpacity: 0.8, bottomOffset: 20 })}
+              >
+                Butonları Sıfırla
+              </button>
             </div>
           ) : (
             <div className="controls-hint compact-keys">

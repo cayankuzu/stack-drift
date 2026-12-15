@@ -8,11 +8,14 @@ import {
   CloudRain,
   Coins,
   Lock,
+  Maximize2,
+  Minimize2,
   Moon,
   Navigation,
   OctagonAlert,
   Play,
   RotateCcw,
+  RotateCw,
   Settings,
   Share2,
   Shield,
@@ -42,6 +45,7 @@ import {
   saveSettings,
 } from './game/settings';
 import { arcadeSound } from './game/sound';
+import { canFullscreen, enterImmersive, exitImmersive, isFullscreen, isStandalone, onFullscreenChange } from './game/mobile';
 import { BLOCK_SIZE, ROAD_WIDTH } from './game/worldGen';
 
 const SAVE_KEY = 'stack_drift_save_v3';
@@ -266,6 +270,26 @@ export function App() {
   const [copied, setCopied] = useState(false);
   const [hasTouch] = useState(() => isTouchDevice());
   const [qaMode] = useState(() => typeof window !== 'undefined' && window.location.search.includes('qa=1'));
+  const [fullscreen, setFullscreen] = useState(() => isFullscreen());
+  const [fsSupported] = useState(() => canFullscreen() && !isStandalone());
+  const [portrait, setPortrait] = useState(() => typeof window !== 'undefined' && window.innerHeight > window.innerWidth);
+
+  // Track fullscreen + orientation (phones must be played in landscape)
+  useEffect(() => {
+    const offFs = onFullscreenChange(() => setFullscreen(isFullscreen()));
+    const onOrient = () => setPortrait(window.innerHeight > window.innerWidth);
+    window.addEventListener('resize', onOrient);
+    window.addEventListener('orientationchange', onOrient);
+    return () => {
+      offFs();
+      window.removeEventListener('resize', onOrient);
+      window.removeEventListener('orientationchange', onOrient);
+    };
+  }, []);
+  const toggleFullscreen = () => {
+    if (isFullscreen()) void exitImmersive();
+    else void enterImmersive();
+  };
 
   const saveRef = useRef(save);
   saveRef.current = save;
@@ -315,10 +339,11 @@ export function App() {
     };
   }, []);
 
-  // Pause run when Settings, Driver Picker, or In-Game Car Picker modal is open
+  const rotateBlock = hasTouch && portrait;
+  // Pause run when Settings, Driver Picker, In-Game Car Picker is open, or a phone is held upright
   useEffect(() => {
-    if (hud.phase === 'playing') engineRef.current?.setPaused(settingsOpen || driverPickerOpen || carPickerOpen);
-  }, [settingsOpen, driverPickerOpen, carPickerOpen, hud.phase]);
+    if (hud.phase === 'playing') engineRef.current?.setPaused(settingsOpen || driverPickerOpen || carPickerOpen || rotateBlock);
+  }, [settingsOpen, driverPickerOpen, carPickerOpen, hud.phase, rotateBlock]);
 
   // Brief arcade event banner
   useEffect(() => {
@@ -377,8 +402,15 @@ export function App() {
     };
   }, []);
 
+  const goImmersive = () => {
+    const s = settingsRef.current;
+    const touchUi = s.touchControls === 'on' || (s.touchControls === 'auto' && hasTouch);
+    if (touchUi && s.autoFullscreen) void enterImmersive();
+  };
+
   const handleStart = () => {
     if (!loading.done) return;
+    goImmersive();
     arcadeSound.unlock();
     setLastRun(null);
     setSettingsOpen(false);
@@ -807,6 +839,11 @@ export function App() {
               <button type="button" className="hud-icon-btn" onClick={handleReset} aria-label="Sıfırla" title="Sıfırla (R)">
                 <RotateCcw size={14} />
               </button>
+              {fsSupported && (
+                <button type="button" className="hud-icon-btn" onClick={toggleFullscreen} aria-label="Tam Ekran" title="Tam Ekran">
+                  {fullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+                </button>
+              )}
               <button type="button" className="hud-icon-btn" onClick={() => setSettingsOpen(true)} aria-label="Ayarlar" title="Ayarlar (Esc)">
                 <Settings size={15} />
               </button>
@@ -957,6 +994,7 @@ export function App() {
       {hud.phase === 'menu' && loading.done && !settingsOpen && (
         <div className="overlay-backdrop menu-backdrop">
           <div className="menu-card clean-menu-card">
+            <div className="menu-col menu-col-left">
             <div className="menu-top-stats">
               <span className="stat-chip">
                 <Trophy size={12} /> {save.bestScore.toLocaleString('tr-TR')}
@@ -968,6 +1006,11 @@ export function App() {
                 <button type="button" className="hud-icon-btn" onClick={() => updateSettings({ muted: !settings.muted })} aria-label="Ses">
                   {settings.muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
                 </button>
+                {fsSupported && (
+                  <button type="button" className="hud-icon-btn" onClick={toggleFullscreen} aria-label="Tam Ekran">
+                    {fullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+                  </button>
+                )}
                 <button type="button" className="hud-icon-btn" onClick={() => setSettingsOpen(true)} aria-label="Ayarlar">
                   <Settings size={15} />
                 </button>
@@ -1002,6 +1045,22 @@ export function App() {
               </div>
             </div>
 
+            {/* QUICK ATMOSPHERE CHIPS */}
+            <div className="quick-atmos-row">
+              {(['sunset', 'neon', 'rain', 'fog'] as Atmosphere[]).map((a) => (
+                <button
+                  key={a}
+                  type="button"
+                  className={`quick-cam-chip ${settings.atmosphere === a ? 'is-active' : ''}`}
+                  onClick={() => updateSettings({ atmosphere: a })}
+                >
+                  {ATMOS_ICONS[a]} {ATMOSPHERE_LABELS[a]}
+                </button>
+              ))}
+            </div>
+
+            </div>
+            <div className="menu-col menu-col-right">
             {/* 12 REALISTIC 3D CARS */}
             <div className="menu-section">
               <div className="section-head">
@@ -1041,25 +1100,12 @@ export function App() {
               </div>
             </div>
 
-            {/* QUICK ATMOSPHERE CHIPS */}
-            <div className="quick-atmos-row">
-              {(['sunset', 'neon', 'rain', 'fog'] as Atmosphere[]).map((a) => (
-                <button
-                  key={a}
-                  type="button"
-                  className={`quick-cam-chip ${settings.atmosphere === a ? 'is-active' : ''}`}
-                  onClick={() => updateSettings({ atmosphere: a })}
-                >
-                  {ATMOS_ICONS[a]} {ATMOSPHERE_LABELS[a]}
-                </button>
-              ))}
-            </div>
-
             <div className="menu-cta-row">
               <button type="button" className="btn-play flex-1" onClick={handleStart}>
                 <Play size={18} fill="currentColor" />
                 OYNA
               </button>
+            </div>
             </div>
           </div>
         </div>
@@ -1114,6 +1160,21 @@ export function App() {
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {rotateBlock && (
+        <div className="rotate-overlay" role="dialog" aria-label="Telefonu yatay çevir">
+          <div className="rotate-phone" aria-hidden="true">
+            <RotateCw size={34} />
+          </div>
+          <strong>TELEFONU YATAY ÇEVİR</strong>
+          <span>STACK DRIFT yatay ekranda oynanır.</span>
+          {fsSupported && (
+            <button type="button" className="btn-play rotate-btn" onClick={() => void enterImmersive()}>
+              <Maximize2 size={16} /> TAM EKRAN + YATAY
+            </button>
+          )}
         </div>
       )}
 
