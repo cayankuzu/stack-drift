@@ -4,7 +4,7 @@
 
 Açık şehirde drift, yıkım ve polis kaçışı: tarayıcıda çalışan, korku tonunda 3B araba oyunu (Three.js + React + TypeScript). Masaüstü ve telefonda, Türkçe ve İngilizce oynanır.
 
-**Oyna:** https://cayankuzu.github.io/stack-drift/
+**Oyna:** https://cayankuzu.github.io/stack-drift/ · [itch.io](https://memode.itch.io/stack-drift) (bağış açık) · [Game Jolt](https://gamejolt.com/games/stack-drift/1128266) (kan seviyesi hafif)
 
 > Yoğun kan ve şiddet içerir. Kan seviyesi ayarlardan kapatılabilir.
 
