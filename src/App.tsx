@@ -1,258 +1,55 @@
-import { CSSProperties, ReactElement, useEffect, useRef, useState } from 'react';
-import {
-  Camera,
-  Check,
-  ChevronLeft,
-  ChevronRight,
-  CloudFog,
-  CloudRain,
-  Coins,
-  Lock,
-  Maximize2,
-  Minimize2,
-  Moon,
-  Navigation,
-  OctagonAlert,
-  Play,
-  RotateCcw,
-  RotateCw,
-  Settings,
-  Share2,
-  Shield,
-  Star,
-  Sunset,
-  Trophy,
-  Volume2,
-  VolumeX,
-  Zap,
-} from 'lucide-react';
+import { CSSProperties, useEffect, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Lock, Maximize2, OctagonAlert, RotateCw, Zap } from 'lucide-react';
 import { CarPreview } from './components/CarPreview';
 import { CockpitOverlay } from './components/CockpitOverlay';
-import { DriverFace, DriverFacePreview } from './components/DriverFace';
+import { DriverFace, DriverFacePreview, goreFor } from './components/DriverFace';
+import { GameOver, Outcome } from './components/GameOver';
+import { Hud, Target } from './components/Hud';
+import { Menu } from './components/Menu';
 import { ScreenGoreOverlay } from './components/ScreenGoreOverlay';
 import { SettingsModal } from './components/SettingsModal';
-import { CARS, CarId, CarSpec } from './game/cars';
-import { DriverId, DRIVERS, getDriverById } from './game/drivers';
+import { warmFace } from './face/faceRenderer';
+import { CARS, CarSpec } from './game/cars';
+import { challengeUrl, Daily, dailyFor, DAILY_SECONDS, dayKey, modLabel, nextStreak, parseChallenge, Rival, shareText } from './game/challenge';
+import { DriverId, DRIVERS } from './game/drivers';
 import { EMPTY_INPUT, HudSnapshot, RunResult, StackDriftEngine } from './game/engine';
-import {
-  Atmosphere,
-  ATMOSPHERE_LABELS,
-  CAMERA_LABELS,
-  GameSettings,
-  isTouchDevice,
-  loadSettings,
-  nextCameraMode,
-  saveSettings,
-} from './game/settings';
-import { arcadeSound } from './game/sound';
 import { canFullscreen, enterImmersive, exitImmersive, isFullscreen, isStandalone, onFullscreenChange } from './game/mobile';
-import { BLOCK_SIZE, ROAD_WIDTH } from './game/worldGen';
-
-const SAVE_KEY = 'stack_drift_save_v3';
-
-function formatTime(sec: number): string {
-  const t = Math.max(0, Math.floor(sec));
-  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
-}
-
-interface SaveData {
-  bestScore: number;
-  bestSurvival: number;
-  totalCoins: number;
-  unlockedIds: string[];
-  selectedCarId: CarId;
-  selectedDriverId: DriverId;
-}
-
-const DEFAULT_UNLOCKED = CARS.filter((c) => c.unlockCoins === 0).map((c) => c.id);
+import { applyUpgrades, buyUpgrade, completeMissions, missionAt, missionProgress, missionText, OLD_SAVE_KEY, parseSave, rankFor, SAVE_KEY, SaveData, scoreCoins, upgradesOf } from './game/progress';
+import { freshStats } from './game/rules';
+import { GameSettings, isTouchDevice, loadSettings, nextCameraMode, saveSettings } from './game/settings';
+import { arcadeSound } from './game/sound';
+import { T } from './i18n';
+import { carName, driverName } from './labels';
+import { makeCard } from './share/card';
+import { Clip, ClipRecorder, Highlight, shareFile, shareLabel, shareLink } from './share/clip';
+import { useLang } from './useLang';
 
 function loadSave(): SaveData {
   try {
-    const raw = localStorage.getItem(SAVE_KEY) || localStorage.getItem('stack_drift_save_v2');
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      const validCar = CARS.some((c) => c.id === parsed.selectedCarId) ? (parsed.selectedCarId as CarId) : 'apex-gt';
-      const validDriver = DRIVERS.some((d) => d.id === parsed.selectedDriverId) ? (parsed.selectedDriverId as DriverId) : 'butcher';
-      const unlocked = Array.isArray(parsed.unlockedIds)
-        ? Array.from(new Set([...DEFAULT_UNLOCKED, ...parsed.unlockedIds]))
-        : DEFAULT_UNLOCKED;
-      return {
-        bestScore: Number(parsed.bestScore) || 0,
-        bestSurvival: Number(parsed.bestSurvival) || 0,
-        totalCoins: Number(parsed.totalCoins) || 0,
-        unlockedIds: unlocked,
-        selectedCarId: validCar,
-        selectedDriverId: validDriver,
-      };
-    }
+    return parseSave(localStorage.getItem(SAVE_KEY), localStorage.getItem(OLD_SAVE_KEY));
   } catch {
-    // ignore
+    return parseSave(null, null);
   }
-  return {
-    bestScore: 0,
-    bestSurvival: 0,
-    totalCoins: 0,
-    unlockedIds: DEFAULT_UNLOCKED,
-    selectedCarId: 'apex-gt',
-    selectedDriverId: 'butcher',
-  };
 }
 
 const INITIAL_HUD: HudSnapshot = {
-  phase: 'menu',
-  face: null,
-  evade: 0,
-  searching: false,
-  paused: false,
-  score: 0,
-  coins: 0,
-  hp: 110,
-  maxHp: 110,
-  nitro: 65,
-  nitroActive: false,
-  combo: 1,
-  comboTimer: 0,
-  wantedStars: 0,
-  wreckedPolice: 0,
-  splats: 0,
-  checkpoints: 0,
-  survivalSec: 0,
-  driftPts: 0,
-  driftAngle: 0,
-  speedKmh: 0,
-  rpm: 0,
-  gear: 0,
-  braking: false,
-  airborne: false,
-  steerVisual: 0,
-  splatterAlpha: 0,
-  screenSplatters: [],
-  checkpointDistM: 120,
-  checkpointRelAngle: 0,
-  districtName: 'MERKEZ GÖKDELENLER',
-  lastEvent: null,
-  driverSpeech: null,
-  hitFlash: 0,
-  cameraMode: 'chase',
-  realInterior: false,
-  heading: 0,
-  px: 0,
-  py: 0,
-  radar: [],
-  violence: 'extreme',
-  fps: 60,
-  effectiveScale: 100,
+  phase: 'menu', face: null, evade: 0, searching: false, paused: false, score: 0, coins: 0, hp: 110, maxHp: 110, nitro: 65, nitroActive: false,
+  combo: 1, comboTimer: 0, comboProgress: 0, rage: 0, frenzy: 0, busted: 0, buffs: [], timeLeft: null, stats: freshStats(), wantedStars: 0, wreckedPolice: 0,
+  splats: 0, checkpoints: 0, survivalSec: 0, driftPts: 0, driftAngle: 0, speedKmh: 0, rpm: 0, gear: 0, braking: false, airborne: false, steerVisual: 0,
+  splatterAlpha: 0, screenSplatters: [], checkpointDistM: 120, checkpointRelAngle: 0, districtName: '', lastEvent: null, driverSpeech: null, hitFlash: 0,
+  cameraMode: 'chase', realInterior: false, heading: 0, px: 0, py: 0, radar: [], violence: 'extreme', fps: 60, effectiveScale: 100,
 };
 
-const ATMOS_ICONS: Record<Atmosphere, ReactElement> = {
-  sunset: <Sunset size={13} />,
-  neon: <Moon size={13} />,
-  rain: <CloudRain size={13} />,
-  fog: <CloudFog size={13} />,
-};
-
-const RADAR_R = 56;
-const RADAR_RANGE = 700;
-
-function Radar({ hud }: { hud: HudSnapshot }) {
-  const s = RADAR_R / RADAR_RANGE;
-  const headingUp = hud.cameraMode !== 'isometric';
-  const rotDeg = headingUp ? ((-Math.PI / 2 - hud.heading) * 180) / Math.PI : 0;
-  const roads: ReactElement[] = [];
-  const k0x = Math.floor((hud.px - RADAR_RANGE) / BLOCK_SIZE);
-  const k1x = Math.ceil((hud.px + RADAR_RANGE) / BLOCK_SIZE);
-  for (let k = k0x; k <= k1x; k++) {
-    const x = (k * BLOCK_SIZE - hud.px) * s;
-    roads.push(<rect key={`vx${k}`} x={x - (ROAD_WIDTH * s) / 2} y={-RADAR_R * 1.5} width={ROAD_WIDTH * s} height={RADAR_R * 3} />);
-  }
-  const k0y = Math.floor((hud.py - RADAR_RANGE) / BLOCK_SIZE);
-  const k1y = Math.ceil((hud.py + RADAR_RANGE) / BLOCK_SIZE);
-  for (let k = k0y; k <= k1y; k++) {
-    const y = (k * BLOCK_SIZE - hud.py) * s;
-    roads.push(<rect key={`hy${k}`} x={-RADAR_R * 1.5} y={y - (ROAD_WIDTH * s) / 2} width={RADAR_R * 3} height={ROAD_WIDTH * s} />);
-  }
-  const clampR = RADAR_R - 5;
-  return (
-    <div className="radar" aria-label="Radar">
-      <svg viewBox={`${-RADAR_R} ${-RADAR_R} ${RADAR_R * 2} ${RADAR_R * 2}`}>
-        <defs>
-          <clipPath id="radar-clip">
-            <circle r={RADAR_R - 1} />
-          </clipPath>
-        </defs>
-        <g clipPath="url(#radar-clip)">
-          <circle r={RADAR_R} className="radar-bg" />
-          <g transform={`rotate(${rotDeg.toFixed(1)})`}>
-            <g className="radar-roads">{roads}</g>
-            {hud.radar.map((b, i) => {
-              let x = b.x * s;
-              let y = b.y * s;
-              const d = Math.hypot(x, y);
-              if (d > clampR) {
-                x = (x / d) * clampR;
-                y = (y / d) * clampR;
-              }
-              if (b.kind === 'checkpoint')
-                return (
-                  <g key={i} transform={`translate(${x.toFixed(1)} ${y.toFixed(1)})`}>
-                    <circle r={5.5} className="blip-cp-ring" />
-                    <circle r={3} className="blip-cp" />
-                  </g>
-                );
-              if (b.kind === 'medkit')
-                return (
-                  <g key={i} transform={`translate(${x.toFixed(1)} ${y.toFixed(1)})`}>
-                    <circle r={4.4} className="blip-med-glow" />
-                    <path d="M-2.7 -0.9 H-0.9 V-2.7 H0.9 V-0.9 H2.7 V0.9 H0.9 V2.7 H-0.9 V0.9 H-2.7 Z" className="blip-med" />
-                  </g>
-                );
-              return <circle key={i} cx={x} cy={y} r={b.kind === 'swat' ? 3.8 : 3} className={`blip-cop ${i % 2 ? 'alt' : ''}`} />;
-            })}
-          </g>
-          <g transform={headingUp ? undefined : `rotate(${((hud.heading + Math.PI / 2) * 180) / Math.PI})`}>
-            <path d="M0 -6.5 L4.5 4.5 L0 2.2 L-4.5 4.5 Z" className="radar-player" />
-          </g>
-        </g>
-        <circle r={RADAR_R - 1} className="radar-rim" />
-      </svg>
-    </div>
-  );
+type Modal = 'settings' | 'driver' | 'car' | null;
+interface Mode {
+  daily: Daily | null;
+  rival: Rival | null;
 }
-
-function Speedometer({ hud, accent }: { hud: HudSnapshot; accent: string }) {
-  const arc = 0.75;
-  const C = 2 * Math.PI * 46;
-  const rpmLen = C * arc * hud.rpm;
-  return (
-    <div className={`speedo ${hud.nitroActive ? 'is-nitro' : ''}`}>
-      <svg viewBox="0 0 120 120" className="speedo-ring">
-        <circle cx="60" cy="60" r="46" className="speedo-track" strokeDasharray={`${C * arc} ${C}`} transform="rotate(135 60 60)" />
-        <circle
-          cx="60"
-          cy="60"
-          r="46"
-          className={`speedo-rpm ${hud.rpm > 0.86 ? 'is-red' : ''}`}
-          style={{ stroke: hud.rpm > 0.86 ? undefined : accent }}
-          strokeDasharray={`${rpmLen} ${C}`}
-          transform="rotate(135 60 60)"
-        />
-      </svg>
-      <div className="speedo-core">
-        <strong>{hud.speedKmh}</strong>
-        <span>KM/S</span>
-        <em className="speedo-gear">{hud.gear > 0 ? hud.gear : hud.gear < 0 ? 'R' : 'N'}</em>
-      </div>
-      <div className="speedo-nitro">
-        <Zap size={11} />
-        <div className="speedo-nitro-track">
-          <div className="speedo-nitro-fill" style={{ width: `${hud.nitro}%` }} />
-        </div>
-      </div>
-    </div>
-  );
-}
+const FREE: Mode = { daily: null, rival: null };
+const PANEL_DELAY = { wrecked: 1700, busted: 1500, time: 900 };
 
 export function App() {
+  useLang();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<StackDriftEngine | null>(null);
   const steerClusterRef = useRef<HTMLDivElement | null>(null);
@@ -260,21 +57,50 @@ export function App() {
   const [save, setSave] = useState<SaveData>(loadSave);
   const [settings, setSettings] = useState<GameSettings>(loadSettings);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [driverPickerOpen, setDriverPickerOpen] = useState(false);
-  const [carPickerOpen, setCarPickerOpen] = useState(false);
+  const [modal, setModal] = useState<Modal>(null);
+  const [mode, setMode] = useState<Mode>(FREE);
+  const [rival, setRival] = useState<Rival | null>(() => parseChallenge(window.location.search));
   const [loading, setLoading] = useState<{ p: number; done: boolean }>({ p: 0, done: false });
   const [eventBanner, setEventBanner] = useState<HudSnapshot['lastEvent']>(null);
-  const [activeSpeech, setActiveSpeech] = useState<HudSnapshot['driverSpeech']>(null);
-  const [lastRun, setLastRun] = useState<(RunResult & { isNewBest: boolean; isNewBestTime: boolean }) | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [speech, setSpeech] = useState<HudSnapshot['driverSpeech']>(null);
+  const [toasts, setToasts] = useState<Array<{ id: number; text: string; gold: string }>>([]);
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const [panel, setPanel] = useState(false);
+  const [clip, setClip] = useState<Clip | null>(null);
+  const [clipPending, setClipPending] = useState(false);
+  const [card, setCard] = useState<{ blob: Blob; url: string } | null>(null);
+  const [note, setNote] = useState('');
   const [hasTouch] = useState(() => isTouchDevice());
-  const [qaMode] = useState(() => typeof window !== 'undefined' && window.location.search.includes('qa=1'));
+  const [qaMode] = useState(() => window.location.search.includes('qa=1'));
   const [fullscreen, setFullscreen] = useState(() => isFullscreen());
   const [fsSupported] = useState(() => canFullscreen() && !isStandalone());
-  const [portrait, setPortrait] = useState(() => typeof window !== 'undefined' && window.innerHeight > window.innerWidth);
+  const [portrait, setPortrait] = useState(() => window.innerHeight > window.innerWidth);
 
-  // Track fullscreen + orientation (phones must be played in landscape)
+  // Latest values for callbacks that outlive a render
+  const saveRef = useRef(save);
+  saveRef.current = save;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const hudRef = useRef(hud);
+  hudRef.current = hud;
+  const speechRef = useRef('');
+  if (speech) speechRef.current = speech.text;
+  const recorder = useRef<ClipRecorder | null>(null);
+  const highlight = useRef<Highlight | null>(null);
+  const runId = useRef(0);
+  const slowFrames = useRef(0);
+  const toasted = useRef(new Set<string>());
+
+  const selectedCar = CARS.find((c) => c.id === save.selectedCarId) ?? CARS[0];
+  const today = dailyFor(dayKey());
+  const inGame = hud.phase === 'playing';
+  const isCockpit = settings.cameraMode === 'cockpit';
+  const showTouch = settings.touchControls === 'on' || (settings.touchControls === 'auto' && hasTouch);
+  const rotateBlock = hasTouch && portrait;
+  const activeCar = (inGame && mode.daily && CARS.find((c) => c.id === mode.daily!.carId)) || selectedCar;
+
   useEffect(() => {
     const offFs = onFullscreenChange(() => setFullscreen(isFullscreen()));
     const onOrient = () => setPortrait(window.innerHeight > window.innerWidth);
@@ -286,20 +112,7 @@ export function App() {
       window.removeEventListener('orientationchange', onOrient);
     };
   }, []);
-  const toggleFullscreen = () => {
-    if (isFullscreen()) void exitImmersive();
-    else void enterImmersive();
-  };
-
-  const saveRef = useRef(save);
-  saveRef.current = save;
-  const settingsRef = useRef(settings);
-  settingsRef.current = settings;
-
-  const selectedCar = CARS.find((c) => c.id === save.selectedCarId) ?? CARS[0];
-  const selectedCarRef = useRef(selectedCar);
-  selectedCarRef.current = selectedCar;
-  const selectedDriver = getDriverById(save.selectedDriverId);
+  const toggleFullscreen = () => void (isFullscreen() ? exitImmersive() : enterImmersive());
 
   const updateSettings = (patch: Partial<GameSettings>) => {
     setSettings((prev) => {
@@ -313,86 +126,174 @@ export function App() {
     try {
       localStorage.setItem(SAVE_KEY, JSON.stringify(save));
     } catch {
-      // ignore
+      // private mode: progress lasts for this visit only
     }
   }, [save]);
 
+  // The daily challenge brings its own sky, the player's choice stays untouched
+  const sky = mode.daily?.atmosphere ?? settings.atmosphere;
   useEffect(() => {
-    engineRef.current?.applySettings(settings);
-  }, [settings]);
+    engineRef.current?.applySettings({ ...settings, atmosphere: sky });
+  }, [settings, sky]);
 
   useEffect(() => {
     engineRef.current?.setDriver(save.selectedDriverId);
   }, [save.selectedDriverId]);
 
-  // Unlock WebAudio & start decoding all 66 real .mp3 buffers on the very first user gesture anywhere
+  // WebAudio may only start on a user gesture
   useEffect(() => {
     arcadeSound.preload();
-    const unlockOnce = () => arcadeSound.unlock();
-    window.addEventListener('pointerdown', unlockOnce, { once: true, capture: true });
-    window.addEventListener('keydown', unlockOnce, { once: true, capture: true });
-    window.addEventListener('touchstart', unlockOnce, { once: true, capture: true });
-    return () => {
-      window.removeEventListener('pointerdown', unlockOnce, { capture: true });
-      window.removeEventListener('keydown', unlockOnce, { capture: true });
-      window.removeEventListener('touchstart', unlockOnce, { capture: true });
-    };
+    const unlock = () => arcadeSound.unlock();
+    const kinds = ['pointerdown', 'keydown', 'touchstart'] as const;
+    kinds.forEach((k) => window.addEventListener(k, unlock, { once: true, capture: true }));
+    return () => kinds.forEach((k) => window.removeEventListener(k, unlock, { capture: true }));
   }, []);
 
-  const rotateBlock = hasTouch && portrait;
-  // Pause run when Settings, Driver Picker, In-Game Car Picker is open, or a phone is held upright
   useEffect(() => {
-    if (hud.phase === 'playing') engineRef.current?.setPaused(settingsOpen || driverPickerOpen || carPickerOpen || rotateBlock);
-  }, [settingsOpen, driverPickerOpen, carPickerOpen, hud.phase, rotateBlock]);
+    if (!inGame) return;
+    const paused = modal !== null || rotateBlock;
+    engineRef.current?.setPaused(paused);
+    recorder.current?.setPaused(paused);
+  }, [modal, inGame, rotateBlock]);
 
-  // Brief arcade event banner
+  // Leaving the tab pauses the run instead of letting the police arrest a parked car
+  useEffect(() => {
+    const onHide = () => {
+      if (document.hidden && hudRef.current.phase === 'playing') setModal((m) => m ?? 'settings');
+    };
+    document.addEventListener('visibilitychange', onHide);
+    return () => document.removeEventListener('visibilitychange', onHide);
+  }, []);
+
   useEffect(() => {
     if (!hud.lastEvent) return;
     setEventBanner(hud.lastEvent);
     const id = hud.lastEvent.id;
-    const t = window.setTimeout(() => setEventBanner((cur) => (cur?.id === id ? null : cur)), 1450);
+    const t = window.setTimeout(() => setEventBanner((cur) => (cur?.id === id ? null : cur)), 1500);
     return () => window.clearTimeout(t);
-  }, [hud.lastEvent?.id]);
+  }, [hud.lastEvent?.id, hud.lastEvent?.text]);
 
-  // Live horror driver speech subtitle directly underneath the pixel portrait
   useEffect(() => {
-    if (hud.phase !== 'playing') {
-      setActiveSpeech(null);
+    if (hud.phase === 'menu') {
+      setSpeech(null);
       return;
     }
     if (!hud.driverSpeech) return;
-    setActiveSpeech(hud.driverSpeech);
+    setSpeech(hud.driverSpeech);
     const id = hud.driverSpeech.id;
-    const ms = Math.max(1850, Math.min(4200, Math.round(hud.driverSpeech.duration * 1000)));
-    const t = window.setTimeout(() => setActiveSpeech((cur) => (cur?.id === id ? null : cur)), ms);
+    const ms = Math.max(1900, Math.min(4400, Math.round(hud.driverSpeech.duration * 1000)));
+    const t = window.setTimeout(() => setSpeech((cur) => (cur?.id === id ? null : cur)), ms);
     return () => window.clearTimeout(t);
   }, [hud.driverSpeech?.id, hud.phase]);
 
-  // Mount WebGL Realistic PBR engine once
+  const toast = (key: string, text: string, gold = '') => {
+    if (toasted.current.has(key)) return;
+    toasted.current.add(key);
+    const id = Date.now() + Math.random();
+    setToasts((l) => [...l.slice(-2), { id, text, gold }]);
+    window.setTimeout(() => setToasts((l) => l.filter((x) => x.id !== id)), 3600);
+  };
+
+  const target: Target | null = mode.rival
+    ? { label: mode.rival.name || T('Rakip', 'Rival'), score: mode.rival.score }
+    : mode.daily
+      ? save.daily.day === mode.daily.day && save.daily.best > 0
+        ? { label: T('Bugünkü en iyin', 'Your best today'), score: save.daily.best }
+        : null
+      : save.bestScore > 0
+        ? { label: T('Rekorun', 'Your best'), score: save.bestScore }
+        : null;
+
+  // Live goals: missions and the score to beat
+  useEffect(() => {
+    if (!inGame) return;
+    for (const n of save.missions) {
+      const m = missionAt(n);
+      if (missionProgress(m, hud.stats) >= 1) toast(`m${n}`, missionText(m), `+${m.reward}`);
+    }
+    if (target && hud.score > target.score) toast('target', mode.rival ? T(`${target.label} geçildi!`, `You passed ${target.label}!`) : T('Yeni rekor!', 'New record!'));
+  }, [hud, inGame]);
+
+  const settle = (final: RunResult) => {
+    const prev = saveRef.current;
+    const { daily, rival: against } = modeRef.current;
+    const earned = scoreCoins(final.score);
+    let next: SaveData = {
+      ...prev,
+      runs: prev.runs + 1,
+      totalCoins: prev.totalCoins + final.coins + earned,
+      bestSurvival: Math.max(prev.bestSurvival, final.survivalSec),
+      bestScore: daily ? prev.bestScore : Math.max(prev.bestScore, final.score),
+    };
+    const missions = completeMissions(next, final.stats);
+    next = missions.save;
+    let dailyOut: Outcome['daily'] = null;
+    if (daily) {
+      const first = prev.daily.day !== daily.day;
+      const best = first ? final.score : Math.max(prev.daily.best, final.score);
+      dailyOut = { daily, best, newBest: first || final.score > prev.daily.best, streak: 0, bonus: 0 };
+      // An old challenge from a friend's link is playable, but does not touch today's streak
+      if (daily.day >= prev.daily.day && daily.day === dayKey()) {
+        dailyOut.streak = nextStreak(prev.daily, daily.day);
+        dailyOut.bonus = first ? 50 + 10 * Math.min(10, dailyOut.streak) : 0;
+        next = { ...next, totalCoins: next.totalCoins + dailyOut.bonus, daily: { day: daily.day, best, streak: dailyOut.streak } };
+      }
+    }
+    const rank = rankFor(next.missionsDone);
+    setSave(next);
+    setOutcome({
+      ...final,
+      newBest: !daily && final.score > prev.bestScore,
+      prevBest: prev.bestScore,
+      scoreCoins: earned,
+      missionIds: prev.missions,
+      missionCoins: missions.done.reduce((a, m) => a + m.reward, 0),
+      daily: dailyOut,
+      rival: against,
+      rankUp: rank.level > rankFor(prev.missionsDone).level ? rank.title : null,
+      quote: '',
+    });
+
+    const id = runId.current;
+    const alive = () => id === runId.current;
+    window.setTimeout(() => alive() && setPanel(true), PANEL_DELAY[final.reason]);
+    if (recorder.current?.active) {
+      setClipPending(true);
+      void recorder.current.finish().then((c) => {
+        if (!alive()) return;
+        setClip(c);
+        setClipPending(false);
+      });
+    }
+    // The last words arrive with the next HUD snapshot
+    window.setTimeout(() => {
+      if (!alive()) return;
+      const badge = daily ? T(`GÜNÜN AVI #${daily.number}`, `DAILY HUNT #${daily.number}`) : final.reason === 'busted' ? T('YAKALANDI', 'BUSTED') : T('HURDA OLDU', 'WRECKED');
+      void makeCard({ stats: final.stats, driverId: prev.selectedDriverId, gore: goreFor(settingsRef.current.violence), quote: speechRef.current, shot: highlight.current?.has ? highlight.current.canvas : null, badge })
+        .then((blob) => blob && alive() && setCard({ blob, url: URL.createObjectURL(blob) }))
+        .catch((e) => console.warn('share card failed', e));
+    }, 700);
+  };
+  const settleRef = useRef(settle);
+  settleRef.current = settle;
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const engine = new StackDriftEngine(
-      canvas,
-      (snap) => setHud(snap),
-      (final) => {
-        const prev = saveRef.current;
-        setLastRun({ ...final, isNewBest: final.score > prev.bestScore, isNewBestTime: final.survivalSec > prev.bestSurvival });
-        setSave((s) => ({
-          ...s,
-          bestScore: Math.max(s.bestScore, final.score),
-          bestSurvival: Math.max(s.bestSurvival, final.survivalSec),
-          totalCoins: s.totalCoins + final.coins,
-        }));
-      },
-      settingsRef.current,
-      (p, done) => setLoading({ p, done })
-    );
-    engine.setCar(selectedCarRef.current);
+    recorder.current ??= new ClipRecorder();
+    highlight.current ??= new Highlight();
+    const engine = new StackDriftEngine(canvas, (snap) => setHud(snap), (final) => settleRef.current(final), settingsRef.current, (p, done) => setLoading({ p, done }));
+    engine.setCar(CARS.find((c) => c.id === saveRef.current.selectedCarId) ?? CARS[0]);
     engine.setDriver(saveRef.current.selectedDriverId);
+    engine.onFrame = (c) => {
+      const h = hudRef.current;
+      if (h.phase === 'menu' || h.paused) return;
+      recorder.current!.frame(c, { score: h.score, combo: h.combo, caption: speechRef.current });
+      if (h.phase === 'playing') highlight.current!.frame(c, h.score);
+    };
     engine.startLoop();
     engineRef.current = engine;
-    if (import.meta.env.DEV) (window as unknown as { __engine?: StackDriftEngine }).__engine = engine;
+    if (import.meta.env.DEV || import.meta.env.VITE_QA) (window as unknown as { __engine?: StackDriftEngine }).__engine = engine;
     const onResize = () => engine.updateResolution();
     window.addEventListener('resize', onResize);
     return () => {
@@ -402,64 +303,90 @@ export function App() {
     };
   }, []);
 
-  const goImmersive = () => {
-    const s = settingsRef.current;
-    const touchUi = s.touchControls === 'on' || (s.touchControls === 'auto' && hasTouch);
-    if (touchUi && s.autoFullscreen) void enterImmersive();
-  };
+  useEffect(() => warmFace(save.selectedDriverId), [save.selectedDriverId]);
 
-  const handleStart = () => {
-    if (!loading.done) return;
-    goImmersive();
-    arcadeSound.unlock();
-    setLastRun(null);
-    setSettingsOpen(false);
-    setDriverPickerOpen(false);
-    setCarPickerOpen(false);
-    engineRef.current?.setDriver(saveRef.current.selectedDriverId);
-    engineRef.current?.startRun(selectedCarRef.current);
-  };
-  const handleStartRef = useRef(handleStart);
-  handleStartRef.current = handleStart;
-
-  const handleReset = () => {
-    if (!loading.done) return;
-    arcadeSound.unlock();
-    setLastRun(null);
-    setSettingsOpen(false);
-    setDriverPickerOpen(false);
-    setCarPickerOpen(false);
-    engineRef.current?.setDriver(saveRef.current.selectedDriverId);
-    engineRef.current?.startRun(selectedCarRef.current);
-  };
-
-  const handleOpenGarage = () => {
-    setSettingsOpen(false);
-    setDriverPickerOpen(false);
-    setCarPickerOpen(false);
-    setLastRun(null);
-    engineRef.current?.returnToMenu();
-  };
-
-  // Keyboard: WASD/Arrows drive · Space drift · Shift/N nitro · C camera · R reset · Esc/P settings
+  // Recording must never cost the player a smooth game
   useEffect(() => {
+    if (!inGame || hud.paused || settings.clips !== 'auto' || !recorder.current?.active || hud.survivalSec < 5) return;
+    slowFrames.current = hud.fps < 27 ? slowFrames.current + 1 : Math.max(0, slowFrames.current - 1);
+    if (slowFrames.current > 80) recorder.current.cancel();
+  }, [hud]);
+
+  const start = (next: Mode) => {
+    const engine = engineRef.current;
+    if (!loading.done || !engine) return;
+    const s = settingsRef.current;
+    if (showTouch && s.autoFullscreen) void enterImmersive();
+    arcadeSound.unlock();
+    runId.current++;
+    toasted.current.clear();
+    slowFrames.current = 0;
+    speechRef.current = '';
+    if (clip) URL.revokeObjectURL(clip.url);
+    if (card) URL.revokeObjectURL(card.url);
+    setClip(null);
+    setCard(null);
+    setClipPending(false);
+    setNote('');
+    setToasts([]);
+    setOutcome(null);
+    setPanel(false);
+    setModal(null);
+    setMode(next);
+    modeRef.current = next;
+    const sv = saveRef.current;
+    const own = CARS.find((c) => c.id === sv.selectedCarId) ?? CARS[0];
+    engine.applySettings({ ...s, atmosphere: next.daily?.atmosphere ?? s.atmosphere });
+    engine.setDriver(sv.selectedDriverId);
+    if (next.daily) {
+      const loaner = CARS.find((c) => c.id === next.daily!.carId) ?? own;
+      engine.startRun(loaner, { timeLimit: DAILY_SECONDS, mod: next.daily.mod });
+    } else {
+      const spec = applyUpgrades(own, upgradesOf(sv, own.id));
+      engine.startRun(spec);
+    }
+    highlight.current?.reset();
+    recorder.current?.cancel();
+    if (s.clips === 'on' || (s.clips === 'auto' && (navigator.hardwareConcurrency || 8) > 4)) recorder.current?.begin(arcadeSound.captureStream());
+  };
+  const startRef = useRef(start);
+  startRef.current = start;
+  const retry = () => start(modeRef.current);
+
+  const toMenu = () => {
+    runId.current++;
+    recorder.current?.cancel();
+    setModal(null);
+    setOutcome(null);
+    setPanel(false);
+    setToasts([]);
+    setMode(FREE);
+    engineRef.current?.returnToMenu();
+    engineRef.current?.setCar(selectedCar);
+  };
+
+  const acceptRival = () => {
+    if (rival) start({ daily: rival.day ? dailyFor(rival.day) : null, rival });
+  };
+
+  // WASD/arrows drive, Space drift, Shift/N nitro, C camera, R restart, Esc/P pause
+  useEffect(() => {
+    const typing = (e: KeyboardEvent) => e.target instanceof HTMLInputElement && e.target.type !== 'range';
     const onKeyDown = (e: KeyboardEvent) => {
       const eng = engineRef.current;
-      if (!eng) return;
+      if (!eng || typing(e)) return;
       if (e.code === 'Escape' || e.code === 'KeyP') {
-        if (carPickerOpen) setCarPickerOpen(false);
-        else if (driverPickerOpen) setDriverPickerOpen(false);
-        else if (hud.phase === 'playing') setSettingsOpen((o) => !o);
-        else if (settingsOpen) setSettingsOpen(false);
+        if (modal) setModal(null);
+        else if (hud.phase === 'playing') setModal('settings');
         return;
       }
-      if (settingsOpen || driverPickerOpen || carPickerOpen) return;
+      if (modal) return;
       if (e.code === 'KeyC') {
         updateSettings({ cameraMode: nextCameraMode(settingsRef.current.cameraMode) });
         return;
       }
-      if (e.code === 'KeyR' && hud.phase === 'playing' && !e.repeat) {
-        handleStartRef.current();
+      if (e.code === 'KeyR' && !e.repeat && (hud.phase === 'playing' || panel)) {
+        startRef.current(modeRef.current);
         return;
       }
       if (e.code === 'ArrowLeft' || e.code === 'KeyA') eng.input.left = true;
@@ -471,9 +398,10 @@ export function App() {
       if (e.code === 'Space') {
         e.preventDefault();
         if (hud.phase === 'playing') eng.input.handbrake = true;
-        else if (!e.repeat) handleStartRef.current();
+        else if (!e.repeat && (hud.phase === 'menu' || panel)) startRef.current(modeRef.current);
       }
-      if (e.code === 'Enter' && hud.phase !== 'playing' && !e.repeat) handleStartRef.current();
+      // A focused button handles Enter itself
+      if (e.code === 'Enter' && !e.repeat && (hud.phase === 'menu' || panel) && !(e.target instanceof HTMLButtonElement)) startRef.current(modeRef.current);
     };
     const onKeyUp = (e: KeyboardEvent) => {
       const eng = engineRef.current;
@@ -497,35 +425,22 @@ export function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [hud.phase, settingsOpen, driverPickerOpen, carPickerOpen]);
+  }, [hud.phase, modal, panel]);
 
-  const handleSelectCar = (car: CarSpec, closeInGamePicker = false) => {
-    const isUnlocked = save.unlockedIds.includes(car.id) || car.unlockCoins === 0;
-    if (isUnlocked) {
-      setSave((s) => ({ ...s, selectedCarId: car.id }));
-      engineRef.current?.setCar(car);
-      if (closeInGamePicker) setCarPickerOpen(false);
-      return;
-    }
-    if (save.totalCoins >= car.unlockCoins) {
-      setSave((s) => ({
-        ...s,
-        totalCoins: s.totalCoins - car.unlockCoins,
-        unlockedIds: [...s.unlockedIds, car.id],
-        selectedCarId: car.id,
-      }));
-      engineRef.current?.setCar(car);
-      arcadeSound.unlock();
-      arcadeSound.playCoin(4);
-      if (closeInGamePicker) setCarPickerOpen(false);
-    }
+  const owned = (car: CarSpec) => car.unlockCoins === 0 || save.unlockedIds.includes(car.id);
+  const selectCar = (car: CarSpec) => {
+    setSave((s) => ({ ...s, selectedCarId: car.id }));
+    engineRef.current?.setCar(applyUpgrades(car, upgradesOf(saveRef.current, car.id)));
   };
-
-  const handleSelectDriver = (id: DriverId) => {
-    arcadeSound.unlock();
+  const buyCar = (car: CarSpec) => {
+    if (owned(car) || save.totalCoins < car.unlockCoins) return;
+    setSave((s) => ({ ...s, totalCoins: s.totalCoins - car.unlockCoins, unlockedIds: [...s.unlockedIds, car.id], selectedCarId: car.id }));
+    engineRef.current?.setCar(car);
+    arcadeSound.playCoin(4);
+  };
+  const selectDriver = (id: DriverId) => {
     setSave((s) => ({ ...s, selectedDriverId: id }));
-    engineRef.current?.setDriver(id);
-    setDriverPickerOpen(false);
+    setModal(null);
   };
 
   // Proportional analog thumb-slide steering
@@ -552,23 +467,17 @@ export function App() {
     }
   };
 
-  const handleShare = async () => {
-    if (!lastRun) return;
-    const text = `STACK DRIFT · Skor: ${lastRun.score.toLocaleString('tr-TR')} | ×${lastRun.maxCombo} | Polis: ${lastRun.wreckedPolice} | Kaos: ${lastRun.splats}`;
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    } catch {
-      // ignore
-    }
+  const runText = () => (outcome ? shareText(outcome.stats, { daily: outcome.daily?.daily, busted: outcome.reason === 'busted' }) : '');
+  const myLink = () => challengeUrl(window.location.href, { score: outcome?.score ?? 0, name: save.name, day: outcome?.daily?.daily.day });
+  const tell = (label: string) => {
+    setNote(label);
+    window.setTimeout(() => setNote((n) => (n === label ? '' : n)), 3200);
   };
 
   const hpPct = Math.max(0, Math.min(100, (hud.hp / Math.max(1, hud.maxHp)) * 100));
   const nitroReady = hud.nitro >= 24 && !hud.nitroActive;
-  const arrowDeg = (hud.checkpointRelAngle * 180) / Math.PI;
-  const isCockpit = settings.cameraMode === 'cockpit';
-  const showTouch = settings.touchControls === 'on' || (settings.touchControls === 'auto' && hasTouch);
+  const rage = hud.frenzy > 0 ? hud.frenzy / 8 : hud.rage;
+  const stage = inGame ? 'is-hud' : panel ? 'is-result' : 'is-death';
 
   const touchVars = {
     '--btn-scale': settings.buttonScale,
@@ -626,7 +535,7 @@ export function App() {
     <div className={`action-cluster ${settings.autoGas ? 'is-autogas' : 'is-pedals'}`}>
       <button type="button" className="brake-pad hb-pad" aria-label="Drift" {...pedalProps('handbrake')}>
         <OctagonAlert size={15} />
-        <span>DRİFT</span>
+        <span>DRIFT</span>
       </button>
       <button
         type="button"
@@ -635,16 +544,16 @@ export function App() {
         {...pedalProps('nitro')}
       >
         <Zap size={16} />
-        <span>{hud.nitroActive ? 'NİTRO' : `%${hud.nitro}`}</span>
+        <span>{hud.nitroActive ? 'NITRO' : T(`%${hud.nitro}`, `${hud.nitro}%`)}</span>
         <div className="nitro-fill-bar" style={{ width: `${hud.nitro}%` }} />
       </button>
-      <button type="button" className={`brake-pad pedal-brake ${hud.braking ? 'is-on' : ''}`} aria-label="Fren" {...pedalProps('brake')}>
-        <span>FREN</span>
+      <button type="button" className={`brake-pad pedal-brake ${hud.braking ? 'is-on' : ''}`} aria-label={T('Fren', 'Brake')} {...pedalProps('brake')}>
+        <span>{T('FREN', 'BRAKE')}</span>
         <em>{hud.gear < 0 ? 'R' : '▼'}</em>
       </button>
       {!settings.autoGas && (
-        <button type="button" className="gas-pad" aria-label="Gaz" {...pedalProps('throttle')}>
-          <span>GAZ</span>
+        <button type="button" className="gas-pad" aria-label={T('Gaz', 'Gas')} {...pedalProps('throttle')}>
+          <span>{T('GAZ', 'GAS')}</span>
           <em>▲</em>
         </button>
       )}
@@ -655,7 +564,7 @@ export function App() {
     <button
       type="button"
       className={`split-steer-btn ${(dir === 'left' ? hud.steerVisual < -0.2 : hud.steerVisual > 0.2) ? 'is-pressed' : ''}`}
-      aria-label={dir === 'left' ? 'Sol' : 'Sağ'}
+      aria-label={dir === 'left' ? T('Sol', 'Left') : T('Sağ', 'Right')}
       onPointerDown={(e) => {
         e.stopPropagation();
         if (engineRef.current) engineRef.current.input[dir] = true;
@@ -676,37 +585,24 @@ export function App() {
   );
 
   return (
-    <div className={`game-viewport atmos-${settings.atmosphere} ${showTouch ? 'has-touch' : ''}`}>
+    <div className={`game-viewport ${showTouch ? 'has-touch' : ''}`}>
       <canvas ref={canvasRef} className="game-canvas is-realistic" />
 
-      {/* LOADING */}
       {!loading.done && (
-        <div className="loading-screen">
-          <div className="loading-inner">
-            <h1 className="loading-title">STACK DRIFT</h1>
-            <div className="loading-track">
-              <div className="loading-fill" style={{ width: `${Math.round(loading.p * 100)}%` }} />
-            </div>
-            <div className="loading-meta">
-              <span>Yükleniyor…</span>
-              <strong>%{Math.round(loading.p * 100)}</strong>
-            </div>
+        <div className="loading">
+          <h1 className="logo">
+            STACK <b>DRIFT</b>
+          </h1>
+          <div className="loading-bar" role="progressbar" aria-valuenow={Math.round(loading.p * 100)}>
+            <i style={{ transform: `scaleX(${loading.p})` }} />
           </div>
+          <p>{T('Yoğun kan ve şiddet içerir.', 'Contains intense blood and violence.')}</p>
         </div>
       )}
 
-      {/* IMPACT DAMAGE CRIMSON FLASH */}
-      {hud.phase === 'playing' && hud.hitFlash > 0.02 && (
-        <div className="hit-flash-overlay" style={{ opacity: Math.min(0.75, hud.hitFlash * 0.72) }} aria-hidden="true" />
-      )}
-
-      {/* HEAVY SCREEN BLOOD + SPLATTERED STICKING ORGANS & SEVERED LIMBS (ALL CAMERA MODES!) */}
-      {hud.phase === 'playing' && (
-        <ScreenGoreOverlay splatterAlpha={hud.splatterAlpha} items={hud.screenSplatters} violence={hud.violence} />
-      )}
-
-      {/* COCKPIT OVERLAY */}
-      {hud.phase === 'playing' && isCockpit && (
+      {inGame && hud.hitFlash > 0.02 && <div className="hit-flash-overlay" style={{ opacity: Math.min(0.75, hud.hitFlash * 0.72) }} aria-hidden="true" />}
+      {inGame && <ScreenGoreOverlay splatterAlpha={hud.splatterAlpha} items={hud.screenSplatters} violence={hud.violence} />}
+      {inGame && isCockpit && (
         <CockpitOverlay
           steerVisual={hud.steerVisual}
           speedKmh={hud.speedKmh}
@@ -716,219 +612,31 @@ export function App() {
           nitro={hud.nitro}
           nitroActive={hud.nitroActive}
           splatterAlpha={hud.splatterAlpha}
-          accentColor={selectedCar.bodyColor}
+          accentColor={activeCar.bodyColor}
           realInterior={hud.realInterior}
         />
       )}
 
-      {/* CLEAN MINIMAL IN-GAME HUD */}
-      {hud.phase === 'playing' && (
+      {inGame && (
         <>
-          <header className="hud-top clean-hud">
-            {/* TOP-LEFT: Compact Score / Combo / Armor / Wanted / Compass */}
-            <div className="hud-left">
-              <div className="score-line">
-                <span className="hud-score">{hud.score.toLocaleString('tr-TR')}</span>
-                {hud.combo > 1 && (
-                  <span className="combo-badge">
-                    ×{hud.combo}
-                    <i style={{ width: `${hud.comboTimer * 100}%` }} />
-                  </span>
-                )}
-              </div>
-
-              <div className="hp-box">
-                <Shield size={12} />
-                <div className="hp-track">
-                  <div className={`hp-fill ${hpPct < 30 ? 'is-low' : hpPct < 60 ? 'is-mid' : ''}`} style={{ width: `${hpPct}%` }} />
-                </div>
-                <span className="hp-num">{hud.hp}</span>
-              </div>
-
-              <div className="hud-micro-row">
-                {hud.wantedStars > 0 && (
-                  <div className={`wanted-row ${hud.searching ? 'is-searching' : ''}`} aria-label={`Aranma ${hud.wantedStars}`}>
-                    {Array.from({ length: 5 }, (_, i) => (
-                      <Star
-                        key={i}
-                        size={12}
-                        className={i < hud.wantedStars ? 'star-on' : 'star-off'}
-                        fill={i < hud.wantedStars ? '#facc15' : 'none'}
-                      />
-                    ))}
-                    {hud.searching && (
-                      <span className="evade-mini">
-                        <i style={{ width: `${Math.round(hud.evade * 100)}%` }} />
-                      </span>
-                    )}
-                  </div>
-                )}
-                <div className="compass-pill">
-                  <span className="compass-arrow" style={{ transform: `rotate(${arrowDeg.toFixed(0)}deg)` }}>
-                    <Navigation size={11} fill="#22d3ee" />
-                  </span>
-                  <span>{hud.checkpointDistM}m</span>
-                </div>
-              </div>
-            </div>
-
-            {/* TOP-CENTER: Iconic Horrifying Pixel-Art Driver Portrait + Live Speech Subtitle */}
-            <div className="hud-center">
-              <button
-                type="button"
-                className="driver-face-trigger"
-                onClick={() => setDriverPickerOpen((o) => !o)}
-                title={`${selectedDriver.name} — Sürücü Değiştir`}
-              >
-                <DriverFace
-                  driverId={save.selectedDriverId}
-                  face={hud.face}
-                  phase={hud.phase}
-                  paused={hud.paused}
-                  speedKmh={hud.speedKmh}
-                  driftAngle={hud.driftAngle}
-                  airborne={hud.airborne}
-                  nitroActive={hud.nitroActive}
-                  braking={hud.braking}
-                  wantedStars={hud.wantedStars}
-                  hp={hud.hp}
-                  maxHp={hud.maxHp}
-                  violence={hud.violence}
-                  talking={Boolean(activeSpeech)}
-                />
-              </button>
-              {activeSpeech && (
-                <div key={activeSpeech.id} className="driver-subtitle" role="status" aria-live="polite">
-                  “{activeSpeech.text}”
-                </div>
-              )}
-            </div>
-
-            {/* TOP-RIGHT: Live Selected Car Preview Pill + Compact Icon Controls */}
-            <div className="hud-right">
-              <button
-                type="button"
-                className={`hud-car-preview-btn ${carPickerOpen ? 'is-active-icon' : ''}`}
-                onClick={() => {
-                  setDriverPickerOpen(false);
-                  setCarPickerOpen((o) => !o);
-                }}
-                aria-label={`Araç Değiştir (${selectedCar.name})`}
-                title={`${selectedCar.name} — Araç Değiştir (Oyun Bozulmadan)`}
-              >
-                <CarPreview car={selectedCar} size="mini" />
-              </button>
-              <button
-                type="button"
-                className="hud-icon-btn"
-                onClick={() => updateSettings({ cameraMode: nextCameraMode(settings.cameraMode) })}
-                aria-label="Kamera"
-                title={`Kamera: ${CAMERA_LABELS[settings.cameraMode]} (C)`}
-              >
-                <Camera size={15} />
-              </button>
-              <button
-                type="button"
-                className="hud-icon-btn"
-                onClick={() => updateSettings({ muted: !settings.muted })}
-                aria-label="Ses"
-                title={settings.muted ? 'Sesi Aç' : 'Sesi Kapat'}
-              >
-                {settings.muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
-              </button>
-              <button type="button" className="hud-icon-btn" onClick={handleReset} aria-label="Sıfırla" title="Sıfırla (R)">
-                <RotateCcw size={14} />
-              </button>
-              {fsSupported && (
-                <button type="button" className="hud-icon-btn" onClick={toggleFullscreen} aria-label="Tam Ekran" title="Tam Ekran">
-                  {fullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-                </button>
-              )}
-              <button type="button" className="hud-icon-btn" onClick={() => setSettingsOpen(true)} aria-label="Ayarlar" title="Ayarlar (Esc)">
-                <Settings size={15} />
-              </button>
-            </div>
-          </header>
-
-          {/* QUICK IN-GAME 12-CAR HOT-SWAP PICKER WITH LIVE PREVIEWS (NO RESET / NO MENU KICK!) */}
-          {carPickerOpen && (
-            <div className="driver-popover-backdrop" onClick={() => setCarPickerOpen(false)}>
-              <div className="driver-popover car-popover" onClick={(e) => e.stopPropagation()}>
-                <div className="car-popover-head">
-                  <span>ARAÇ DEĞİŞTİR ({CARS.length})</span>
-                  <strong>{selectedCar.name}</strong>
-                </div>
-                <div className="car-popover-hero">
-                  <CarPreview car={selectedCar} size="hero" />
-                  <div className="car-popover-hero-info">
-                    <strong>{selectedCar.name}</strong>
-                    <span>{selectedCar.subtitle}</span>
-                    <div className="car-stats">
-                      <i style={{ width: `${Math.min(100, ((selectedCar.maxSpeed - 280) / 95) * 100)}%` }} />
-                      <i style={{ width: `${Math.min(100, (selectedCar.maxHp / 245) * 100)}%` }} className="is-armor" />
-                    </div>
-                  </div>
-                </div>
-                <div className="garage-grid car-popover-grid">
-                  {CARS.map((car) => {
-                    const unlocked = save.unlockedIds.includes(car.id) || car.unlockCoins === 0;
-                    const active = selectedCar.id === car.id;
-                    const canBuy = !unlocked && save.totalCoins >= car.unlockCoins;
-                    return (
-                      <button
-                        key={car.id}
-                        type="button"
-                        className={`car-card ${active ? 'is-selected' : ''} ${!unlocked ? 'is-locked' : ''}`}
-                        onClick={() => handleSelectCar(car, true)}
-                      >
-                        <CarPreview car={car} size="card" />
-                        <div className="car-info">
-                          <div className="car-head">
-                            <strong>{car.name}</strong>
-                            {!unlocked && (
-                              <span className={`unlock-pill ${canBuy ? 'can-buy' : ''}`}>
-                                <Lock size={9} /> {car.unlockCoins}
-                              </span>
-                            )}
-                          </div>
-                          <div className="car-stats">
-                            <i style={{ width: `${Math.min(100, ((car.maxSpeed - 280) / 95) * 100)}%` }} />
-                            <i style={{ width: `${Math.min(100, (car.maxHp / 245) * 100)}%` }} className="is-armor" />
-                          </div>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* QUICK IN-GAME 6-DRIVER PIXEL PICKER */}
-          {driverPickerOpen && (
-            <div className="driver-popover-backdrop" onClick={() => setDriverPickerOpen(false)}>
-              <div className="driver-popover" onClick={(e) => e.stopPropagation()}>
-                <div className="driver-popover-grid">
-                  {DRIVERS.map((drv) => {
-                    const active = save.selectedDriverId === drv.id;
-                    return (
-                      <button
-                        key={drv.id}
-                        type="button"
-                        className={`driver-pick-card ${active ? 'is-selected' : ''}`}
-                        onClick={() => handleSelectDriver(drv.id)}
-                      >
-                        <DriverFacePreview driverId={drv.id} active={active} />
-                        <span>{drv.name}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-          )}
-
-          <Radar hud={hud} />
+          <Hud
+            hud={hud}
+            car={activeCar}
+            target={target}
+            missions={save.missions}
+            brief={mode.daily ? modLabel(mode.daily.mod) : null}
+            showHints={save.runs < 3}
+            showTouch={showTouch}
+            muted={settings.muted}
+            isCockpit={isCockpit}
+            carLocked={!!mode.daily}
+            fullscreen={fsSupported ? fullscreen : null}
+            onCar={() => setModal('car')}
+            onCamera={() => updateSettings({ cameraMode: nextCameraMode(settings.cameraMode) })}
+            onMute={() => updateSettings({ muted: !settings.muted })}
+            onFullscreen={toggleFullscreen}
+            onPause={() => setModal('settings')}
+          />
           {settings.showFps && <div className="fps-pill">{hud.fps} FPS</div>}
           {qaMode && (() => {
             const p = (window as unknown as { __stackDriftPerf?: Record<string, number | string> }).__stackDriftPerf;
@@ -944,26 +652,23 @@ export function App() {
                   padding: '4px 6px', borderRadius: 4, maxWidth: 400, wordBreak: 'break-all',
                 }}
               >
-                {`FPS=${p?.fps ?? hud.fps} DC=${p?.drawCalls ?? '?'} CELLS=${p?.cellsLoaded ?? '?'} MK=${p?.medkitsRadar ?? 0} LIV=${p?.livingVisible ?? '?'}/${p?.livingTotal ?? '?'} BLDG=${p?.buildingsDestroyed ?? 0} LENS3D=${p?.lensGore ?? 0} HP=${hud.hp}/${hud.maxHp} SCORE=${hud.score} SPLATS=${hud.splats} POS=${Math.round(hud.px)},${Math.round(hud.py)} CAR=${selectedCar.id} DRV=${save.selectedDriverId} SFX=${s?.state ?? '?'}:${s?.decoded ?? 0}/${s?.total ?? 0} MIX=${mixStr} ENG=${s?.enginePlaying ? 'ON' : 'OFF'}(g=${s?.engineGain ?? 0},r=${s?.engineRate ?? 0}) SCR=${s?.activeScreams ?? 0}/${s?.maxScreams ?? 2}(cap=${s?.screamsCapped ?? 0}) ZERO_OSC=${s?.zeroOscillators ?? '?'} PLAYED=${played}`}
+                {`FPS=${p?.fps ?? hud.fps} DC=${p?.drawCalls ?? '?'} CELLS=${p?.cellsLoaded ?? '?'} MK=${p?.medkitsRadar ?? 0} LIV=${p?.livingVisible ?? '?'}/${p?.livingTotal ?? '?'} BLDG=${p?.buildingsDestroyed ?? 0} LENS3D=${p?.lensGore ?? 0} HP=${hud.hp}/${hud.maxHp} SCORE=${hud.score} SPLATS=${hud.splats} POS=${Math.round(hud.px)},${Math.round(hud.py)} CAR=${activeCar.id} DRV=${save.selectedDriverId} SFX=${s?.state ?? '?'}:${s?.decoded ?? 0}/${s?.total ?? 0} MIX=${mixStr} ENG=${s?.enginePlaying ? 'ON' : 'OFF'}(g=${s?.engineGain ?? 0},r=${s?.engineRate ?? 0}) SCR=${s?.activeScreams ?? 0}/${s?.maxScreams ?? 2}(cap=${s?.screamsCapped ?? 0}) ZERO_OSC=${s?.zeroOscillators ?? '?'} PLAYED=${played}`}
               </div>
             );
           })()}
-          {!isCockpit && <Speedometer hud={hud} accent={selectedCar.bodyColor} />}
-          {hpPct < 30 && <div className="damage-vignette" />}
-          {hud.airborne && <div className="air-tag">HAVADA!</div>}
-          {hud.driftPts > 0 && (
-            <div className="drift-meter" aria-live="off">
-              <span>DRİFT {hud.driftAngle}°</span>
-              <strong>+{hud.driftPts.toLocaleString('tr-TR')}</strong>
-            </div>
-          )}
-
           {eventBanner && (
-            <div key={eventBanner.id} className={`event-callout tone-${eventBanner.tone}`}>
+            <div key={eventBanner.id} className={`callout tone-${eventBanner.tone}`}>
               {eventBanner.text}
             </div>
           )}
-
+          <div className="toasts" role="status">
+            {toasts.map((t) => (
+              <div key={t.id} className="toast">
+                <span>{t.text}</span>
+                {t.gold && <b>{t.gold}</b>}
+              </div>
+            ))}
+          </div>
           {showTouch && (
             <div className={`touch-dock layout-${settings.controlLayout}`} style={touchVars}>
               {settings.controlLayout === 'right-handed' && (
@@ -990,195 +695,149 @@ export function App() {
         </>
       )}
 
-      {/* CLEAN MENU, 6-DRIVER SELECTOR & 12-CAR GARAGE */}
-      {hud.phase === 'menu' && loading.done && !settingsOpen && (
-        <div className="overlay-backdrop menu-backdrop">
-          <div className="menu-card clean-menu-card">
-            <div className="menu-col menu-col-left">
-            <div className="menu-top-stats">
-              <span className="stat-chip">
-                <Trophy size={12} /> {save.bestScore.toLocaleString('tr-TR')}
-              </span>
-              <span className="stat-chip is-gold">
-                <Coins size={12} /> {save.totalCoins}
-              </span>
-              <div className="menu-icon-group">
-                <button type="button" className="hud-icon-btn" onClick={() => updateSettings({ muted: !settings.muted })} aria-label="Ses">
-                  {settings.muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
-                </button>
-                {fsSupported && (
-                  <button type="button" className="hud-icon-btn" onClick={toggleFullscreen} aria-label="Tam Ekran">
-                    {fullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-                  </button>
-                )}
-                <button type="button" className="hud-icon-btn" onClick={() => setSettingsOpen(true)} aria-label="Ayarlar">
-                  <Settings size={15} />
-                </button>
-              </div>
-            </div>
+      {/* The driver never leaves: small in the HUD, in your face when you die, beside the result */}
+      {hud.phase !== 'menu' && (
+        <div className={`stage ${stage} ${hud.frenzy > 0 ? 'is-frenzy' : ''} ${panel && (clip || (card && !clipPending)) ? 'is-gone' : ''}`}>
+          <button
+            type="button"
+            className="stage-face"
+            style={{ '--rage': rage } as CSSProperties}
+            tabIndex={inGame ? 0 : -1}
+            onClick={() => inGame && setModal('driver')}
+            aria-label={T('Sürücü değiştir', 'Change driver')}
+          >
+            <DriverFace
+              driverId={save.selectedDriverId}
+              face={hud.face}
+              phase={hud.phase}
+              paused={hud.paused}
+              speedKmh={hud.speedKmh}
+              driftAngle={hud.driftAngle}
+              airborne={hud.airborne}
+              nitroActive={hud.nitroActive}
+              braking={hud.braking}
+              wantedStars={hud.wantedStars}
+              hp={hud.hp}
+              maxHp={hud.maxHp}
+              violence={hud.violence}
+              talking={!!speech}
+              frenzy={hud.frenzy > 0}
+            />
+          </button>
+          {hud.frenzy > 0 && <b className="stage-rage">{T('ÖFKE MODU', 'RAGE MODE')}</b>}
+          {speech && !panel && (
+            <p key={speech.id} className="stage-line" role="status">
+              {speech.text}
+            </p>
+          )}
+        </div>
+      )}
 
-            <div className="title-block compact-title">
-              <h1>STACK DRIFT</h1>
-            </div>
-
-            {/* 6 HORROR PIXEL DRIVERS */}
-            <div className="menu-section">
-              <div className="section-head">
-                <span>SÜRÜCÜ</span>
-                <strong>{selectedDriver.name}</strong>
-              </div>
-              <div className="driver-strip">
-                {DRIVERS.map((drv) => {
-                  const active = save.selectedDriverId === drv.id;
-                  return (
-                    <button
-                      key={drv.id}
-                      type="button"
-                      className={`driver-mini-btn ${active ? 'is-selected' : ''}`}
-                      onClick={() => handleSelectDriver(drv.id)}
-                      title={drv.name}
-                    >
-                      <DriverFacePreview driverId={drv.id} active={active} />
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* QUICK ATMOSPHERE CHIPS */}
-            <div className="quick-atmos-row">
-              {(['sunset', 'neon', 'rain', 'fog'] as Atmosphere[]).map((a) => (
+      {inGame && modal === 'car' && (
+        <div className="overlay-backdrop" onClick={() => setModal(null)}>
+          <div className="picker" onClick={(e) => e.stopPropagation()}>
+            <h2>{T('Araç değiştir', 'Change car')}</h2>
+            <div className="picker-cars cars">
+              {CARS.map((c) => (
                 <button
-                  key={a}
+                  key={c.id}
                   type="button"
-                  className={`quick-cam-chip ${settings.atmosphere === a ? 'is-active' : ''}`}
-                  onClick={() => updateSettings({ atmosphere: a })}
+                  disabled={!owned(c)}
+                  className={`${c.id === selectedCar.id ? 'is-on' : ''} ${owned(c) ? '' : 'is-locked'}`}
+                  onClick={() => {
+                    selectCar(c);
+                    setModal(null);
+                  }}
                 >
-                  {ATMOS_ICONS[a]} {ATMOSPHERE_LABELS[a]}
+                  <CarPreview car={c} size="card" />
+                  <span>{carName(c)}</span>
+                  {!owned(c) && <em><Lock size={10} />{c.unlockCoins}</em>}
                 </button>
               ))}
             </div>
-
-            </div>
-            <div className="menu-col menu-col-right">
-            {/* 12 REALISTIC 3D CARS */}
-            <div className="menu-section">
-              <div className="section-head">
-                <span>GARAJ ({CARS.length})</span>
-                <strong>{selectedCar.name}</strong>
-              </div>
-              <div className="garage-grid scrollable-garage">
-                {CARS.map((car) => {
-                  const unlocked = save.unlockedIds.includes(car.id) || car.unlockCoins === 0;
-                  const active = selectedCar.id === car.id;
-                  const canBuy = !unlocked && save.totalCoins >= car.unlockCoins;
-                  return (
-                    <button
-                      key={car.id}
-                      type="button"
-                      className={`car-card ${active ? 'is-selected' : ''} ${!unlocked ? 'is-locked' : ''}`}
-                      onClick={() => handleSelectCar(car)}
-                    >
-                      <CarPreview car={car} size="card" />
-                      <div className="car-info">
-                        <div className="car-head">
-                          <strong>{car.name}</strong>
-                          {!unlocked && (
-                            <span className={`unlock-pill ${canBuy ? 'can-buy' : ''}`}>
-                              <Lock size={9} /> {car.unlockCoins}
-                            </span>
-                          )}
-                        </div>
-                        <div className="car-stats">
-                          <i style={{ width: `${Math.min(100, ((car.maxSpeed - 280) / 95) * 100)}%` }} />
-                          <i style={{ width: `${Math.min(100, (car.maxHp / 245) * 100)}%` }} className="is-armor" />
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="menu-cta-row">
-              <button type="button" className="btn-play flex-1" onClick={handleStart}>
-                <Play size={18} fill="currentColor" />
-                OYNA
-              </button>
-            </div>
+          </div>
+        </div>
+      )}
+      {inGame && modal === 'driver' && (
+        <div className="overlay-backdrop" onClick={() => setModal(null)}>
+          <div className="picker" onClick={(e) => e.stopPropagation()}>
+            <h2>{T('Sürücü değiştir', 'Change driver')}</h2>
+            <div className="picker-drivers">
+              {DRIVERS.map((d) => (
+                <button key={d.id} type="button" className={d.id === save.selectedDriverId ? 'is-on' : ''} onClick={() => selectDriver(d.id)}>
+                  <DriverFacePreview driverId={d.id} violence={settings.violence} />
+                  <span>{driverName(d.id)}</span>
+                </button>
+              ))}
             </div>
           </div>
         </div>
       )}
 
-      {/* GAME OVER */}
-      {hud.phase === 'gameover' && lastRun && !settingsOpen && (
-        <div className="overlay-backdrop">
-          <div className="menu-card gameover-card">
-            {lastRun.isNewBest && <div className="new-best-pill">YENİ REKOR!</div>}
-            <h2>ARAÇ PARÇALANDI</h2>
-            <div className="final-score">{lastRun.score.toLocaleString('tr-TR')}</div>
-            <div className="summary-grid">
-              <div className="sum-box">
-                <span>Altın</span>
-                <strong>+{lastRun.coins}</strong>
-              </div>
-              <div className="sum-box">
-                <span>Polis</span>
-                <strong>{lastRun.wreckedPolice}</strong>
-              </div>
-              <div className="sum-box">
-                <span>Kaos</span>
-                <strong>{lastRun.splats}</strong>
-              </div>
-              <div className="sum-box">
-                <span>Hedef</span>
-                <strong>{lastRun.checkpoints}</strong>
-              </div>
-              <div className="sum-box">
-                <span>Kombo</span>
-                <strong>×{lastRun.maxCombo}</strong>
-              </div>
-              <div className={`sum-box ${lastRun.isNewBestTime ? 'is-best' : ''}`}>
-                <span>Süre</span>
-                <strong>{formatTime(lastRun.survivalSec)}</strong>
-              </div>
-            </div>
-            <div className="gameover-actions">
-              <button type="button" className="btn-play" onClick={handleStart}>
-                <RotateCcw size={17} />
-                TEKRAR OYNA
-              </button>
-              <div className="gameover-secondary-row">
-                <button type="button" className="btn-secondary flex-1" onClick={handleShare}>
-                  {copied ? <Check size={15} /> : <Share2 size={15} />}
-                  {copied ? 'Kopyalandı' : 'Paylaş'}
-                </button>
-                <button type="button" className="btn-secondary flex-1" onClick={handleOpenGarage}>
-                  Garaj
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+      {hud.phase === 'menu' && loading.done && modal === null && (
+        <Menu
+          save={save}
+          daily={today}
+          rival={rival}
+          atmosphere={settings.atmosphere}
+          violence={settings.violence}
+          muted={settings.muted}
+          fullscreen={fsSupported ? fullscreen : null}
+          onPlay={() => start(FREE)}
+          onDaily={() => start({ daily: today, rival: null })}
+          onRival={acceptRival}
+          onDriver={selectDriver}
+          onCar={selectCar}
+          onPeek={(c) => engineRef.current?.setCar(c)}
+          onBuyCar={buyCar}
+          onUpgrade={(kind) => {
+            const next = buyUpgrade(save, save.selectedCarId, kind);
+            if (next === save) return;
+            setSave(next);
+            arcadeSound.playCoin(3);
+          }}
+          onSky={(a) => updateSettings({ atmosphere: a })}
+          onMute={() => updateSettings({ muted: !settings.muted })}
+          onFullscreen={toggleFullscreen}
+          onSettings={() => setModal('settings')}
+        />
+      )}
+
+      {hud.phase === 'gameover' && outcome && panel && (
+        <GameOver
+          out={outcome}
+          clip={clip}
+          clipPending={clipPending}
+          cardUrl={card?.url ?? null}
+          name={save.name}
+          note={note}
+          onName={(name) => setSave((s) => ({ ...s, name: name.slice(0, 14) }))}
+          onRetry={retry}
+          onMenu={() => {
+            setRival(null);
+            toMenu();
+          }}
+          onShareClip={() => clip && void shareFile(clip.blob, `stack-drift-${outcome.score}.${clip.ext}`, runText(), myLink()).then((r) => tell(shareLabel(r)))}
+          onShareCard={() => card && void shareFile(card.blob, `stack-drift-${outcome.score}.jpg`, runText(), myLink()).then((r) => tell(shareLabel(r)))}
+          onChallenge={() => void shareLink(runText(), myLink()).then((r) => tell(shareLabel(r)))}
+        />
       )}
 
       {rotateBlock && (
-        <div className="rotate-overlay" role="dialog" aria-label="Telefonu yatay çevir">
+        <div className="rotate-overlay" role="dialog" aria-label={T('Telefonu yatay çevir', 'Turn your phone sideways')}>
           <div className="rotate-phone" aria-hidden="true">
             <RotateCw size={34} />
           </div>
-          <strong>TELEFONU YATAY ÇEVİR</strong>
-          <span>STACK DRIFT yatay ekranda oynanır.</span>
+          <strong>{T('TELEFONU YATAY ÇEVİR', 'TURN YOUR PHONE SIDEWAYS')}</strong>
           {fsSupported && (
-            <button type="button" className="btn-play rotate-btn" onClick={() => void enterImmersive()}>
-              <Maximize2 size={16} /> TAM EKRAN + YATAY
+            <button type="button" className="play is-small" onClick={() => void enterImmersive()}>
+              <Maximize2 size={16} /> {T('TAM EKRAN', 'FULLSCREEN')}
             </button>
           )}
         </div>
       )}
 
-      {settingsOpen && <SettingsModal settings={settings} onChange={updateSettings} onClose={() => setSettingsOpen(false)} inGame={hud.phase === 'playing'} />}
+      {modal === 'settings' && <SettingsModal settings={settings} onChange={updateSettings} onClose={() => setModal(null)} inGame={inGame} onRestart={retry} onQuit={toMenu} />}
     </div>
   );
 }

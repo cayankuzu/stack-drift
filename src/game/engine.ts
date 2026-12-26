@@ -1,7 +1,11 @@
 // STACK DRIFT engine — AAA-style renderer (PBR, IBL, real-time shadows, bloom, atmospheres)
 // wrapped around the arcade core: Carmageddon street chaos × Crazy Taxi checkpoints × GTA 1/2 wanted levels.
+import type { FaceKind } from '../face/faceAnim';
+import { num, T } from '../i18n';
+import type { DailyMod } from './challenge';
+import { buildHelicopter, buildPowerCrate, HeliRig, POWER_KINDS, POWER_SECONDS, powerColor, PowerKind, powerName } from './extras';
+import { ComboMeter, drivePoints, freshStats, nearMissPoints, RageMeter, RunStats, selfWreckPoints, stepBust } from './rules';
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
@@ -49,9 +53,9 @@ import {
   QualityPreset,
   ViolenceLevel,
 } from './settings';
+import { music } from './music';
 import { arcadeSound } from './sound';
-import { carThumbs } from './carThumbs';
-import { paintSkyCanvas, setFacadeBaseImages, setMaxAnisotropy, SkyKind, toTexture } from './textures';
+import { paintSkyCanvas, setFacadeBaseImages, setMaxAnisotropy, SKY_HAZE, SkyKind, toTexture } from './textures';
 import { buildPlayerCar, buildPoliceCar, buildTrafficCar, CarRig, sirenMats, VehicleKind, vehicleRadius } from './vehicles';
 import {
   BLOCK_SIZE,
@@ -83,29 +87,20 @@ export interface RadarBlip {
   /** World-space offset from the player (game units). */
   x: number;
   y: number;
-  kind: 'police' | 'swat' | 'checkpoint' | 'medkit';
+  kind: 'police' | 'swat' | 'checkpoint' | 'medkit' | 'power' | 'heli';
+}
+
+export type GamePhase = 'menu' | 'playing' | 'gameover';
+export type EndReason = 'wrecked' | 'busted' | 'time';
+
+export interface RunOptions {
+  /** Daily challenge: the run ends after this many seconds. */
+  timeLimit?: number;
+  mod?: DailyMod;
 }
 
 /** Things that happen to (or are done by) the driver; the HUD face reacts to each one. */
-export type FaceKind =
-  | 'kill'
-  | 'gore'
-  | 'massacre'
-  | 'kill-animal'
-  | 'hurt'
-  | 'crash'
-  | 'explosion'
-  | 'demolish'
-  | 'police-kill'
-  | 'wanted'
-  | 'escaped'
-  | 'reward'
-  | 'heal'
-  | 'smash'
-  | 'airtime'
-  | 'nitro'
-  | 'drift-fail'
-  | 'dead';
+export type { FaceKind };
 
 export interface FaceEvent {
   id: number;
@@ -201,6 +196,15 @@ export interface HudSnapshot {
   violence: ViolenceLevel;
   fps: number;
   effectiveScale: number;
+  comboProgress: number;
+  /** 0..1 rage meter; frenzy = seconds of rage mode left. */
+  rage: number;
+  frenzy: number;
+  /** 0..1 arrest meter. */
+  busted: number;
+  buffs: Array<{ kind: PowerKind; left: number; max: number }>;
+  timeLeft: number | null;
+  stats: RunStats;
 }
 
 export interface RunResult {
@@ -211,6 +215,8 @@ export interface RunResult {
   checkpoints: number;
   survivalSec: number;
   maxCombo: number;
+  reason: EndReason;
+  stats: RunStats;
 }
 
 export interface InputState {
@@ -295,6 +301,8 @@ interface ActivePolice {
   /** Has a clear view of the player right now (re-checked a few times a second). */
   sees: boolean;
   losT: number;
+  passSide?: number;
+  touchedAt?: number;
 }
 
 interface ActiveTrafficCar {
@@ -319,6 +327,9 @@ interface ActiveTrafficCar {
   radius: number;
   rig: CarRig;
   wheelSpin: number;
+  /** Signed distance along this car's axis last frame, for near-miss detection. */
+  passSide?: number;
+  touchedAt?: number;
 }
 
 interface FlyingCarPart {
@@ -378,10 +389,38 @@ interface ActiveLiving {
   trail?: number;
 }
 
+/**
+ * Streamed city blocks hold thousands of objects that never move, and walking them all to refresh
+ * matrices every frame cost ~10% of the main thread. Only blocks marked dirty and the few objects
+ * registered as moving (spinning coins, knocked-over props) are refreshed.
+ */
+class StaticCellGroup extends THREE.Group {
+  public dirty = true;
+  public readonly moving = new Set<THREE.Object3D>();
+
+  public override add(...objects: THREE.Object3D[]): this {
+    this.dirty = true;
+    return super.add(...objects);
+  }
+
+  public override updateMatrixWorld(force?: boolean) {
+    if (!this.visible) return;
+    if (this.dirty || force) {
+      super.updateMatrixWorld(true);
+      this.dirty = false;
+      return;
+    }
+    for (const o of this.moving) {
+      if (o.parent) o.updateMatrixWorld(true);
+      else this.moving.delete(o);
+    }
+  }
+}
+
 interface CellRuntime {
   key: string;
   cell: CityCell;
-  group: THREE.Group;
+  group: StaticCellGroup;
   midGroup: THREE.Group;
   clutterGroup: THREE.Group;
   detailLevel: 'horizon' | 'full';
@@ -449,26 +488,27 @@ interface AtmosDef {
   headlight: number;
 }
 
+const hazeOf = (k: SkyKind) => parseInt(SKY_HAZE[k].slice(1), 16);
 const ATMOS: Record<Atmosphere, AtmosDef> = {
   sunset: {
-    sky: 'sunset', night: 0.72, fog: 0x221218, fogNear: 560, fogFar: 1480,
-    hemiSky: 0x7c484c, hemiGround: 0x181014, hemi: 0.68, sun: 0xd96846, sunI: 2.0, sunDir: [-0.72, 0.36, 0.56],
-    env: 0.54, exposure: 0.96, bloom: 0.28, bloomThreshold: 1.12, wet: 0.45, rain: 0, headlight: 1.0,
+    sky: 'sunset', night: 0.6, fog: hazeOf('sunset'), fogNear: 420, fogFar: 1480,
+    hemiSky: 0xd59a9c, hemiGround: 0x5a3c3a, hemi: 1.25, sun: 0xffb27a, sunI: 4.2, sunDir: [-0.72, 0.42, 0.56],
+    env: 0.2, exposure: 1.12, bloom: 0.3, bloomThreshold: 1.1, wet: 0.35, rain: 0, headlight: 0.6,
   },
   neon: {
-    sky: 'night', night: 1, fog: 0x140d1b, fogNear: 480, fogFar: 1360,
-    hemiSky: 0x5c5b9e, hemiGround: 0x140c18, hemi: 0.6, sun: 0x8998db, sunI: 0.95, sunDir: [0.45, 0.8, -0.38],
-    env: 0.36, exposure: 1.05, bloom: 0.75, bloomThreshold: 0.88, wet: 0.55, rain: 0, headlight: 1,
+    sky: 'night', night: 1, fog: hazeOf('night'), fogNear: 380, fogFar: 1360,
+    hemiSky: 0x7f86d8, hemiGround: 0x2a2140, hemi: 0.85, sun: 0x9fb0ff, sunI: 1.05, sunDir: [0.45, 0.8, -0.38],
+    env: 0.11, exposure: 1.18, bloom: 0.7, bloomThreshold: 0.92, wet: 0.7, rain: 0, headlight: 1,
   },
   rain: {
-    sky: 'rain', night: 1, fog: 0x13181f, fogNear: 400, fogFar: 1220,
-    hemiSky: 0x4f5f75, hemiGround: 0x0c1016, hemi: 0.56, sun: 0x788cab, sunI: 0.62, sunDir: [0.3, 0.85, 0.42],
-    env: 0.38, exposure: 1.05, bloom: 0.82, bloomThreshold: 0.84, wet: 1, rain: 1, headlight: 1,
+    sky: 'rain', night: 0.9, fog: hazeOf('rain'), fogNear: 300, fogFar: 1220,
+    hemiSky: 0x9db2cc, hemiGround: 0x38424e, hemi: 0.98, sun: 0xb4c6e0, sunI: 1.1, sunDir: [0.3, 0.85, 0.42],
+    env: 0.17, exposure: 1.12, bloom: 0.7, bloomThreshold: 0.9, wet: 1, rain: 1, headlight: 0.9,
   },
   fog: {
-    sky: 'fog', night: 0.9, fog: 0x222428, fogNear: 220, fogFar: 860,
-    hemiSky: 0x6f757e, hemiGround: 0x16181c, hemi: 0.58, sun: 0x9aa2ae, sunI: 0.52, sunDir: [0.2, 0.9, 0.3],
-    env: 0.3, exposure: 1.0, bloom: 0.65, bloomThreshold: 0.86, wet: 0.55, rain: 0, headlight: 1,
+    sky: 'fog', night: 0.7, fog: hazeOf('fog'), fogNear: 70, fogFar: 780,
+    hemiSky: 0xc9cfca, hemiGround: 0x5c5f5a, hemi: 1.22, sun: 0xd8dcd2, sunI: 1.1, sunDir: [0.2, 0.9, 0.3],
+    env: 0.22, exposure: 1.02, bloom: 0.6, bloomThreshold: 0.95, wet: 0.45, rain: 0, headlight: 0.9,
   },
 };
 
@@ -706,9 +746,29 @@ export class StackDriftEngine {
   // Score & loop stats
   private score = 0;
   private runCoins = 0;
-  private combo = 1;
-  private maxCombo = 1;
-  private comboTimer = 0;
+  private readonly comboM = new ComboMeter();
+  private readonly rage = new RageMeter();
+  private stats: RunStats = freshStats();
+  private runOpts: RunOptions = {};
+  private bust = 0;
+  private copsNear = 0;
+  private buffs: Partial<Record<PowerKind, number>> = {};
+  private megaK = 1;
+  private powers: Array<{ x: number; y: number; kind: PowerKind; mesh: THREE.Group }> = [];
+  private powerTimer = 6;
+  private heli: { rig: HeliRig; x: number; y: number; z: number; spotX: number; spotY: number; orbit: number; leaving: boolean } | null = null;
+  private heliCooldown = 0;
+  private nearChain = 0;
+  private nearTimer = 0;
+  private airT = 0;
+  private stillT = 0;
+  private slowT = 0;
+  private slowK = 1;
+  private slowCooldown = 0;
+  private scoreFrac = 0;
+  private get combo(): number {
+    return this.comboM.level;
+  }
   private driftAccum = 0;
   private driftChain = 0;
   private driftGap = 0;
@@ -764,6 +824,7 @@ export class StackDriftEngine {
   private camPos = new THREE.Vector3(0, 60, 120);
   private camTarget = new THREE.Vector3(0, 0, 0);
   private chaseYaw = 0;
+  private camBoom = 1;
   private shakeTime = 0;
   private shakeMag = 0;
   private hitStopTimer = 0;
@@ -795,6 +856,8 @@ export class StackDriftEngine {
 
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', stencil: false });
     this.renderer.setPixelRatio(1);
+    // Reading back every program log stalls the first frame; errors only matter while developing
+    this.renderer.debug.checkShaderErrors = !!import.meta.env?.DEV;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.96;
@@ -846,24 +909,20 @@ export class StackDriftEngine {
     arcadeSound.setMuted(this.settings.muted);
     arcadeSound.setVolume(this.settings.volume);
     arcadeSound.setMix(this.settings.engineVolume, this.settings.sfxVolume, this.settings.screamVolume);
+    music.setVolume(this.settings.musicVolume);
+    music.setMood(this.settings.atmosphere);
     this.updateResolution();
 
     const finishLoading = () => {
       if (this.disposed) return;
       const pbr = realisticAssets.bundle.pbr;
       setFacadeBaseImages(pbr.brick.map?.image, pbr.concrete.map?.image, pbr.metal.map?.image);
-      try {
-        this.renderCarThumbnails();
-      } catch (err) {
-        console.warn('car thumbnails failed', err);
-      }
       this.rebuildWorld();
       this.applyAtmosphere();
-      // Pre-compile all WebGL shaders & upload textures BEFORE dismissing loading screen so zero models hitch/pop in!
       try {
-        this.renderer.compile(this.scene, this.camera);
-      } catch {
-        // ignore WebGL compile fallback
+        this.prewarm();
+      } catch (err) {
+        console.warn('prewarm failed', err);
       }
       this.onLoading?.(1, true);
     };
@@ -871,85 +930,46 @@ export class StackDriftEngine {
     realisticAssets.loadAll(this.renderer, (p) => this.onLoading?.(p, false)).then(finishLoading);
   }
 
-  /** Studio renders of the real 3D garage cars for the menu, garage and HUD previews. */
-  private renderCarThumbnails() {
-    const W = 360;
-    const H = 180;
-    const rt = new THREE.WebGLRenderTarget(W, H, { samples: 4 });
-    rt.texture.colorSpace = THREE.SRGBColorSpace;
-    const scene = new THREE.Scene();
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const room = new RoomEnvironment();
-    const studioEnv = pmrem.fromScene(room, 0.04);
-    scene.environment = studioEnv.texture;
-    scene.environmentIntensity = 1.0;
-    scene.add(new THREE.HemisphereLight(0xfff4ee, 0x2a1416, 1.6));
-    const key = new THREE.DirectionalLight(0xffffff, 2.6);
-    key.position.set(40, 60, 30);
-    const rim = new THREE.DirectionalLight(0xff5a4a, 1.4);
-    rim.position.set(-50, 20, -40);
-    scene.add(key, rim);
-    const cam = new THREE.PerspectiveCamera(28, W / H, 1, 1000);
-    const pixels = new Uint8Array(W * H * 4);
-    const canvas = document.createElement('canvas');
-    canvas.width = W;
-    canvas.height = H;
-    const ctx2d = canvas.getContext('2d');
-    if (!ctx2d) return;
-    const img = ctx2d.createImageData(W, H);
-    const prevClear = new THREE.Color();
-    this.renderer.getClearColor(prevClear);
-    const prevAlpha = this.renderer.getClearAlpha();
-    const box = new THREE.Box3();
-    const tmpBox = new THREE.Box3();
-    const c = new THREE.Vector3();
-    const size = new THREE.Vector3();
-    for (const car of CARS) {
-      const rig = buildPlayerCar(car);
-      rig.headlights.visible = false;
-      if (rig.underglow) rig.underglow.visible = false;
-      if (rig.hoodBlood) rig.hoodBlood.visible = false;
-      rig.root.traverse((o) => {
-        const m = o as THREE.Mesh;
-        if (m.isMesh && m.scale.x > 10 && m.position.y < 0.5) m.visible = false; // contact blob
-      });
-      scene.add(rig.root);
-      rig.root.updateMatrixWorld(true);
-      box.makeEmpty();
-      rig.root.traverseVisible((o) => {
-        const m = o as THREE.Mesh;
-        if (!m.isMesh || !m.geometry) return;
-        const mat = m.material as THREE.Material;
-        if (mat && (mat.transparent || (mat as THREE.MeshBasicMaterial).blending === THREE.AdditiveBlending)) return;
-        if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
-        tmpBox.copy(m.geometry.boundingBox!).applyMatrix4(m.matrixWorld);
-        box.union(tmpBox);
-      });
-      if (box.isEmpty()) box.setFromObject(rig.root, true);
-      box.getCenter(c);
-      box.getSize(size);
-      const dist = Math.max(size.x, size.z) * 1.2 + size.y * 0.6;
-      cam.position.set(c.x + dist * 0.62, c.y + dist * 0.3, c.z + dist * 0.78);
-      cam.lookAt(c.x, c.y - size.y * 0.08, c.z);
-      this.renderer.setRenderTarget(rt);
-      this.renderer.setClearColor(0x000000, 0);
-      this.renderer.clear();
-      this.renderer.render(scene, cam);
-      this.renderer.readRenderTargetPixels(rt, 0, 0, W, H, pixels);
-      for (let y = 0; y < H; y++) {
-        const src = (H - 1 - y) * W * 4;
-        img.data.set(pixels.subarray(src, src + W * 4), y * W * 4);
+  /**
+   * Draws one hidden frame containing everything that normally appears for the first time mid-run
+   * (police, explosions, gore, decals), so shader compilation happens behind the loading bar.
+   */
+  private prewarm() {
+    arcadeSound.prepare();
+    const x = this.px;
+    const y = this.py;
+    const h = this.pGround;
+    const extras = new THREE.Group();
+    for (const kind of ['police', 'police', 'swat'] as const) extras.add(buildPoliceCar(kind).root);
+    for (const [kind] of TRAFFIC_KINDS) extras.add(buildTrafficCar(kind, TRAFFIC_COLORS[0]).root);
+    for (const kind of POWER_KINDS) extras.add(buildPowerCrate(kind));
+    extras.add(buildHelicopter().root);
+    extras.position.set(x + 60, h, y);
+    this.scene.add(extras);
+    this.fx.explosion(x + 40, y, h + 4, true);
+    for (const k of ['blood', 'water', 'dust', 'star', 'nitro', 'leaf'] as const) this.fx.sprite(k, x + 40, y, h + 5, 0, 0, 0, 4, 1, 0xffffff);
+    this.fx.decal('splat', x + 40, y, 8, 8, 0, 0x5a0507);
+    this.fx.decal('skid', x + 40, y, 3, 8, 0, 0x0a0b0d);
+    this.shedCarParts(x + 40, y, 0, 0, 0x661a1d, 5);
+    this.gore.spillOrgans(x + 40, y, h + 6, 0, 0, 6, 20);
+    this.gore.addPool(x + 40, y, 12, 1);
+    this.fx.update(0.016);
+    this.updateGore(0.016);
+    const culled: THREE.Object3D[] = [];
+    this.scene.traverse((o) => {
+      if (o.frustumCulled && (extras === o.parent || o.parent === this.entityGroup)) {
+        o.frustumCulled = false;
+        culled.push(o);
       }
-      ctx2d.putImageData(img, 0, 0);
-      carThumbs[car.id] = canvas.toDataURL('image/png');
-      scene.remove(rig.root);
-    }
-    this.renderer.setRenderTarget(null);
-    this.renderer.setClearColor(prevClear, prevAlpha);
-    rt.dispose();
-    studioEnv.dispose();
-    pmrem.dispose();
-    room.dispose();
+    });
+    this.renderer.compile(this.scene, this.camera);
+    this.renderer.render(this.scene, this.camera);
+    for (const o of culled) o.frustumCulled = true;
+    this.scene.remove(extras);
+    for (const cp of this.carParts) this.entityGroup.remove(cp.mesh);
+    this.carParts = [];
+    this.fx.clear();
+    this.gore.clear();
   }
 
   // ───────────────────────────── Settings / quality ─────────────────────────────
@@ -982,6 +1002,8 @@ export class StackDriftEngine {
     if (prev.engineVolume !== next.engineVolume || prev.sfxVolume !== next.sfxVolume || prev.screamVolume !== next.screamVolume) {
       arcadeSound.setMix(next.engineVolume, next.sfxVolume, next.screamVolume);
     }
+    if (prev.musicVolume !== next.musicVolume) music.setVolume(next.musicVolume);
+    if (prev.atmosphere !== next.atmosphere) music.setMood(next.atmosphere);
     if (prev.qualityPreset !== next.qualityPreset) {
       this.dynScale = 1.0;
       this.autoBloomOff = false;
@@ -1075,7 +1097,7 @@ export class StackDriftEngine {
     this.scene.environmentIntensity = a.env * p.envMapIntensity;
     this.hemi.color.setHex(a.hemiSky);
     this.hemi.groundColor.setHex(a.hemiGround);
-    this.hemi.userData.base = a.hemi + (hasEnv ? 0 : 0.45);
+    this.hemi.userData.base = a.hemi * (hasEnv ? 1 : 1.9);
     this.hemi.intensity = this.hemi.userData.base;
     this.sun.color.setHex(a.sun);
     this.sun.intensity = a.sunI;
@@ -1181,10 +1203,11 @@ export class StackDriftEngine {
   private speak(category: DriverLineCategory, urgent = false) {
     const nowSec = typeof performance !== 'undefined' ? performance.now() / 1000 : this.elapsed;
     const minGap = urgent ? 1.6 : 3.2;
-    if (nowSec - this.lastCaptionAt < minGap) return;
+    // Last words are never swallowed by the line before them
+    if (category !== 'dead' && category !== 'busted' && nowSec - this.lastCaptionAt < minGap) return;
     this.lastCaptionAt = nowSec;
     this.cruiseLineTimer = 9.0 + Math.random() * 6.0;
-    const res = pickDriverLine(this.selectedDriverId, category);
+    const res = pickDriverLine(this.selectedDriverId, category, { kills: this.splats, police: this.wreckedPolice, speedKmh: (Math.hypot(this.pvx, this.pvy) / UNITS_PER_M) * 3.6 });
     this.speechCounter++;
     this.driverSpeech = { id: this.speechCounter, text: res.text, duration: res.duration };
   }
@@ -1198,6 +1221,8 @@ export class StackDriftEngine {
     return Math.max(-0.85, Math.min(0.85, (dx * rightX + dy * rightY) / d));
   }
 
+  private shadowProxyGeos: THREE.BoxGeometry[] | null = null;
+
   private rebuildPlayerCar() {
     if (this.playerRig) this.entityGroup.remove(this.playerRig.root);
     const rig = buildPlayerCar(this.selectedCar);
@@ -1207,11 +1232,9 @@ export class StackDriftEngine {
       rig.body.traverse((o) => {
         if ((o as THREE.Mesh).isMesh) o.castShadow = false;
       });
-      const proxyGeo = new THREE.BoxGeometry(26, 3.6, 11.2).translate(0, 2.4, 0);
-      const cabin = new THREE.BoxGeometry(11, 2.6, 8.6).translate(-1.5, 5.4, 0);
       const proxy = new THREE.Group();
       const mat = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
-      for (const g of [proxyGeo, cabin]) {
+      for (const g of (this.shadowProxyGeos ??= [new THREE.BoxGeometry(26, 3.6, 11.2).translate(0, 2.4, 0), new THREE.BoxGeometry(11, 2.6, 8.6).translate(-1.5, 5.4, 0)])) {
         const m = new THREE.Mesh(g, mat);
         m.castShadow = true;
         m.receiveShadow = false;
@@ -1233,7 +1256,7 @@ export class StackDriftEngine {
       this.nitroActive = true;
       this.nitroBurst = 1.6;
       arcadeSound.playNitro();
-      this.pushEvent('NİTRO PATLAMASI!', 'cyan');
+      this.pushEvent(T('NİTRO!', 'NITRO!'), 'cyan');
       this.face('nitro');
       this.speak('nitro');
       this.addShake(0.22, 3.5);
@@ -1267,6 +1290,7 @@ export class StackDriftEngine {
     this.collapses = [];
     for (const sh of this.shards) this.entityGroup.remove(sh.mesh);
     this.shards = [];
+    this.clearExtras();
     this.fx.clear();
   }
 
@@ -1284,7 +1308,7 @@ export class StackDriftEngine {
     this.snapCameraImmediate();
   }
 
-  public startRun(spec: CarSpec) {
+  public startRun(spec: CarSpec, opts: RunOptions = {}) {
     arcadeSound.unlock();
     this.selectedCar = spec;
     this.phase = 'playing';
@@ -1307,8 +1331,8 @@ export class StackDriftEngine {
     this.pz = 0;
     this.pvz = 0;
     this.pGround = groundHeightAt(this.px, this.py);
-    this.hp = spec.maxHp;
-    this.maxHp = spec.maxHp;
+    this.maxHp = opts.mod === 'glass' ? Math.round(spec.maxHp / 2) : spec.maxHp;
+    this.hp = this.maxHp;
     this.nitro = 65;
     this.nitroActive = false;
     this.invulnTimer = 1.2;
@@ -1325,9 +1349,15 @@ export class StackDriftEngine {
 
     this.score = 0;
     this.runCoins = 0;
-    this.combo = 1;
-    this.maxCombo = 1;
-    this.comboTimer = 0;
+    this.comboM.reset();
+    this.rage.reset();
+    this.stats = freshStats();
+    this.runOpts = opts;
+    this.bust = this.copsNear = this.nearChain = this.nearTimer = this.airT = this.stillT = this.slowT = this.slowCooldown = this.scoreFrac = 0;
+    this.buffs = opts.mod === 'giant' ? { mega: 25 } : {};
+    this.megaK = 1;
+    this.powerTimer = 5;
+    this.heliCooldown = 0;
     this.driftAccum = 0;
     this.driftChain = 0;
     this.driftGap = 0;
@@ -1354,6 +1384,7 @@ export class StackDriftEngine {
     }
     this.placeNextCheckpoint(true);
     this.snapCameraImmediate();
+    if (opts.mod === 'manhunt') this.crime(StackDriftEngine.STAR_HEAT[3], true);
     arcadeSound.setHorrorAmbience(1);
     this.speak('start', true);
     this.emitHud();
@@ -1376,6 +1407,7 @@ export class StackDriftEngine {
     if (this.worldReady) {
       for (const p of this.police) this.entityGroup.remove(p.rig.root);
       this.police = [];
+      this.clearExtras();
       this.rebuildPlayerCar();
       this.streamChunks();
     }
@@ -1387,11 +1419,17 @@ export class StackDriftEngine {
     this.emitHud();
   }
 
+  public onFrame: ((canvas: HTMLCanvasElement) => void) | null = null;
+
   public startLoop() {
     this.lastTime = performance.now();
     const tick = (now: number) => {
       const rawDt = Math.max(0.001, (now - this.lastTime) / 1000);
-      const dt = Math.min(0.05, rawDt);
+      let dt = Math.min(0.05, rawDt);
+      if (this.slowT > 0 && !this.paused) {
+        this.slowT -= rawDt;
+        dt *= this.slowK;
+      }
       this.lastTime = now;
 
       // Rolling FPS telemetry + automatic cross-device web performance scaler
@@ -1434,6 +1472,8 @@ export class StackDriftEngine {
       } else {
         this.renderer.render(this.scene, this.camera);
       }
+      // The drawing buffer is only valid until the end of this task: recorder and highlight copy it here
+      this.onFrame?.(this.renderer.domElement);
       this.rafId = requestAnimationFrame(tick);
     };
     this.rafId = requestAnimationFrame(tick);
@@ -1453,7 +1493,7 @@ export class StackDriftEngine {
   /** Tell the HUD face what just happened; a stronger reaction is not overridden by a weaker one in the same frame. */
   private face(kind: FaceKind, power = 1) {
     const rank: Record<FaceKind, number> = {
-      dead: 9, massacre: 8, demolish: 8, crash: 7, gore: 7, explosion: 6, kill: 6, 'police-kill': 6, hurt: 5, 'kill-animal': 5,
+      dead: 12, busted: 12, frenzy: 11, helicopter: 6, 'near-miss': 4, massacre: 8, demolish: 8, crash: 7, gore: 7, explosion: 6, kill: 6, 'police-kill': 6, hurt: 5, 'kill-animal': 5,
       wanted: 4, 'drift-fail': 4, escaped: 3, airtime: 3, nitro: 3, heal: 2, reward: 2, smash: 2,
     };
     const cur = this.faceEvent;
@@ -1463,9 +1503,25 @@ export class StackDriftEngine {
     this.faceEvent = { id: this.faceCounter, kind, power: Math.max(0, Math.min(1, power)) };
   }
 
-  private pushEvent(text: string, tone: HudEventCallout['tone']) {
-    this.eventCounter++;
-    this.lastEvent = { id: this.eventCounter, text, tone };
+  /** Minor events never cover a headline that is still being read. */
+  private pushEvent(text: string, tone: HudEventCallout['tone'], minor = false) {
+    if (minor && this.elapsed < this.headlineUntil) return;
+    if (!minor) this.headlineUntil = this.elapsed + 1.1;
+    this.lastEvent = { id: ++this.eventCounter, text, tone };
+  }
+
+  private headlineUntil = 0;
+  private killCall = { id: -1, n: 0, pts: 0, at: -9 };
+  /** A crowd becomes one growing headline instead of twenty flickering ones. */
+  private pushKill(one: string, pts: number) {
+    const k = this.killCall;
+    const same = this.elapsed - k.at < 0.9 && this.lastEvent?.id === k.id;
+    if (!same && this.elapsed < this.headlineUntil) return;
+    this.killCall = { id: same ? k.id : ++this.eventCounter, n: same ? k.n + 1 : 1, pts: (same ? k.pts : 0) + pts, at: this.elapsed };
+    const { n, id, pts: sum } = this.killCall;
+    const clean = this.settings.violence === 'clean';
+    const text = n < 2 ? one : n >= 8 ? `${T('KATLİAM!', 'MASSACRE!')} ${n} ${T('KİŞİ', 'PEOPLE')}` : clean ? T(`${n} KİŞİ DEVRİLDİ!`, `${n} BOWLED OVER!`) : T(`${n} KİŞİ EZİLDİ!`, `${n} CRUSHED!`);
+    this.lastEvent = { id, text: `${text} +${num(sum)}`, tone: 'red' };
   }
 
   private addShake(duration: number, magnitude: number) {
@@ -1488,10 +1544,37 @@ export class StackDriftEngine {
     obj.rotation.x = Math.atan(slopeAcross);
   }
 
-  private bumpCombo(timer = 3.2) {
-    this.combo = Math.min(12, this.combo + 1);
-    this.maxCombo = Math.max(this.maxCombo, this.combo);
-    this.comboTimer = timer;
+  /** weight: how much of a combo level this action is worth. */
+  private bumpCombo(weight = 1, hold = 3.2) {
+    this.comboM.add(weight, hold);
+  }
+
+  /** Every point goes through here so rage mode and boosters apply everywhere. Returns what was actually added. */
+  private addScore(points: number): number {
+    const mul = (this.rage.frenzy > 0 ? 2 : 1) * (this.buffs.x2 ? 2 : 1) * (this.runOpts.mod === 'glass' ? 2 : 1);
+    const v = Math.round(points * mul);
+    this.score += v;
+    return v;
+  }
+
+  private addRage(x: number) {
+    if (this.phase !== 'playing') return;
+    if (!this.rage.add(x * (this.runOpts.mod === 'rage' ? 2 : 1))) return;
+    this.stats.frenzies++;
+    this.nitro = 100;
+    this.slowMo(0.55, 0.3, true);
+    this.pushEvent(T('ÖFKE MODU! HASAR YOK · PUAN ×2', 'RAGE MODE! NO DAMAGE · SCORE ×2'), 'red');
+    this.face('frenzy');
+    this.speak('frenzy', true);
+    this.addShake(0.5, 7);
+    arcadeSound.playRage();
+  }
+
+  private slowMo(seconds: number, k: number, force = false) {
+    if (!force && this.slowCooldown > 0) return;
+    this.slowT = seconds;
+    this.slowK = k;
+    this.slowCooldown = 7;
   }
 
   private flash(x: number, y: number, h: number, power: number) {
@@ -1530,7 +1613,8 @@ export class StackDriftEngine {
 
   // ───────────────────────────── Traffic (Bustling Dense Multi-Lane City Traffic!) ─────────────────────────────
   private targetTrafficCount(): number {
-    return this.settings.qualityPreset === 'low' ? 42 : this.settings.qualityPreset === 'medium' ? 54 : 66;
+    const base = this.settings.qualityPreset === 'low' ? 42 : this.settings.qualityPreset === 'medium' ? 54 : 66;
+    return this.phase === 'playing' && this.runOpts.mod === 'crowded' ? Math.round(base * 1.4) : base;
   }
 
   private spawnInitialTraffic() {
@@ -1658,6 +1742,8 @@ export class StackDriftEngine {
       const rig = car.rig;
       rig.root.position.set(car.x, getTerrainHeight(car.x, car.y), car.y);
       this.alignToTerrain(rig.root, car.x, car.y, car.angle);
+      // Menu: the road the showcased car stands on stays empty, otherwise traffic drives through it and the camera
+      rig.root.visible = this.phase !== 'menu' || Math.abs(car.axis === 'x' ? this.py - car.y : this.px - car.x) > 75;
       const fwd = car.vx * Math.cos(car.angle) + car.vy * Math.sin(car.angle);
       car.wheelSpin += (fwd * dt) / 2.6;
       for (const w of rig.wheels) w.spin.rotation[w.axis] = w.dir * car.wheelSpin;
@@ -1674,8 +1760,10 @@ export class StackDriftEngine {
         continue;
       }
 
+      if (collide && dist < 80) this.checkNearMiss(car, car.kind);
       if (collide && this.pz < 6 && dist < 60) {
         const hit = this.collidePlayerWithVehicle(car, car.kind, car.spin);
+        if (hit) car.touchedAt = this.elapsed;
         if (hit && hit.closing > 8) {
           // The AI driver loses it for a moment instead of bulldozing through the player.
           car.cur = 0;
@@ -1683,12 +1771,13 @@ export class StackDriftEngine {
           car.smashedTimer = Math.max(car.smashedTimer, 0.5 + Math.min(2.2, hit.dvB / 90));
           const c = hit.contact;
           if (hit.closing > 45) {
-            const mult = (this.selectedCar.heavy ? 1.55 : 1.0) * (this.selectedCar.hasSpikes ? 1.35 : 1.0) * (this.nitroActive ? 1.65 : 1.0);
+            const mult = (this.selectedCar.heavy ? 1.55 : 1.0) * (this.selectedCar.hasSpikes ? 1.35 : 1.0) * (this.nitroActive ? 1.65 : 1.0) * (this.megaK > 1.3 ? 3 : 1);
             const carDmg = Math.round(hit.closing * 0.68 * mult);
             car.hp -= carDmg;
             car.damaged = true;
             this.crime(hit.closing > 140 ? 14 : 6);
-            this.bumpCombo();
+            this.bumpCombo(0.45);
+            this.addRage(0.02);
             this.addShake(Math.min(0.28, 0.07 + hit.dvA * 0.0014), Math.min(6.2, 1.6 + hit.dvA * 0.022));
             this.kerbJolt = Math.min(1, this.kerbJolt + Math.min(0.85, hit.dvA * 0.006));
             const dmg = this.ownCrashDamage(hit.dvA, hit.fault, false);
@@ -1698,27 +1787,29 @@ export class StackDriftEngine {
             }
             if (car.hp <= 0 || hit.closing > 185) {
               // TOTAL VEHICLE SHATTER — car blows apart into flying panels, doors, hood, engine & detached bouncing wheels!
-              const pts = Math.round((260 + hit.closing * 0.7) * this.combo);
-              this.score += pts;
+              let pts = Math.round((260 + hit.closing * 0.7) * this.combo);
+              pts = this.addScore(pts);
               this.nitro = Math.min(100, this.nitro + 16);
+              this.stats.cars++;
+              this.addRage(0.05);
               this.shatterCar(car.x, car.y, car.vx + this.pvx * 0.35, car.vy + this.pvy * 0.35, car.color, car.kind, true);
               this.entityGroup.remove(car.rig.root);
               this.traffic.splice(i, 1);
               this.spawnOneTrafficCar(false);
-              this.pushEvent(`ARAÇ PARÇALANDI! +${pts}`, 'gold');
+              this.pushEvent(`${T('ARAÇ PARÇALANDI!', 'CAR DESTROYED!')} +${num(pts)}`, 'gold', true);
               this.face('smash', 0.9);
               this.addHitStop(0.028);
               continue;
             } else {
               // STAGE 1 BREAK-APART: doors, bumpers, hood & a wheel rip off and fly across the street!
-              const pts = Math.round((75 + hit.closing * 0.55) * this.combo);
-              this.score += pts;
+              let pts = Math.round((75 + hit.closing * 0.55) * this.combo);
+              pts = this.addScore(pts);
               arcadeSound.playCrash(hit.closing > 110);
               arcadeSound.playGlass();
               this.fx.sparks(c.cx, c.cy, 5, Math.min(28, hit.closing * 0.1));
               this.fx.sprite('glow', c.cx, c.cy, 6, 0, 0, 0, 30, 0.18, 0xffd8a0);
               this.shedCarParts(c.cx, c.cy, car.vx + c.nx * 65, car.vy + c.ny * 65, car.color, hit.closing > 100 ? 4 : 2);
-              if (hit.closing > 105) this.pushEvent(`ARAÇ DAĞILDI! +${pts}`, 'gold');
+              if (hit.closing > 105) this.pushEvent(`${T('ARAÇ DAĞILDI!', 'CAR SMASHED!')} +${num(pts)}`, 'gold', true);
             }
           } else if (hit.closing > 12) {
             this.fx.sparks(c.cx, c.cy, 4, 4);
@@ -1829,7 +1920,7 @@ export class StackDriftEngine {
 
   private mountCell(cx: number, cy: number, key: string, full: boolean): CellRuntime {
     const cell = generateCityCell(cx, cy);
-    const group = new THREE.Group();
+    const group = new StaticCellGroup();
     group.add(buildDistrictGroundBlock(cell.district, cx, cy));
 
     const buildingMeshes = new Map<string, THREE.Group>();
@@ -2038,7 +2129,10 @@ export class StackDriftEngine {
       m.position.y = groundHeightAt(mk.x, mk.y);
       group.add(m);
       rt.medkitMeshes.set(mk.id, m);
+      group.moving.add(m);
     }
+    for (const m of rt.coinMeshes.values()) group.moving.add(m);
+    group.dirty = true;
   }
 
   private spawnLivingForCell(rt: CellRuntime) {
@@ -2106,7 +2200,7 @@ export class StackDriftEngine {
 
     for (let i = this.police.length - 1; i >= 0; i--) {
       const cop = this.police[i];
-      if (Math.hypot(cop.x - brX, cop.y - brY) < 120) this.wreckPoliceAtIndex(i, 'PATLAMA ZİNCİRİ! +450');
+      if (Math.hypot(cop.x - brX, cop.y - brY) < 120) this.wreckPoliceAtIndex(i, T('PATLAMA ZİNCİRİ! +450', 'CHAIN EXPLOSION! +450'));
     }
     for (const lv of this.living) {
       if (lv.alive && Math.hypot(lv.x - brX, lv.y - brY) < 95) this.hitLiving(lv, false, brX, brY, 260);
@@ -2208,26 +2302,28 @@ export class StackDriftEngine {
     const blastR = Math.max(b.halfW, b.halfH) + 75;
     for (let i = this.police.length - 1; i >= 0; i--) {
       if (Math.hypot(this.police[i].x - b.x, this.police[i].y - b.y) < blastR) {
-        this.wreckPoliceAtIndex(i, 'ENKAZ ALTINDA POLİS! +450');
+        this.wreckPoliceAtIndex(i, T('POLİS ENKAZ ALTINDA!', 'COP BURIED IN RUBBLE!'));
       }
     }
     for (const lv of this.living) {
       if (lv.alive && Math.hypot(lv.x - b.x, lv.y - b.y) < blastR) this.hitLiving(lv, false, b.x, b.y, 240);
     }
     const basePts = b.isContainer || b.isBarn || b.isSilo ? 500 : b.isGasStation ? 900 : 1000;
-    const pts = basePts * this.combo;
-    this.score += pts;
+    let pts = basePts * this.combo;
+    pts = this.addScore(pts);
     this.nitro = Math.min(100, this.nitro + 25);
-    this.bumpCombo(3.8);
+    this.bumpCombo(1.6, 3.8);
+    this.addRage(0.2);
+    this.stats.buildings++;
     const msg = b.isContainer
-      ? `KONTEYNER PARÇALANDI! +${pts}`
+      ? `${T('KONTEYNER PARÇALANDI!', 'CONTAINER CRUSHED!')} +${num(pts)}`
       : b.isBarn
-        ? `AHIR YIKILDI! +${pts}`
+        ? `${T('AHIR YIKILDI!', 'BARN FLATTENED!')} +${num(pts)}`
         : b.isSilo
-          ? `SİLO PATLADI! +${pts}`
+          ? `${T('SİLO PATLADI!', 'SILO EXPLODED!')} +${num(pts)}`
           : b.isGasStation
-            ? `BENZİNLİK UÇTU! +${pts}`
-            : `BİNA PARÇALANDI! +${pts}`;
+            ? `${T('BENZİNLİK UÇTU!', 'GAS STATION GONE!')} +${num(pts)}`
+            : `${T('BİNA PARÇALANDI!', 'BUILDING DEMOLISHED!')} +${num(pts)}`;
     this.pushEvent(msg, 'gold');
   }
 
@@ -2351,6 +2447,10 @@ export class StackDriftEngine {
         }
         s.mesh.position.set(s.x, s.z, s.y);
       }
+      // A slab tumbling between the lens and the car would hide the whole road
+      const cp = this.camera.position;
+      const clear = s.half + 24;
+      s.mesh.visible = (s.x - cp.x) ** 2 + (s.z - cp.y) ** 2 + (s.y - cp.z) ** 2 > clear * clear;
       // Debris lingers, then sinks into the rubble pile.
       if (s.age > 11) {
         s.mesh.position.y -= dt * 6;
@@ -2744,21 +2844,30 @@ export class StackDriftEngine {
     }
   }
 
-  private wreckPoliceAtIndex(i: number, label = 'POLİS PATLADI! +350') {
+  /** self: the cruiser destroyed itself (wall, pile-up) without the player's help. */
+  private wreckPoliceAtIndex(i: number, label: string, self = false) {
     const cop = this.police[i];
     const col = cop.kind === 'swat' ? 0x1e293b : 0xf1f5f9;
     this.shatterCar(cop.x, cop.y, cop.vx + this.pvx * 0.3, cop.vy + this.pvy * 0.3, col, cop.kind, true);
     this.entityGroup.remove(cop.rig.root);
     this.police.splice(i, 1);
+    if (this.phase !== 'playing') return;
+    if (self) {
+      const pts = selfWreckPoints((Math.hypot(this.pvx, this.pvy) / UNITS_PER_M) * 3.6, Math.hypot(cop.x - this.px, cop.y - this.py));
+      if (pts) this.pushEvent(`${label} +${num(this.addScore(pts))}`, 'cyan');
+      return;
+    }
     this.wreckedPolice++;
     this.face('police-kill');
     this.speak('police_kill', true);
     this.crime(95);
-    this.score += 350 * this.combo;
+    const pts = this.addScore(350 * this.combo);
     this.nitro = Math.min(100, this.nitro + 24);
-    this.bumpCombo();
+    this.bumpCombo(1);
+    this.addRage(0.16);
     this.addHitStop(0.036);
-    this.pushEvent(label, 'gold');
+    this.slowMo(0.32, 0.35);
+    this.pushEvent(`${label} +${num(pts)}`, 'gold');
     this.addShake(0.32, 7.5);
   }
 
@@ -2840,23 +2949,25 @@ export class StackDriftEngine {
         window.setTimeout(() => arcadeSound.playPanicShout(w.gender, this.panFor(w.x, w.y)), 160 + Math.random() * 380);
       }
     }
-    this.bumpCombo();
+    this.bumpCombo(0.4);
+    this.addRage(0.035);
     this.nitro = Math.min(100, this.nitro + 10);
     if (this.selectedCar.style === 'ambulance') this.hp = Math.min(this.maxHp, this.hp + 2);
-    const pts = 180 * this.combo;
-    this.score += pts;
+    let pts = 180 * this.combo;
+    pts = this.addScore(pts);
     if (fromCar) {
       const gory = (lv.dead as string) === 'shredded' || (lv.severed?.size ?? 0) > 0;
-      this.face(this.combo >= 5 ? 'massacre' : gory ? 'gore' : 'kill', 1);
-      this.speak(this.combo >= 4 ? 'multi_kill' : 'kill', this.combo >= 4);
+      this.face(this.killsRecent >= 3 && this.elapsed - this.lastKillAt < 2.2 ? 'massacre' : gory ? 'gore' : 'kill', 1);
+      this.killsRecent = this.elapsed - this.lastKillAt < 2.2 ? this.killsRecent + 1 : 1;
+      this.lastKillAt = this.elapsed;
+      const many = this.killsRecent >= 4;
+      this.speak(many ? 'multi_kill' : lv.crawl > 0 ? 'crawler' : gory ? 'gore' : 'kill', many);
       if (gory || this.combo >= 5) {
         this.addHitStop(this.combo >= 5 ? 0.032 : 0.02);
       }
     }
-    if (this.combo >= 5) this.pushEvent(`KATLİAM ×${this.combo}! +${pts}`, 'red');
-    else if ((lv.dead as string) === 'shredded') this.pushEvent(`PARÇALANDI! +${pts}`, 'red');
-    else if (lv.severed && lv.severed.size > 0) this.pushEvent(`UZUV KOPTU! +${pts}`, 'red');
-    else this.pushEvent(v === 'clean' ? `ÇARPTI! +${pts}` : `EZİLDİ! +${pts}`, 'red');
+    const torn = (lv.dead as string) === 'shredded';
+    this.pushKill(torn ? T('PARÇALANDI!', 'TORN APART!') : (lv.severed?.size ?? 0) > 0 ? T('UZUV KOPTU!', 'LIMB TORN OFF!') : v === 'clean' ? T('ÇARPTI!', 'BUMPED!') : T('EZİLDİ!', 'CRUSHED!'), pts);
     this.addShake(0.18, 4.2);
   }
 
@@ -3010,8 +3121,9 @@ export class StackDriftEngine {
 
     if (this.phase !== 'playing') {
       // Burning wreck after game over
-      if (Math.random() < dt * 30) this.fx.sprite('fire', this.px + (Math.random() - 0.5) * 8, this.py + (Math.random() - 0.5) * 8, this.pGround + 6, 0, 0, 30, 10 + Math.random() * 6, 0.7, 0xff8a2a, -20);
-      if (Math.random() < dt * 14) this.fx.sprite('smoke', this.px, this.py, this.pGround + 12, (Math.random() - 0.5) * 12, (Math.random() - 0.5) * 12, 35, 16, 2.6, 0x1c1c1e, -4);
+      const burn = this.endReason === 'wrecked';
+      if (burn && Math.random() < dt * 30) this.fx.sprite('fire', this.px + (Math.random() - 0.5) * 8, this.py + (Math.random() - 0.5) * 8, this.pGround + 6, 0, 0, 30, 10 + Math.random() * 6, 0.7, 0xff8a2a, -20);
+      if (burn && Math.random() < dt * 14) this.fx.sprite('smoke', this.px, this.py, this.pGround + 12, (Math.random() - 0.5) * 12, (Math.random() - 0.5) * 12, 35, 16, 2.6, 0x1c1c1e, -4);
       this.menuOrbit += dt * 0.2;
       this.updateLiving(dt, false);
       this.updateTraffic(dt, false);
@@ -3028,11 +3140,11 @@ export class StackDriftEngine {
       this.survivalSec += dt;
       const mins = Math.floor(this.survivalSec / 60);
       if (mins > before) {
-        const bonus = 1000 * mins;
-        this.score += bonus;
+        let bonus = 1000 * mins;
+        bonus = this.addScore(bonus);
         this.nitro = Math.min(100, this.nitro + 25);
         arcadeSound.playCoin(3);
-        this.pushEvent(`${mins} DAKİKA HAYATTA! +${bonus.toLocaleString('tr-TR')}`, 'gold');
+        this.pushEvent(`${mins} ${T('DAKİKA HAYATTA!', 'MIN SURVIVED!')} +${num(bonus)}`, 'gold');
         this.face('reward');
       }
     }
@@ -3100,7 +3212,7 @@ export class StackDriftEngine {
     cs.vx = this.pvx;
     cs.vy = this.pvy;
     cs.angle = this.pAngle;
-    const wet = this.settings.atmosphere === 'rain' ? 0.78 : this.settings.atmosphere === 'fog' ? 0.94 : 1;
+    const wet = this.runOpts.mod === 'ice' ? 0.55 : this.settings.atmosphere === 'rain' ? 0.78 : this.settings.atmosphere === 'fog' ? 0.94 : 1;
     const offRoad = groundHeightAt(this.px, this.py) > 0.5 ? 0.92 : 1;
     const bloodSlick = this.bloodTireTimer > 0 ? 0.92 : 1;
     const report = stepCar(
@@ -3186,7 +3298,7 @@ export class StackDriftEngine {
       // Drift chain: points grow with angle × speed; banked when the slide ends cleanly
       this.driftAccum += dt;
       this.driftGap = 0;
-      this.comboTimer = Math.max(this.comboTimer, 2.6);
+      if (this.comboM.level > 1) this.comboM.timer = Math.max(this.comboM.timer, 2.6);
       this.driftChain += dt * Math.min(55, driftDeg) * (report.speedMs * 3.6) * 0.06;
       this.nitro = Math.min(100, this.nitro + dt * 16 * this.selectedCar.nitroRate);
     } else if (this.driftChain > 0) {
@@ -3216,7 +3328,7 @@ export class StackDriftEngine {
     if (this.nitroActive) {
       const back = (this.playerRig?.length ?? 26) * 0.5;
       for (const s of [-2.6, 2.6]) {
-        this.fx.sprite('nitro', this.px - fx * back + rx * s, this.py - fy * back + ry * s, this.pGround + this.pz + 3, -fx * 120 + (Math.random() - 0.5) * 20, -fy * 120 + (Math.random() - 0.5) * 20, 4, 5 + Math.random() * 3, 0.16, Math.random() > 0.4 ? 0x3ab8ff : 0xb8e6ff);
+        this.fx.sprite('nitro', this.px - fx * back + rx * s, this.py - fy * back + ry * s, this.pGround + this.pz + 3, this.pvx * 0.82 - fx * 40 + (Math.random() - 0.5) * 12, this.pvy * 0.82 - fy * 40 + (Math.random() - 0.5) * 12, 2, 2 + Math.random() * 1.3, 0.1, Math.random() > 0.4 ? 0x1f7fd0 : 0x7fb4d8);
       }
     }
 
@@ -3233,27 +3345,20 @@ export class StackDriftEngine {
       if (hpRatio < 0.3) this.fx.sprite('fire', hx, hy, hh - 1, (Math.random() - 0.5) * 10 - this.pvx * 0.1, (Math.random() - 0.5) * 10 - this.pvy * 0.1, 22, 6 + Math.random() * 4, 0.35, 0xff8a2a, -20);
     }
 
-    if (this.comboTimer > 0) {
-      this.comboTimer -= dt;
-      if (this.comboTimer <= 0) {
-        this.combo = 1;
-        this.driftAccum = 0;
-      }
-    }
-
-    this.score += Math.round(dt * 14);
+    if (this.comboM.tick(dt)) this.driftAccum = 0;
+    this.tickRun(dt, airborne);
     this.streamChunks();
 
     // Crazy Taxi checkpoint
     if (Math.hypot(this.px - this.checkpointX, this.py - this.checkpointY) < 48) {
       this.checkpointsCleared++;
-      const bonus = Math.min(1200, 450 + this.checkpointsCleared * 75);
-      this.score += bonus;
+      let bonus = Math.min(1200, 450 + this.checkpointsCleared * 75);
+      bonus = this.addScore(bonus);
       this.runCoins += 8;
       this.hp = Math.min(this.maxHp, this.hp + 20);
       this.nitro = Math.min(100, this.nitro + 35);
       arcadeSound.playCheckpoint();
-      this.pushEvent(`CHECKPOINT! +${bonus} · +20 HP`, 'cyan');
+      this.pushEvent(`${T('KONTROL NOKTASI!', 'CHECKPOINT!')} +${num(bonus)} · +20 HP`, 'cyan');
       this.face('reward');
       for (let i = 0; i < this.fx.n(30); i++) {
         const a = Math.random() * Math.PI * 2;
@@ -3369,7 +3474,7 @@ export class StackDriftEngine {
       rt.midGroup.visible = inInner || cDist < 940;
       rt.clutterGroup.visible = inInner || cDist < 700;
       // Per-object distance culling of street furniture (staggered across frames).
-      if ((this.frameNo + rt.cell.cx * 3 + rt.cell.cy * 7) % 5 === 0) {
+      if (inInner || (this.frameNo + rt.cell.cx * 3 + rt.cell.cy * 7) % 5 === 0) {
         const lowQ = this.settings.qualityPreset === 'low';
         const propR = lowQ ? 230 : 330;
         const treeR = lowQ ? 480 : 640;
@@ -3385,7 +3490,8 @@ export class StackDriftEngine {
         if (rt.midGroup.visible) {
           for (const ch of rt.midGroup.children) {
             const pp = ch.position.x !== 0 || ch.position.z !== 0 ? ch.position : (ch.children[0]?.position ?? ch.position);
-            ch.visible = Math.hypot(pp.x - camX, pp.z - camZ) < treeR;
+            const td = Math.hypot(pp.x - camX, pp.z - camZ);
+            ch.visible = td < treeR && (td > 30 || this.phase !== 'playing' || this.settings.cameraMode !== 'chase');
           }
         }
       }
@@ -3491,7 +3597,7 @@ export class StackDriftEngine {
     this.hemi.intensity = (this.hemi.userData.base ?? 0.6) + flick * 3.5;
     this.scene.backgroundIntensity = 1 + flick * 2.5;
     this.flashLevel = Math.max(0, this.flashLevel - dt * 3.2);
-    this.flashLight.intensity = this.flashLevel * this.flashLevel * 9000;
+    this.flashLight.intensity = this.flashLevel * this.flashLevel * 3600;
 
     // Player headlights (stronger at night)
     const fx = Math.cos(this.pAngle);
@@ -3545,13 +3651,14 @@ export class StackDriftEngine {
   private playerObb(): OBB {
     const hl = (this.playerRig?.length ?? (this.selectedCar.heavy ? 31.6 : 26.8)) * 0.5;
     const hw = (this.playerRig?.width ?? (this.selectedCar.heavy ? 14.4 : 12.2)) * 0.5;
-    return { x: this.px, y: this.py, angle: this.pAngle, hl, hw };
+    const k = this.megaK;
+    return { x: this.px, y: this.py, angle: this.pAngle, hl: hl * k, hw: hw * k };
   }
 
   private playerBody(): Body {
     const p = this.selectedCar.physics;
     // Nitro rams hit like a heavier car (more momentum through the same bumper).
-    const m = p.massKg * (this.nitroActive ? 1.5 : 1);
+    const m = p.massKg * (this.nitroActive ? 1.5 : 1) * (1 + (this.megaK - 1) * 7);
     return { x: this.px, y: this.py, vx: this.pvx, vy: this.pvy, w: this.carState.yawRate, mass: m, inertia: m * p.cgToFront * p.cgToRear * 1.15 * UNITS_PER_M * UNITS_PER_M };
   }
 
@@ -3692,11 +3799,11 @@ export class StackDriftEngine {
       this.pvz = Math.min(Math.max(this.pvz * 1.15, speed * 0.44), 10.5 * UNITS_PER_M);
       if (this.rampCooldown <= 0) {
         this.rampCooldown = 0.9;
-        const bonus = 300 * this.combo;
-        this.score += bonus;
+        let bonus = 300 * this.combo;
+        bonus = this.addScore(bonus);
         this.nitro = Math.min(100, this.nitro + 18);
         arcadeSound.playJump();
-        this.pushEvent(`4 YÖNLÜ RAMPA UÇUŞU! +${bonus}`, 'cyan');
+        this.pushEvent(`${T('RAMPA UÇUŞU!', 'RAMP JUMP!')} +${num(bonus)}`, 'cyan');
         this.face('airtime');
         this.speak('ramp_jump');
       }
@@ -3720,11 +3827,11 @@ export class StackDriftEngine {
     }
     if (wasOn && this.pz > 3.5 && this.pvz > 14 && this.rampCooldown <= 0) {
       this.rampCooldown = 0.9;
-      const bonus = 300 * this.combo;
-      this.score += bonus;
+      let bonus = 300 * this.combo;
+      bonus = this.addScore(bonus);
       this.nitro = Math.min(100, this.nitro + 18);
       arcadeSound.playJump();
-      this.pushEvent(`HAVA GÖSTERİSİ! +${bonus}`, 'cyan');
+      this.pushEvent(`${T('HAVA GÖSTERİSİ!', 'BIG AIR!')} +${num(bonus)}`, 'cyan');
       this.face('airtime');
       this.speak('ramp_jump');
     }
@@ -3761,7 +3868,7 @@ export class StackDriftEngine {
     const pcx = Math.floor(this.px / BLOCK_SIZE);
     const pcy = Math.floor(this.py / BLOCK_SIZE);
     const impactOpts = {
-      massKg: this.selectedCar.physics.massKg,
+      massKg: this.selectedCar.physics.massKg * (1 + (this.megaK - 1) * 7),
       heavy: !!this.selectedCar.heavy,
       hasSpikes: !!this.selectedCar.hasSpikes,
       nitroActive: this.nitroActive,
@@ -3848,7 +3955,7 @@ export class StackDriftEngine {
             arcadeSound.playGlass();
             this.crime(b.isContainer ? 4 : 8);
             const pct = Math.round(frac * 100);
-            this.pushEvent(`BİNA ÇATLADI %${pct}!`, 'gold');
+            this.pushEvent(T(`BİNA ÇATLADI %${pct}`, `BUILDING CRACKED ${pct}%`), 'gold', true);
             this.face('smash', 0.8);
           }
         }
@@ -3882,9 +3989,9 @@ export class StackDriftEngine {
         this.splatterAlpha = 0;
         this.screenSplatters = [];
         this.clearLensGore();
-        const pts = 250 * this.combo;
-        this.score += pts;
-        this.pushEvent(`HAVUZ PARÇALANDI! +${pts}`, 'cyan');
+        let pts = 250 * this.combo;
+        pts = this.addScore(pts);
+        this.pushEvent(`${T('HAVUZ PARÇALANDI!', 'FOUNTAIN SMASHED!')} +${num(pts)}`, 'cyan', true);
         for (let k = 0; k < this.fx.n(14); k++) {
           const a = Math.random() * Math.PI * 2;
           this.fx.chunk(cell.fountainX, cell.fountainY, 6, Math.cos(a) * 130, Math.sin(a) * 130, 90 + Math.random() * 100, 0xa8a29e, 1.4 + Math.random() * 2);
@@ -3905,15 +4012,18 @@ export class StackDriftEngine {
           t.vz = 8 + Math.random() * 8;
           t.z = groundHeightAt(t.x, t.y);
           this.crime(4);
-          const pts = 90 * this.combo;
-          this.score += pts;
+          let pts = 90 * this.combo;
+          pts = this.addScore(pts);
           arcadeSound.playCrash(false);
-          this.pushEvent(`AĞAÇ DEVİRDİN! +${pts}`, 'green');
+          this.pushEvent(`${T('AĞAÇ DEVRİLDİ!', 'TREE DOWN!')} +${num(pts)}`, 'green', true);
           this.face('smash', 0.5);
           for (let k = 0; k < this.fx.n(16); k++)
             this.fx.sprite('leaf', t.x, t.y, 16 + Math.random() * 14, (Math.random() - 0.5) * 120, (Math.random() - 0.5) * 120, 20 + Math.random() * 70, 3, 2.2, k % 3 === 0 ? 0x8b5a2b : 0x3f7d3a, 40);
         }
-        if (t.hit) this.flyProp(t, tm, dt, 9.81 * UNITS_PER_M * 1.4, 4);
+        if (t.hit) {
+          rt.group.moving.add(tm);
+          this.flyProp(t, tm, dt, 9.81 * UNITS_PER_M * 1.4, 4);
+        }
       }
       for (const l of cell.lamps) {
         const lm = rt.lampMeshes.get(l.id);
@@ -3929,7 +4039,7 @@ export class StackDriftEngine {
           l.z = groundHeightAt(l.x, l.y);
           l.spin = (Math.random() > 0.5 ? 1 : -1) * 6;
           this.crime(5);
-          this.score += 85 * this.combo;
+          this.addScore(85 * this.combo);
           arcadeSound.playCrash(false);
           arcadeSound.playGlass();
           this.fx.sparks(l.x, l.y, 30, 22, 0xfff0b0);
@@ -3939,7 +4049,10 @@ export class StackDriftEngine {
             if (mm.isMesh && (mm.material as THREE.Material).blending === THREE.AdditiveBlending) mm.visible = false;
           });
         }
-        if (l.hit) this.flyProp(l, lm, dt, 9.81 * UNITS_PER_M * 1.4, l.spin);
+        if (l.hit) {
+          rt.group.moving.add(lm);
+          this.flyProp(l, lm, dt, 9.81 * UNITS_PER_M * 1.4, l.spin);
+        }
       }
       for (const tlObj of rt.trafficLights) {
         const tl = tlObj.prop;
@@ -3953,18 +4066,21 @@ export class StackDriftEngine {
           tl.z = groundHeightAt(tl.x, tl.y);
           tl.spin = (Math.random() > 0.5 ? 1 : -1) * 5;
           this.crime(8);
-          const pts = 110 * this.combo;
-          this.score += pts;
+          let pts = 110 * this.combo;
+          pts = this.addScore(pts);
           arcadeSound.playCrash(false);
           arcadeSound.playGlass();
-          this.pushEvent(`TRAFİK IŞIĞI PARÇALANDI! +${pts}`, 'gold');
+          this.pushEvent(`${T('TRAFİK IŞIĞI DEVRİLDİ!', 'TRAFFIC LIGHT DOWN!')} +${num(pts)}`, 'gold', true);
           this.face('smash', 0.5);
           this.fx.sparks(tl.x, tl.y, 24, 18);
           tlObj.rig.redLamp.material = signalMats.redOff;
           tlObj.rig.yellowLamp.material = signalMats.yellowOff;
           tlObj.rig.greenLamp.material = signalMats.greenOff;
         }
-        if (tl.hit) this.flyProp(tl, tlObj.rig.group, dt, 340, tl.spin);
+        if (tl.hit) {
+          rt.group.moving.add(tlObj.rig.group);
+          this.flyProp(tl, tlObj.rig.group, dt, 340, tl.spin);
+        }
       }
 
       // Coins
@@ -3978,7 +4094,7 @@ export class StackDriftEngine {
             rt.coinMeshes.delete(c.id);
           }
           this.runCoins++;
-          this.score += 60 * this.combo;
+          this.addScore(60 * this.combo);
           this.nitro = Math.min(100, this.nitro + 6);
           arcadeSound.playCoin(this.combo);
           for (let k = 0; k < this.fx.n(8); k++)
@@ -3998,9 +4114,9 @@ export class StackDriftEngine {
             rt.medkitMeshes.delete(mk.id);
           }
           this.hp = Math.min(this.maxHp, this.hp + 35);
-          this.score += 200;
+          this.addScore(200);
           arcadeSound.playHeal();
-          this.pushEvent('TAMİR KİTİ! +35 HP', 'green');
+          this.pushEvent(T('TAMİR KİTİ! +35 HP', 'REPAIR KIT! +35 HP'), 'green');
           this.face('heal');
           this.speak('heal');
           for (let k = 0; k < this.fx.n(14); k++)
@@ -4022,9 +4138,9 @@ export class StackDriftEngine {
             rt.hydrantMeshes.delete(h.id);
           }
           this.splatterAlpha = Math.max(0, this.splatterAlpha - 0.7);
-          this.score += 150 * this.combo;
+          this.addScore(150 * this.combo);
           arcadeSound.playHydrant();
-          this.pushEvent(`HİDRANT PATLADI! +${150 * this.combo}`, 'cyan');
+          this.pushEvent(`${T('HİDRANT PATLADI!', 'HYDRANT BURST!')} +${num(150 * this.combo)}`, 'cyan', true);
           this.face('smash', 0.5);
           this.addShake(0.12, 2.5);
         }
@@ -4042,7 +4158,7 @@ export class StackDriftEngine {
             rt.barrelMeshes.delete(br.id);
           }
           this.detonateBarrel(br.x, br.y);
-          if (br.isGasPump) this.pushEvent('BENZİN İSTASYONU PATLADI!', 'gold');
+          if (br.isGasPump) this.pushEvent(T('BENZİN İSTASYONU PATLADI!', 'GAS STATION EXPLODED!'), 'gold');
           if (this.invulnTimer <= 0) {
             this.applyPlayerDamage(this.selectedCar.heavy ? 6 : 11);
             this.invulnTimer = 0.28;
@@ -4116,13 +4232,13 @@ export class StackDriftEngine {
             }
             const big = sp.kind === 'bus_stop' || sp.kind === 'cafe_table' || sp.kind === 'kiosk';
             this.crime(big ? 10 : sp.kind === 'utility_box' ? 6 : 3);
-            const pts = (big ? 120 : 55) * this.combo;
-            this.score += pts;
+            let pts = (big ? 120 : 55) * this.combo;
+            pts = this.addScore(pts);
             arcadeSound.playCrash(heavy);
             if (sp.kind === 'bus_stop' || sp.kind === 'kiosk') arcadeSound.playGlass();
             this.face('smash', heavy ? 0.6 : 0.3);
-            if (sp.kind === 'cafe_table') this.pushEvent(`KAFE DAĞITILDI! +${pts}`, 'gold');
-            else if (sp.kind === 'bus_stop') this.pushEvent(`DURAK YIKILDI! +${pts}`, 'gold');
+            if (sp.kind === 'cafe_table') this.pushEvent(`${T('KAFE DAĞITILDI!', 'CAFE TRASHED!')} +${num(pts)}`, 'gold', true);
+            else if (sp.kind === 'bus_stop') this.pushEvent(`${T('DURAK YIKILDI!', 'BUS STOP FLATTENED!')} +${num(pts)}`, 'gold', true);
             else if (sp.kind === 'utility_box') {
               // Live electrical cabinet: sparks shower
               this.fx.sparks(sp.x, sp.y, 6, 26, 0x9fd8ff);
@@ -4139,7 +4255,10 @@ export class StackDriftEngine {
             if (sp.kind === 'cement_bag') this.fx.dustBurst(sp.x, sp.y, 2, 5, 14, 0xd6d0c2);
           }
         }
-        if (sp.hit) this.flyProp(sp, sm, dt, 9.81 * UNITS_PER_M * 1.4, sp.spin);
+        if (sp.hit) {
+          rt.group.moving.add(sm);
+          this.flyProp(sp, sm, dt, 9.81 * UNITS_PER_M * 1.4, sp.spin);
+        }
       }
 
       // Parked cars: real rigid-body shunts + 2-stage break-apart & total shattering into flying car parts!
@@ -4171,11 +4290,12 @@ export class StackDriftEngine {
                 rt.parkedRigs.delete(pc.id);
                 this.shatterCar(pc.x, pc.y, pc.vx + this.pvx * 0.35, pc.vy + this.pvy * 0.35, pc.color, pc.kind, true);
                 this.crime(14);
-                const pts = 240 * this.combo;
-                this.score += pts;
+                let pts = 240 * this.combo;
+                pts = this.addScore(pts);
                 this.nitro = Math.min(100, this.nitro + 14);
-                this.bumpCombo();
-                this.pushEvent(`PARK ARAÇ PARÇALANDI! +${pts}`, 'gold');
+                this.bumpCombo(0.5);
+                this.stats.cars++;
+                this.pushEvent(`${T('PARK HALİNDEKİ ARAÇ EZİLDİ!', 'PARKED CAR CRUSHED!')} +${num(pts)}`, 'gold', true);
                 this.face('smash', 0.85);
                 this.addHitStop(0.024);
                 continue;
@@ -4186,7 +4306,7 @@ export class StackDriftEngine {
                 if (!pc.hit) {
                   pc.hit = true;
                   this.crime(8);
-                  this.score += 110 * this.combo;
+                  this.addScore(110 * this.combo);
                   arcadeSound.playGlass();
                 }
               }
@@ -4205,6 +4325,7 @@ export class StackDriftEngine {
           pc.spin = (pc.spin ?? 0) * Math.pow(0.05, dt);
           rig.root.position.set(pc.x, getTerrainHeight(pc.x, pc.y), pc.y);
           this.alignToTerrain(rig.root, pc.x, pc.y, pc.angle);
+          rt.group.moving.add(rig.root);
         }
       }
     }
@@ -4484,6 +4605,7 @@ export class StackDriftEngine {
       const sp = Math.hypot(this.pvx, this.pvy);
       if (dist < 12 && sp > 25) {
         lv.crushCd = 0.5;
+        if (Math.random() < 0.3) this.speak('corpse');
         const kmh = (sp / UNITS_PER_M) * 3.6;
         lv.vx = this.pvx * 0.35 + (Math.random() - 0.5) * 30;
         lv.vy = this.pvy * 0.35 + (Math.random() - 0.5) * 30;
@@ -4502,7 +4624,7 @@ export class StackDriftEngine {
         }
         arcadeSound.playGore(0.55, this.panFor(lv.x, lv.y));
         this.addShake(0.1, 2);
-        this.score += 40 * this.combo;
+        this.addScore(40 * this.combo);
       }
     }
     return true;
@@ -4512,13 +4634,17 @@ export class StackDriftEngine {
   private static readonly STAR_HEAT = [0, 1, 90, 230, 430, 700];
 
   /** Register a crime. Police are only dispatched once the heat is above zero. */
-  private crime(amount: number) {
+  private starAt = -9;
+  /** Stars climb one at a time, so every level of the chase gets its moment. */
+  private crime(amount: number, jump = false) {
     if (this.phase !== 'playing') return;
     const before = this.wantedStars;
     this.heat = Math.min(900, this.heat + amount);
     this.crimeQuiet = 0;
     let stars = 0;
     for (let i = 1; i < StackDriftEngine.STAR_HEAT.length; i++) if (this.heat >= StackDriftEngine.STAR_HEAT[i]) stars = i;
+    if (!jump && stars > before) stars = this.elapsed - this.starAt > 2.5 ? before + 1 : before;
+    if (stars > before) this.starAt = this.elapsed;
     this.wantedStars = Math.max(this.wantedStars, stars);
     this.maxStarsRun = Math.max(this.maxStarsRun, this.wantedStars);
     if (this.wantedStars > before) {
@@ -4530,9 +4656,9 @@ export class StackDriftEngine {
     } else this.evade *= 0.6;
     if (this.wantedStars > before) {
       if (before === 0) {
-        this.pushEvent('İHBAR EDİLDİN! POLİS YOLDA', 'red');
+        this.pushEvent(T('İHBAR EDİLDİN! POLİS YOLDA', 'YOU\'VE BEEN REPORTED! COPS INCOMING'), 'red');
         this.policeSpawnTimer = Math.min(this.policeSpawnTimer, 3.5);
-      } else this.pushEvent(`ARANMA SEVİYESİ ${'★'.repeat(this.wantedStars)}`, 'red');
+      } else this.pushEvent(`${T('ARANMA SEVİYESİ', 'WANTED LEVEL')} ${'★'.repeat(this.wantedStars)}`, 'red');
       this.face('wanted', this.wantedStars / 5);
       this.speak('police_chase', before === 0);
     }
@@ -4556,6 +4682,7 @@ export class StackDriftEngine {
       }
       if (p.sees) seen = true;
     }
+    if (this.heli && !this.heli.leaving && Math.hypot(this.heli.spotX - this.px, this.heli.spotY - this.py) < 46) seen = true;
     if (seen) {
       this.seenAgo = 0;
       this.lastSeenX = this.px;
@@ -4573,14 +4700,16 @@ export class StackDriftEngine {
     this.heat = StackDriftEngine.STAR_HEAT[this.wantedStars] ?? 0;
     if (this.wantedStars === 0) {
       this.heat = 0;
-      const bonus = 300 * this.maxStarsRun * this.combo;
-      this.score += bonus;
+      this.stats.escapes++;
+      let bonus = 300 * this.maxStarsRun * this.combo;
+      bonus = this.addScore(bonus);
       this.maxStarsRun = 0;
-      this.pushEvent(`POLİSİ ATLATTIN! +${bonus.toLocaleString('tr-TR')}`, 'green');
+      this.pushEvent(`${T('POLİSİ ATLATTIN!', 'YOU LOST THE COPS!')} +${num(bonus)}`, 'green');
       this.face('escaped');
+      this.speak('escaped', true);
       arcadeSound.updateSiren(0);
     } else {
-      this.pushEvent(`İZİNİ KAYBETTİRDİN ${'★'.repeat(this.wantedStars)}`, 'cyan');
+      this.pushEvent(`${T('İZİNİ KAYBETTİRDİN', 'LOSING THEM')} ${'★'.repeat(this.wantedStars)}`, 'cyan');
       this.face('escaped', 0.5);
     }
   }
@@ -4629,6 +4758,7 @@ export class StackDriftEngine {
       }
     }
 
+    let near = 0;
     for (let i = this.police.length - 1; i >= 0; i--) {
       const cop = this.police[i];
       const dx = this.px - cop.x;
@@ -4668,8 +4798,11 @@ export class StackDriftEngine {
       const hunting = cop.sees || this.seenAgo < 1.2;
       const sweepA = cop.id * 2.1 + this.survivalSec * 0.35;
       const sweepR = 50 + (cop.id % 3) * 55;
-      const leadX = giveUp ? cop.x + Math.cos(cop.angle) * 100 : hunting ? this.px + this.pvx * 0.32 : this.lastSeenX + Math.cos(sweepA) * sweepR;
-      const leadY = giveUp ? cop.y + Math.sin(cop.angle) * 100 : hunting ? this.py + this.pvy * 0.32 : this.lastSeenY + Math.sin(sweepA) * sweepR;
+      // A parked player gets boxed in and arrested instead of rammed
+      const box = hunting && !giveUp && dist < 300 && Math.hypot(this.pvx, this.pvy) < 55;
+      const boxA = cop.id * 2.4;
+      const leadX = box ? this.px + Math.cos(boxA) * 40 : giveUp ? cop.x + Math.cos(cop.angle) * 100 : hunting ? this.px + this.pvx * 0.32 : this.lastSeenX + Math.cos(sweepA) * sweepR;
+      const leadY = box ? this.py + Math.sin(boxA) * 40 : giveUp ? cop.y + Math.sin(cop.angle) * 100 : hunting ? this.py + this.pvy * 0.32 : this.lastSeenY + Math.sin(sweepA) * sweepR;
       const targetAngle = Math.atan2(leadY - cop.y, leadX - cop.x);
       diff = wrapAngle(targetAngle - cop.angle);
       const copSpd = Math.hypot(cop.vx, cop.vy);
@@ -4677,8 +4810,9 @@ export class StackDriftEngine {
       const maxYaw = Math.min(2.6, (1.1 * 9.81 * UNITS_PER_M) / Math.max(40, copSpd));
       cop.angle += Math.max(-maxYaw * dt, Math.min(maxYaw * dt, diff));
       const cornering = Math.abs(diff) > 0.9 ? 0.55 : 1;
-      const copSpeed = giveUp ? 120 : ((cop.kind === 'swat' ? 0.9 : 1) * (190 + this.wantedStars * 34) + Math.min(80, dist * 0.08)) * cornering * (hunting ? 1 : 0.72);
-      const accel = copSpeed > copSpd ? 2.0 : 3.5;
+      const slotD = Math.hypot(leadX - cop.x, leadY - cop.y);
+      const copSpeed = box ? (slotD < 12 || dist < 34 ? 0 : 14 + slotD * 1.3) : giveUp ? 120 : ((cop.kind === 'swat' ? 0.9 : 1) * (190 + this.wantedStars * 34) + Math.min(80, dist * 0.08)) * cornering * (hunting ? 1 : 0.72);
+      const accel = copSpeed > copSpd ? 2.0 : box ? 6 : 3.5;
       cop.vx += (Math.cos(cop.angle) * copSpeed - cop.vx) * Math.min(1, dt * accel);
       cop.vy += (Math.sin(cop.angle) * copSpeed - cop.vy) * Math.min(1, dt * accel);
       cop.x += cop.vx * dt;
@@ -4705,7 +4839,7 @@ export class StackDriftEngine {
         }
       }
       if (wreckedByWall) {
-        this.wreckPoliceAtIndex(i, 'POLİS DUVARA PATLADI! +350');
+        this.wreckPoliceAtIndex(i, T('POLİS DUVARA GİRDİ', 'COP HIT A WALL'), true);
         continue;
       }
 
@@ -4739,19 +4873,22 @@ export class StackDriftEngine {
         if (w.front) w.pivot.rotation.y = -THREE.MathUtils.clamp(diff, -0.5, 0.5);
       }
 
+      if (dist < 64 && cop.stun <= 0) near++;
+      this.checkNearMiss(cop, cop.kind);
       if (!airborne && dist < 70) {
         const copSpin = cop.stun > 0 ? cop.spin : 0;
         const hit = this.collidePlayerWithVehicle(cop, cop.kind, copSpin);
         if (hit && hit.closing > 20) {
           cop.spin = hit.spin;
           cop.stun = Math.max(cop.stun, 0.35 + Math.min(1.6, hit.dvB / 120));
-          this.crime(hit.closing > 60 ? 15 : 4);
+          if (hit.fault > 0.25) this.crime(hit.closing > 60 ? 15 : 4);
+          cop.touchedAt = this.elapsed;
           const c = hit.contact;
           this.fx.sparks(c.cx, c.cy, 5, Math.min(24, hit.closing * 0.08));
           // Consistent damage dealing to police/SWAT cruisers!
-          cop.hp -= Math.round(hit.dvB * 0.38 * (this.nitroActive ? 1.65 : 1) * (this.selectedCar.hasSpikes ? 1.3 : 1));
+          cop.hp -= Math.round(hit.dvB * 0.38 * (hit.fault < 0.25 ? 0.35 : 1) * (this.megaK > 1.3 ? 3 : 1) * (this.nitroActive ? 1.65 : 1) * (this.selectedCar.hasSpikes ? 1.3 : 1));
           if (cop.hp <= 0) {
-            this.wreckPoliceAtIndex(i, 'POLİS PARÇALANDI! +350');
+            this.wreckPoliceAtIndex(i, T('POLİS PARÇALANDI!', 'COP DESTROYED!'), hit.fault < 0.25);
             continue;
           }
           if (hit.closing > 45) {
@@ -4769,6 +4906,8 @@ export class StackDriftEngine {
       }
     }
 
+    this.copsNear = near;
+
     // Takedowns: cruisers colliding at speed wreck each other
     for (let i = this.police.length - 1; i >= 0; i--) {
       for (let j = i - 1; j >= 0; j--) {
@@ -4776,7 +4915,7 @@ export class StackDriftEngine {
         const b = this.police[j];
         if (!a || !b) continue;
         if (Math.hypot(a.x - b.x, a.y - b.y) < 20 && Math.hypot(a.vx - b.vx, a.vy - b.vy) > 140) {
-          this.wreckPoliceAtIndex(i, 'POLİS ÇARPIŞMASI! +350');
+          this.wreckPoliceAtIndex(i, T('POLİSLER ÇARPIŞTI', 'COPS COLLIDED'), true);
           break;
         }
       }
@@ -4785,27 +4924,29 @@ export class StackDriftEngine {
 
   /** Close the current drift chain and pay it out. */
   private bankDrift() {
-    const pts = Math.round(this.driftChain * this.combo);
+    let pts = Math.round(this.driftChain * this.combo);
     const secs = this.driftAccum;
     this.driftChain = 0;
     this.driftAccum = 0;
     this.driftGap = 0;
     if (pts < 40) return;
-    this.score += pts;
-    this.bumpCombo(2.6);
+    pts = this.addScore(pts);
+    this.bumpCombo(pts > 700 ? 1 : 0.5, 2.6);
+    this.addRage(Math.min(0.2, pts / 9000));
+    this.stats.driftBest = Math.max(this.stats.driftBest, pts);
     if (secs > 2.5) this.nitro = Math.min(100, this.nitro + 10);
-    const label = pts > 4000 ? 'EFSANE DRİFT' : pts > 1800 ? 'MÜKEMMEL DRİFT' : pts > 700 ? 'GÜZEL DRİFT' : 'DRİFT';
-    this.pushEvent(`${label} +${pts.toLocaleString('tr-TR')}`, 'cyan');
+    const label = pts > 4000 ? T('EFSANE DRİFT', 'LEGENDARY DRIFT') : pts > 1800 ? T('MÜKEMMEL DRİFT', 'PERFECT DRIFT') : pts > 700 ? T('GÜZEL DRİFT', 'NICE DRIFT') : T('DRİFT', 'DRIFT');
+    this.pushEvent(`${label} +${num(pts)}`, 'cyan');
     this.face('reward', 0.7);
     if (pts >= 700) this.speak('drift');
   }
 
   private applyPlayerDamage(dmg: number) {
-    if (dmg <= 0) return;
+    if (dmg <= 0 || this.phase !== 'playing' || this.rage.frenzy > 0 || this.buffs.shield || this.megaK > 1.3) return;
     if (this.driftChain > 0 && dmg >= 3) {
       this.driftChain = 0;
       this.driftAccum = 0;
-      this.pushEvent('DRİFT BOZULDU', 'red');
+      this.pushEvent(T('DRİFT BOZULDU', 'DRIFT LOST'), 'red', true);
       this.face('drift-fail', 0.6);
     }
     this.hp = Math.max(0, this.hp - dmg);
@@ -4815,29 +4956,286 @@ export class StackDriftEngine {
     if (this.hp > 0 && dmg >= 6) {
       this.speak(hpRatio < 0.3 ? 'low_hp' : 'heavy_damage', hpRatio < 0.3);
     }
-    if (this.hp <= 0 && this.phase === 'playing') {
+    if (this.hp <= 0) this.endRun('wrecked');
+  }
+
+  private syncStats(): RunStats {
+    const st = this.stats;
+    st.score = this.score;
+    st.kills = this.splats;
+    st.policeKO = this.wreckedPolice;
+    st.checkpoints = this.checkpointsCleared;
+    st.survival = Math.round(this.survivalSec);
+    st.combo = this.comboM.best;
+    st.maxStars = Math.max(st.maxStars, this.wantedStars);
+    return st;
+  }
+
+  private endRun(reason: EndReason) {
+    if (this.phase !== 'playing') return;
+    if (this.driftChain > 0 && reason !== 'wrecked') this.bankDrift();
+    this.phase = 'gameover';
+    if (reason === 'wrecked') {
       this.face('dead');
-      this.phase = 'gameover';
+      this.speak('dead', true);
       this.fx.explosion(this.px, this.py, this.pGround + 4, true);
       this.flash(this.px, this.py, 16, 1.6);
       arcadeSound.playExplosion(1.6);
-      arcadeSound.updateDrive(0, false, false, false);
-      arcadeSound.updateSiren(0);
-      arcadeSound.setHorrorAmbience(0);
-      this.pvx = 0;
-      this.pvy = 0;
-      this.nitroActive = false;
+      this.slowMo(1.7, 0.28, true);
       if (this.playerRig) this.playerRig.body.rotation.z = 0.08;
-      this.emitHud();
-      this.onGameOver({
-        score: this.score,
-        coins: this.runCoins,
-        wreckedPolice: this.wreckedPolice,
-        splats: this.splats,
-        checkpoints: this.checkpointsCleared,
-        survivalSec: Math.round(this.survivalSec),
-        maxCombo: this.maxCombo,
-      });
+    } else if (reason === 'busted') {
+      this.face('busted');
+      this.speak('busted', true);
+      arcadeSound.playBusted();
+    } else {
+      this.face('reward');
+      arcadeSound.playCheckpoint();
+    }
+    this.endReason = reason;
+    arcadeSound.updateDrive(0, false, false, false);
+    arcadeSound.updateSiren(0);
+    arcadeSound.updateHeli(0);
+    arcadeSound.setHorrorAmbience(0);
+    this.pvx = 0;
+    this.pvy = 0;
+    this.nitroActive = false;
+    this.emitHud();
+    this.onGameOver({
+      score: this.score,
+      coins: this.runCoins,
+      wreckedPolice: this.wreckedPolice,
+      splats: this.splats,
+      checkpoints: this.checkpointsCleared,
+      survivalSec: Math.round(this.survivalSec),
+      maxCombo: this.comboM.best,
+      reason,
+      stats: { ...this.syncStats() },
+    });
+  }
+
+  private endReason: EndReason = 'wrecked';
+  private killsRecent = 0;
+  private lastKillAt = -9;
+
+  // ───────────────────────────── Risk, rage, power-ups, helicopter ─────────────────────────────
+  private tickRun(dt: number, airborne: boolean) {
+    const speed = Math.hypot(this.pvx, this.pvy);
+    const kmh = (speed / UNITS_PER_M) * 3.6;
+    this.stats.topSpeed = Math.max(this.stats.topSpeed, Math.round(kmh));
+    this.scoreFrac += drivePoints(kmh, dt);
+    if (this.scoreFrac >= 1) {
+      const whole = Math.floor(this.scoreFrac);
+      this.scoreFrac -= whole;
+      this.addScore(whole);
+    }
+    if (airborne) {
+      this.airT += dt;
+      this.stats.airBest = Math.max(this.stats.airBest, +this.airT.toFixed(1));
+    } else this.airT = 0;
+    this.slowCooldown = Math.max(0, this.slowCooldown - dt);
+    this.nearTimer -= dt;
+    if (this.nearTimer <= 0) this.nearChain = 0;
+
+    this.stillT = kmh < 5 ? this.stillT + dt : 0;
+    if (this.stillT > 6) {
+      this.stillT = -12;
+      this.speak('idle');
+    }
+
+    if (this.rage.tick(dt)) this.pushEvent(T('ÖFKE GEÇTİ', 'RAGE IS OVER'), 'cyan');
+    if (this.rage.frenzy > 0) this.nitro = 100;
+    for (const k of POWER_KINDS) {
+      const left = this.buffs[k];
+      if (left === undefined) continue;
+      if (left - dt <= 0) {
+        delete this.buffs[k];
+        // Shrinking back must not drop the player straight into a hit
+        if (k === 'mega' || k === 'shield') this.invulnTimer = Math.max(this.invulnTimer, 0.8);
+      } else this.buffs[k] = left - dt;
+    }
+    this.megaK += ((this.buffs.mega ? 1.85 : 1) - this.megaK) * Math.min(1, dt * 6);
+    this.updatePowers(dt);
+    this.updateHeli(dt);
+
+    const before = this.bust;
+    this.bust = stepBust(this.bust, dt, { speedKmh: kmh, stars: this.wantedStars, copsNear: this.copsNear, immune: this.rage.frenzy > 0 || !!this.buffs.shield || !!this.buffs.mega });
+    if (before < 0.25 && this.bust >= 0.25) this.face('wanted', 1);
+    if (this.bust >= 1) {
+      this.endRun('busted');
+      return;
+    }
+    if (this.runOpts.timeLimit && this.survivalSec >= this.runOpts.timeLimit) this.endRun('time');
+  }
+
+  /** Passing a moving car within arm's reach without touching it. */
+  private checkNearMiss(o: { x: number; y: number; vx: number; vy: number; angle: number; passSide?: number; touchedAt?: number }, kind: VehicleKind) {
+    if (this.phase !== 'playing') return;
+    const dx = this.px - o.x;
+    const dy = this.py - o.y;
+    const c = Math.cos(this.pAngle);
+    const n = Math.sin(this.pAngle);
+    const along = dx * c + dy * n;
+    const prev = o.passSide;
+    o.passSide = along;
+    // The car goes from in front of us to behind us within one frame
+    if (prev === undefined || prev > 0 || along <= 0 || along > 40) return;
+    const relKmh = (Math.hypot(this.pvx - o.vx, this.pvy - o.vy) / UNITS_PER_M) * 3.6;
+    const kmh = (Math.hypot(this.pvx, this.pvy) / UNITS_PER_M) * 3.6;
+    if (kmh < 55 || relKmh < 35 || this.pz > 8) return;
+    const body = VEHICLE_BODY[kind];
+    const cross = Math.abs(Math.sin(o.angle - this.pAngle));
+    const reach = body[1] + (body[0] - body[1]) * cross + (this.playerRig?.width ?? 12.2) * 0.5 * this.megaK;
+    const gap = Math.abs(-dx * n + dy * c) - reach;
+    if (gap > 9 || gap < -1 || this.elapsed - (o.touchedAt ?? -9) < 0.8) return;
+    this.nearChain++;
+    this.nearTimer = 5;
+    this.stats.nearMiss++;
+    this.stats.nearChain = Math.max(this.stats.nearChain, this.nearChain);
+    const pts = this.addScore(nearMissPoints(kmh, this.nearChain) * this.combo);
+    this.bumpCombo(0.5);
+    this.addRage(gap < 3.5 ? 0.11 : 0.075);
+    this.nitro = Math.min(100, this.nitro + 7);
+    arcadeSound.playWhoosh(this.panFor(o.x, o.y));
+    this.pushEvent(`${gap < 3.5 ? T('KIL PAYI!', 'HAIR\'S BREADTH!') : T('MAKAS!', 'NEAR MISS!')}${this.nearChain > 1 ? ` ×${this.nearChain}` : ''} +${num(pts)}`, 'cyan', true);
+    this.face('near-miss');
+    if (this.nearChain === 1 || this.nearChain % 3 === 0) this.speak('near_miss');
+  }
+
+  private clearExtras() {
+    for (const p of this.powers) this.entityGroup.remove(p.mesh);
+    this.powers = [];
+    if (this.heli) this.entityGroup.remove(this.heli.rig.root, this.heli.rig.beam, this.heli.rig.pool);
+    this.heli = null;
+    arcadeSound.updateHeli(0);
+  }
+
+  private updatePowers(dt: number) {
+    this.powerTimer -= dt;
+    if (this.powerTimer <= 0 && this.powers.length < 3) {
+      this.powerTimer = 9 + Math.random() * 5;
+      const c = Math.cos(this.pAngle);
+      const n = Math.sin(this.pAngle);
+      const lane = [-50, -18, 18, 50][Math.floor(Math.random() * 4)];
+      const ahead = 300 + Math.random() * 220;
+      const alongX = Math.abs(c) > Math.abs(n);
+      const x = alongX ? this.px + Math.sign(c) * ahead : Math.round(this.px / BLOCK_SIZE) * BLOCK_SIZE + lane;
+      const y = alongX ? Math.round(this.py / BLOCK_SIZE) * BLOCK_SIZE + lane : this.py + Math.sign(n) * ahead;
+      const kind = this.wantedStars >= 3 && Math.random() < 0.45 ? 'emp' : POWER_KINDS[Math.floor(Math.random() * POWER_KINDS.length)];
+      const mesh = buildPowerCrate(kind);
+      mesh.position.set(x, getTerrainHeight(x, y), y);
+      this.entityGroup.add(mesh);
+      this.powers.push({ x, y, kind, mesh });
+    }
+    for (let i = this.powers.length - 1; i >= 0; i--) {
+      const p = this.powers[i];
+      const gem = p.mesh.children[0];
+      gem.rotation.y += dt * 2.6;
+      gem.position.y = 11 + Math.sin(this.elapsed * 3 + p.x) * 1.4;
+      const d = Math.hypot(p.x - this.px, p.y - this.py);
+      if (d < 21 * this.megaK) this.takePower(p.kind, p.x, p.y);
+      else if (d < 1100) continue;
+      this.entityGroup.remove(p.mesh);
+      this.powers.splice(i, 1);
+    }
+  }
+
+  private takePower(kind: PowerKind, x: number, y: number) {
+    this.stats.powerups++;
+    this.addRage(0.08);
+    arcadeSound.playPower();
+    const col = powerColor(kind);
+    for (let i = 0; i < this.fx.n(26); i++) {
+      const a = Math.random() * Math.PI * 2;
+      this.fx.sprite('star', x, y, 8, Math.cos(a) * 95 + this.pvx * 0.5, Math.sin(a) * 95 + this.pvy * 0.5, 30 + Math.random() * 70, 4, 0.8, col, 70);
+    }
+    if (kind !== 'emp') {
+      this.buffs[kind] = POWER_SECONDS[kind];
+      const txt = { mega: T('DEV ARABA! EZ GEÇ', 'GIANT CAR! CRUSH THEM'), shield: T('KALKAN! HASAR YOK', 'SHIELD! NO DAMAGE'), x2: T('PUAN ×2', 'SCORE ×2') }[kind];
+      this.pushEvent(txt, 'gold');
+      this.face(kind === 'mega' ? 'demolish' : 'reward');
+      return;
+    }
+    // EMP: everything with a badge dies nearby, the rest stall
+    this.flash(this.px, this.py, 30, 1.8);
+    this.addShake(0.4, 7);
+    this.fx.sprite('glow', this.px, this.py, this.pGround + 8, 0, 0, 0, 190, 0.35, 0x7a3cff);
+    let n = 0;
+    for (let i = this.police.length - 1; i >= 0; i--) {
+      const c = this.police[i];
+      if (Math.hypot(c.x - this.px, c.y - this.py) < 300) {
+        n++;
+        this.wreckPoliceAtIndex(i, powerName(kind));
+      } else c.stun = Math.max(c.stun, 4);
+    }
+    if (this.heli) this.heli.leaving = true;
+    this.pushEvent(n ? `EMP! ${T(`${n} POLİS HURDA`, `${n} COPS FRIED`)}` : T('EMP! POLİS TELSİZLERİ SUSTU', 'EMP! POLICE RADIOS DOWN'), 'gold');
+  }
+
+  /** At four stars a helicopter joins: its light keeps you "seen" unless you outrun or out-turn the beam. */
+  private updateHeli(dt: number) {
+    this.heliCooldown -= dt;
+    if (!this.heli) {
+      if (this.wantedStars < 4 || this.heliCooldown > 0) return;
+      const a = this.pAngle + Math.PI + (Math.random() - 0.5);
+      const rig = buildHelicopter();
+      const x = this.px + Math.cos(a) * 620;
+      const y = this.py + Math.sin(a) * 620;
+      this.heli = { rig, x, y, z: 170, spotX: x, spotY: y, orbit: a, leaving: false };
+      this.entityGroup.add(rig.root, rig.beam, rig.pool);
+      this.pushEvent(T('POLİS HELİKOPTERİ! IŞIKTAN KAÇ', 'POLICE HELICOPTER! ESCAPE THE LIGHT'), 'red');
+      this.face('helicopter');
+      this.speak('helicopter', true);
+    }
+    const h = this.heli;
+    if (this.wantedStars < 3) h.leaving = true;
+    h.orbit += dt * 0.32;
+    // Hovers in front of the car, inside the chase camera's view, with the beam pointing back at the player
+    const ahead = this.chaseYaw + Math.sin(h.orbit * 1.7) * 0.42;
+    const tx = h.leaving ? h.x + Math.cos(h.orbit) * 400 : this.px + Math.cos(ahead) * 260;
+    const ty = h.leaving ? h.y + Math.sin(h.orbit) * 400 : this.py + Math.sin(ahead) * 260;
+    const k = Math.min(1, dt * 0.95);
+    // Matches the car's speed, then corrects its position; otherwise it trails behind at full throttle
+    const vx = (tx - h.x) * k + (h.leaving ? 0 : this.pvx * dt);
+    const vy = (ty - h.y) * k + (h.leaving ? 0 : this.pvy * dt);
+    h.x += vx;
+    h.y += vy;
+    h.z += ((h.leaving ? 420 : 78) - h.z) * Math.min(1, dt * (h.leaving ? 0.8 : 0.6));
+    const sx = this.px - h.spotX;
+    const sy = this.py - h.spotY;
+    const sd = Math.hypot(sx, sy) || 1;
+    h.spotX += this.pvx * dt * 0.8;
+    h.spotY += this.pvy * dt * 0.8;
+    const step = Math.min(sd, dt * (60 + sd * 0.55));
+    if (!h.leaving) {
+      h.spotX += (sx / sd) * step;
+      h.spotY += (sy / sd) * step;
+    }
+    const ground = getTerrainHeight(h.spotX, h.spotY);
+    const base = getTerrainHeight(this.px, this.py);
+    const { root, rotor, tail, strobe, beam, pool } = h.rig;
+    root.position.set(h.x, base + h.z, h.y);
+    root.rotation.order = 'YXZ';
+    root.rotation.y = -Math.atan2(this.py - h.y, this.px - h.x);
+    root.rotation.z = -Math.min(0.28, Math.hypot(vx, vy) * 0.05);
+    rotor.rotation.y += dt * 34;
+    tail.rotation.z += dt * 40;
+    strobe.color.setHex(Math.sin(this.elapsed * 12) > 0 ? 0xff2030 : 0x2050ff);
+    beam.visible = pool.visible = !h.leaving;
+    const from = this.tmpV.set(h.x, base + h.z - 7, h.y);
+    const to = this.tmpV2.set(h.spotX, ground, h.spotY);
+    const len = from.distanceTo(to);
+    beam.position.copy(from);
+    beam.scale.set(19, len, 19);
+    beam.quaternion.setFromUnitVectors(this.tmpV3.set(0, -1, 0), to.sub(from).normalize());
+    pool.position.set(h.spotX, ground + 0.6, h.spotY);
+    pool.scale.set(30, 1, 30);
+    const d = Math.hypot(h.x - this.px, h.y - this.py);
+    arcadeSound.updateHeli(Math.max(0, 1 - Math.hypot(d, h.z * 0.6) / 420));
+    if (h.leaving && h.z > 380) {
+      this.entityGroup.remove(root, beam, pool);
+      this.heli = null;
+      this.heliCooldown = 14;
+      arcadeSound.updateHeli(0);
     }
   }
 
@@ -4846,6 +5244,7 @@ export class StackDriftEngine {
     const rig = this.playerRig;
     if (!rig) return;
     rig.root.position.set(this.px, this.pGround + this.pz, this.py);
+    rig.root.scale.setScalar(this.phase === 'playing' ? this.megaK : 1);
     const airborne = this.pz > 1.5 && !this.rampOn;
     if (!airborne && !this.rampOn) {
       this.alignToTerrain(rig.root, this.px, this.py, this.pAngle);
@@ -4929,6 +5328,22 @@ export class StackDriftEngine {
     this.fx.setViewScale(this.renderH, this.camera.fov);
   }
 
+  /** Fraction of the chase boom (0.35..1) that keeps the lens out of standing buildings. */
+  private clearBoom(cyw: number, syw: number, dist: number, camH: number): number {
+    for (let k = 0.4; k <= 1.001; k += 0.12) {
+      const x = this.px - cyw * dist * k;
+      const y = this.py - syw * dist * k;
+      for (const rt of this.cells.values()) {
+        if (Math.abs(rt.cell.cx * BLOCK_SIZE + BLOCK_SIZE / 2 - x) > BLOCK_SIZE || Math.abs(rt.cell.cy * BLOCK_SIZE + BLOCK_SIZE / 2 - y) > BLOCK_SIZE) continue;
+        for (const b of rt.cell.buildings) {
+          if (b.destroyed || camH > groundHeightAt(b.x, b.y) + b.height + 3) continue;
+          if (Math.abs(x - b.x) < b.halfW + 4 && Math.abs(y - b.y) < b.halfH + 4) return Math.max(0.35, k - 0.16);
+        }
+      }
+    }
+    return 1;
+  }
+
   private updateCamera(dt: number, snap = false) {
     let shakeX = 0;
     let shakeY = 0;
@@ -4990,16 +5405,19 @@ export class StackDriftEngine {
       }
       // A tall truck hides the road from the usual low chase spot (worst on short landscape phones): sit higher and further back.
       const tall = this.selectedCar.heavy ? 1 : 0;
-      const backDist = (isPortrait ? 50 : 44) + tall * 7 + Math.min(8, kmh * 0.035) + this.camLong * 0.35 + (this.nitroActive ? 7 : 0);
-      const camH = (isPortrait ? 24 : 19.5) + tall * (this.compactView ? 8 : 5.5) - Math.min(2.2, kmh * 0.01) + this.pz * 0.55 + this.pGround;
+      const backDist = (isPortrait ? 50 : 44) + tall * 7 + Math.min(8, kmh * 0.035) + this.camLong * 0.35 + (this.nitroActive ? 7 : 0) + (this.megaK - 1) * 34;
+      const camH = (isPortrait ? 24 : 19.5) + tall * (this.compactView ? 8 : 5.5) - Math.min(2.2, kmh * 0.01) + this.pz * 0.55 + this.pGround + (this.megaK - 1) * 19;
       const cyw = Math.cos(this.chaseYaw);
       const syw = Math.sin(this.chaseYaw);
       const side = -this.camLat * 0.14;
       const vib = kmh > 65 ? (Math.random() - 0.5) * Math.min(0.28, (kmh - 65) * 0.0016) : 0;
+      const boomWant = this.clearBoom(cyw, syw, backDist, camH);
+      this.camBoom += (boomWant - this.camBoom) * (snap || boomWant < this.camBoom ? Math.min(1, snap ? 1 : dt * 16) : Math.min(1, dt * 3));
+      const boom = backDist * this.camBoom;
       const desired = this.tmpV.set(
-        this.px - cyw * backDist - syw * side + shakeX,
-        camH + shakeY * 0.3 + vib,
-        this.py - syw * backDist + cyw * side
+        this.px - cyw * boom - syw * side + shakeX,
+        camH + (1 - this.camBoom) * 9 + shakeY * 0.3 + vib,
+        this.py - syw * boom + cyw * side
       );
       this.camPos.lerp(desired, snap ? 1 : Math.min(1, dt * 14));
       const look = 48;
@@ -5065,6 +5483,8 @@ export class StackDriftEngine {
       if (Math.abs(x) < range && Math.abs(y) < range) radar.push({ x, y, kind: p.kind });
     }
     radar.push({ x: cpDx, y: cpDy, kind: 'checkpoint' });
+    for (const p of this.powers) if (Math.abs(p.x - this.px) < range && Math.abs(p.y - this.py) < range) radar.push({ x: p.x - this.px, y: p.y - this.py, kind: 'power' });
+    if (this.heli) radar.push({ x: this.heli.x - this.px, y: this.heli.y - this.py, kind: 'heli' });
     for (const rt of this.cells.values())
       for (const mk of rt.cell.medkits) {
         if (mk.collected) continue;
@@ -5095,6 +5515,7 @@ export class StackDriftEngine {
       };
     }
 
+    music.setState({ playing: this.phase === 'playing', stars: this.wantedStars, frenzy: this.rage.frenzy > 0, speed: Math.min(1, speedKmh / 240) });
     this.onHud({
       phase: this.phase,
       paused: this.paused,
@@ -5105,7 +5526,14 @@ export class StackDriftEngine {
       nitro: Math.round(this.nitro),
       nitroActive: this.nitroActive,
       combo: this.combo,
-      comboTimer: Math.max(0, Math.min(1, this.comboTimer / 3.5)),
+      comboTimer: Math.max(0, Math.min(1, this.comboM.timer / 3.5)),
+      comboProgress: this.comboM.progress,
+      rage: this.rage.value,
+      frenzy: this.rage.frenzy,
+      busted: this.bust,
+      buffs: POWER_KINDS.filter((k) => this.buffs[k]).map((k) => ({ kind: k, left: this.buffs[k]!, max: POWER_SECONDS[k] })),
+      timeLeft: this.runOpts.timeLimit ? Math.max(0, this.runOpts.timeLimit - this.survivalSec) : null,
+      stats: this.syncStats(),
       wantedStars: this.wantedStars,
       evade: this.evade,
       searching: this.wantedStars > 0 && this.seenAgo > 1.2,

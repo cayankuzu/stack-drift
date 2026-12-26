@@ -1,3 +1,4 @@
+import { music } from './music';
 // Hybrid Web Audio engine: procedural engine/drift/crashes + real recorded human screams & flesh — zero audio file cutouts, zero loop seams, instant zero-latency response.
 // Layers: meaty multi-oscillator V8 engine with 5-gear RPM + turbo whine, dual-bandpass tire drift screech,
 // road wind roar, wailing police siren, rain ambience, formant-synthesized horror/arcade screams & panic shouts,
@@ -200,13 +201,41 @@ class ArcadeSound {
     };
   }
 
+  private comp: DynamicsCompressorNode | null = null;
+  private capture: MediaStreamAudioDestinationNode | null = null;
+  /** The mixed game audio as a stream, for the clip recorder. */
+  public captureStream(): MediaStream | null {
+    if (!this.ctx || !this.comp) return null;
+    if (!this.capture) {
+      this.capture = this.ctx.createMediaStreamDestination();
+      this.comp.connect(this.capture);
+    }
+    return this.capture.stream;
+  }
+
   private busNode(bus: MixBus): GainNode | null {
     if (bus === 'engine') return this.engineBus;
     if (bus === 'scream') return this.screamBus;
     return this.sfxBus;
   }
 
+  /** Builds the whole audio graph while the loading screen is up; it stays suspended until a user gesture. */
+  public prepare() {
+    this.build();
+  }
+
   public unlock() {
+    if (typeof window === 'undefined') return;
+    this.build();
+    if (this.ctx?.state === 'suspended') {
+      this.ctx
+        .resume()
+        .then(() => this.exposeDebug())
+        .catch(() => {});
+    }
+  }
+
+  private build() {
     if (typeof window === 'undefined') return;
     if (!this.ctx) {
       const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -249,6 +278,8 @@ class ArcadeSound {
       const ch = buf.getChannelData(0);
       for (let i = 0; i < ch.length; i++) ch[i] = Math.random() * 2 - 1;
       this.noiseBuf = buf;
+      music.attach(ctx, master, buf);
+      this.comp = comp;
 
       // Panicked crowd murmur bed (voice-band noise with a nervous wobble), driven by updateCrowdPanic
       {
@@ -406,12 +437,6 @@ class ArcadeSound {
       this.ambienceGain = ambGain;
 
       this.exposeDebug();
-    }
-    if (this.ctx.state === 'suspended') {
-      this.ctx
-        .resume()
-        .then(() => this.exposeDebug())
-        .catch(() => {});
     }
   }
 
@@ -861,6 +886,57 @@ class ArcadeSound {
   public playHeal() {
     this.bumpCount('heal');
     [523, 659, 784, 1046].forEach((f, i) => this.tone('triangle', f, f, 0.16, 0.07, i * 0.06));
+  }
+
+  public playWhoosh(pan = 0) {
+    this.noise(0.32, 0.34, 'bandpass', 420, 2600, 1.4, 0, 'sfx', pan);
+    this.noise(0.22, 0.2, 'bandpass', 1900, 340, 1.2, 0.1, 'sfx', -pan * 0.6);
+  }
+
+  public playPower() {
+    for (let i = 0; i < 4; i++) this.tone('square', 330 * Math.pow(1.335, i), 330 * Math.pow(1.335, i), 0.09, 0.1, i * 0.055);
+    this.tone('sine', 90, 45, 0.3, 0.4);
+  }
+
+  /** Detuned roar plus sub drop when the driver loses it. */
+  public playRage() {
+    for (const f of [58, 61, 87, 92]) this.tone('sawtooth', f * 1.8, f, 1.1, 0.16);
+    this.noise(1.2, 0.3, 'lowpass', 1600, 140, 2);
+    this.tone('sine', 120, 28, 0.9, 0.7);
+  }
+
+  public playBusted() {
+    for (const [d, f] of [[0, 1500], [0.09, 1900], [0.42, 1450], [0.5, 1850]] as const) this.noise(0.05, 0.4, 'bandpass', f, f * 1.2, 6, d);
+    this.tone('sawtooth', 150, 62, 1.1, 0.24, 0.65);
+  }
+
+  private heliGain: GainNode | null = null;
+  /** Rotor thump, 0 = silent. */
+  public updateHeli(level: number) {
+    const ctx = this.ready();
+    if (!ctx) return;
+    if (!this.heliGain) {
+      if (level <= 0) return;
+      const src = this.noiseSource(true);
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 230;
+      const chop = ctx.createGain();
+      chop.gain.value = 0.5;
+      const lfo = ctx.createOscillator();
+      lfo.type = 'sawtooth';
+      lfo.frequency.value = 13;
+      const depth = ctx.createGain();
+      depth.gain.value = 0.5;
+      lfo.connect(depth).connect(chop.gain);
+      this.heliGain = ctx.createGain();
+      this.heliGain.gain.value = 0;
+      src.connect(lp).connect(chop).connect(this.heliGain);
+      this.connectOutput(ctx, this.heliGain, 'sfx');
+      src.start();
+      lfo.start();
+    }
+    this.heliGain.gain.setTargetAtTime(level * 0.9, ctx.currentTime, 0.2);
   }
 
   public playCheckpoint() {

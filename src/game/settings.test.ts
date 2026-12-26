@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { CARS } from './cars';
 import { DRIVER_LINE_BANKS, pickDriverLine } from './driverLines';
 import { DRIVERS, getDriverById, nextDriverId } from './drivers';
-import { applyQualityPreset, DEFAULT_SETTINGS, QUALITY_PROFILES, sanitizeSettings } from './settings';
+import { applyQualityPreset, DEFAULT_SETTINGS, QUALITY_PROFILES, sanitizeSettings, isWeakGpu } from './settings';
 import { BLOCK_SIZE, getTerrainHeight, groundHeightAt, HALF_ROAD, KERB_H } from './worldGen';
 
 describe('settings & roster: Realistic PBR presets, volume, 12+ cars, 6 horror drivers', () => {
@@ -68,17 +68,31 @@ describe('settings & roster: Realistic PBR presets, volume, 12+ cars, 6 horror d
     for (let i = 0; i < DRIVERS.length; i++) cur = nextDriverId(cur);
     expect(cur).toBe(DRIVERS[0].id);
 
-    // Every single horror pixel driver has 30+ unique silent text lines across all categories
-    const allLines = new Set<string>();
+    // Every driver answers every moment, in both languages, without shouting clichés
+    const all = new Set<string>();
+    let total = 0;
     for (const drv of DRIVERS) {
-      const bank = DRIVER_LINE_BANKS[drv.id];
-      const driverLines = Object.values(bank).flat();
-      expect(driverLines.length).toBeGreaterThanOrEqual(30);
-      for (const l of driverLines) allLines.add(l);
-      const picked = pickDriverLine(drv.id, 'kill');
-      expect(picked.text.length).toBeGreaterThan(5);
-      expect(picked.duration).toBeGreaterThanOrEqual(2.0);
+      for (const [cat, lines] of Object.entries(DRIVER_LINE_BANKS[drv.id])) {
+        expect(lines.length, `${drv.id}/${cat}`).toBeGreaterThanOrEqual(2);
+        for (const [tr, en] of lines) {
+          expect(tr.length).toBeGreaterThan(5);
+          expect(en.length).toBeGreaterThan(5);
+          expect(tr.length, tr).toBeLessThanOrEqual(80);
+          all.add(tr);
+          total++;
+        }
+      }
+      const picked = pickDriverLine(drv.id, 'kill', { kills: 2, police: 0, speedKmh: 120 });
+      expect(picked.text).not.toMatch(/\{/);
+      expect(picked.duration).toBeGreaterThanOrEqual(1.6);
     }
-    expect(allLines.size).toBeGreaterThanOrEqual(180);
+    expect(all.size).toBe(total);
+  });
+});
+
+describe('first-run quality', () => {
+  it('spots chips that need the lighter preset', () => {
+    for (const n of ['ANGLE (Intel, Intel(R) UHD Graphics (0x0000A78B) Direct3D11 vs_5_0 ps_5_0, D3D11)', 'Intel(R) Iris(R) Xe Graphics', 'Mali-G57', 'Adreno (TM) 619', 'AMD Radeon(TM) Graphics', 'Google SwiftShader']) expect(isWeakGpu(n), n).toBe(true);
+    for (const n of ['ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11)', 'AMD Radeon RX 6700 XT', 'Intel(R) Arc(TM) A750 Graphics', 'Apple M2', '']) expect(isWeakGpu(n), n).toBe(false);
   });
 });

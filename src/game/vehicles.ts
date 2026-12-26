@@ -628,6 +628,8 @@ function addHeadlightFx(rig: CarRig, frontX: number, y: number, halfW: number) {
 }
 
 // ── Player car: 12 distinct realistic 3D vehicles (Ferrari 458 GLB, Khronos Concept GLB + bespoke PBR fleet) ──
+let hoodPlane: THREE.BufferGeometry | null = null;
+
 export function buildPlayerCar(spec: CarSpec): CarRig {
   const color = new THREE.Color(spec.bodyColor).getHex();
   let rig: CarRig | null = null;
@@ -732,7 +734,8 @@ export function buildPlayerCar(spec: CarSpec): CarRig {
     polygonOffset: true,
     polygonOffsetFactor: -3,
   });
-  const hoodBlood = new THREE.Mesh(new THREE.PlaneGeometry(rig.length * 0.42, rig.width * 0.78).rotateX(-Math.PI / 2), hoodBloodMat);
+  const hoodBlood = new THREE.Mesh((hoodPlane ??= new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2)), hoodBloodMat);
+  hoodBlood.scale.set(rig.length * 0.42, 1, rig.width * 0.78);
   hoodBlood.position.set(rig.length * 0.24, spec.heavy ? 9.8 : 5.4, 0);
   hoodBlood.renderOrder = 4;
   rig.body.add(hoodBlood);

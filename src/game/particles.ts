@@ -34,14 +34,19 @@ attribute float aSize;
 attribute float aAlpha;
 attribute vec3 aColor;
 uniform float uScale;
+uniform vec2 uNear;
 varying vec3 vColor;
 varying float vAlpha;
 #include <fog_pars_vertex>
 void main() {
   vColor = aColor;
-  vAlpha = aAlpha;
   vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-  gl_PointSize = min(900.0, aSize * uScale / max(1.0, -mvPosition.z));
+  float dist = max(1.0, -mvPosition.z);
+  float px = aSize * uScale / dist;
+  // Billboards close to the lens fade out instead of whiting out the screen
+  float maxPx = uScale * 0.62;
+  vAlpha = aAlpha * smoothstep(uNear.x, uNear.y, dist) * mix(1.0, 0.45, smoothstep(maxPx * 0.5, maxPx * 1.6, px));
+  gl_PointSize = min(maxPx, px);
   gl_Position = projectionMatrix * mvPosition;
   #include <fog_vertex>
 }`;
@@ -80,7 +85,7 @@ class SpriteLayer {
   private readonly material: THREE.ShaderMaterial;
   private readonly kindList: SpriteKind[];
 
-  constructor(cap: number, additive: boolean, map: THREE.Texture, kindList: SpriteKind[]) {
+  constructor(cap: number, additive: boolean, map: THREE.Texture, kindList: SpriteKind[], near: [number, number]) {
     this.cap = cap;
     this.kindList = kindList;
     this.pos = new Float32Array(cap * 3);
@@ -102,7 +107,7 @@ class SpriteLayer {
     geo.setDrawRange(0, 0);
     geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e7);
     this.material = new THREE.ShaderMaterial({
-      uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uScale: { value: 400 }, uMap: { value: map } }]),
+      uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uScale: { value: 400 }, uMap: { value: map }, uNear: { value: new THREE.Vector2(near[0], near[1]) } }]),
       vertexShader: VERT,
       fragmentShader: FRAG,
       transparent: true,
@@ -421,9 +426,9 @@ export class FxSystem {
 
   constructor() {
     const softTex = getSoftParticleTexture();
-    this.add = new SpriteLayer(1600, true, softTex, ['fire', 'spark', 'nitro', 'glow', 'star']);
-    this.soft = new SpriteLayer(2400, false, softTex, ['water', 'blood', 'leaf', 'feather']);
-    this.smoke = new SpriteLayer(900, false, getSmokeTexture(), ['smoke', 'dust']);
+    this.add = new SpriteLayer(1600, true, softTex, ['fire', 'spark', 'nitro', 'glow', 'star'], [10, 52]);
+    this.soft = new SpriteLayer(2400, false, softTex, ['water', 'blood', 'leaf', 'feather'], [3, 16]);
+    this.smoke = new SpriteLayer(900, false, getSmokeTexture(), ['smoke', 'dust'], [26, 96]);
     this.debris = new DebrisLayer(560);
     this.decals = {
       skid: new DecalLayer(1100, getSkidTexture(), 0.72, 0.28),
@@ -488,7 +493,7 @@ export class FxSystem {
     for (let i = 0; i < this.n(big ? 26 : 14); i++) {
       const a = Math.random() * Math.PI * 2;
       const s = (30 + Math.random() * 110) * r;
-      this.sprite('fire', x, y, h + Math.random() * 8, Math.cos(a) * s, Math.sin(a) * s, 40 + Math.random() * 120 * r, (14 + Math.random() * 16) * r, 0.5 + Math.random() * 0.5, Math.random() < 0.5 ? 0xffd27a : 0xff8a2a, -30);
+      this.sprite('fire', x, y, h + Math.random() * 8, Math.cos(a) * s, Math.sin(a) * s, 40 + Math.random() * 120 * r, (14 + Math.random() * 16) * r, 0.5 + Math.random() * 0.5, Math.random() < 0.5 ? 0xb8743a : 0xb24a14, -30);
     }
     for (let i = 0; i < this.n(big ? 16 : 8); i++) {
       const a = Math.random() * Math.PI * 2;
@@ -505,7 +510,7 @@ export class FxSystem {
       const s = 40 + Math.random() * 160 * r;
       this.chunk(x, y, h + 6, Math.cos(a) * s, Math.sin(a) * s, 80 + Math.random() * 160, Math.random() < 0.5 ? 0x26272b : 0x52463c, 1.6 + Math.random() * 2.8);
     }
-    this.sprite('glow', x, y, h + 8, 0, 0, 0, big ? 70 : 40, 0.35, 0xffb050);
+    this.sprite('glow', x, y, h + 8, 0, 0, 0, big ? 48 : 30, 0.28, 0x8a4c1c);
     this.decal('scorch', x, y, big ? 46 : 26, big ? 46 : 26, Math.random() * Math.PI, 0x0a0a0a);
   }
 

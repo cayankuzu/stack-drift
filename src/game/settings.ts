@@ -27,6 +27,9 @@ export interface GameSettings {
   sfxVolume: number;
   /** Human screams level 0..1 (capped so they never drown out engine/impacts). */
   screamVolume: number;
+  musicVolume: number;
+  /** Record the last seconds of each run as a shareable vertical video. */
+  clips: 'auto' | 'on' | 'off';
   /** 0 = pure simulation, 1 = full traction/stability assist. */
   drivingAssist: number;
   /** Automatic throttle (recommended on mobile/tablet; optional on desktop). */
@@ -106,13 +109,30 @@ export function isTouchDevice(): boolean {
   return Boolean(window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0);
 }
 
+/** Integrated and phone chips run "medium" at twice the frame rate of "high". */
+export function isWeakGpu(name: string): boolean {
+  return /swiftshader|llvmpipe|basic render|mali|adreno|powervr|videocore/i.test(name) || (/intel/i.test(name) && !/\barc\b/i.test(name)) || /radeon(\(tm\))? (graphics|vega)/i.test(name);
+}
+
+function gpuName(): string {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2');
+    const ext = gl?.getExtension('WEBGL_debug_renderer_info');
+    const name = gl ? String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER)) : '';
+    gl?.getExtension('WEBGL_lose_context')?.loseContext();
+    return name;
+  } catch {
+    return '';
+  }
+}
+
 function detectDefaultPreset(): QualityPreset {
   if (typeof window === 'undefined') return 'high';
   const coarse = isTouchDevice();
   const small = Math.min(window.innerWidth, window.innerHeight) < 600;
   const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 8 : 8;
   if (coarse && (small || cores <= 4)) return 'low';
-  if (coarse || cores <= 4) return 'medium';
+  if (coarse || cores <= 4 || isWeakGpu(gpuName())) return 'medium';
   return 'high';
 }
 
@@ -134,6 +154,8 @@ export const DEFAULT_SETTINGS: GameSettings = {
   engineVolume: 0.85,
   sfxVolume: 0.8,
   screamVolume: 0.5,
+  musicVolume: 0.45,
+  clips: 'auto',
   drivingAssist: 0.6,
   autoGas: false,
   autoOptimize: true,
@@ -170,6 +192,8 @@ export function sanitizeSettings(p: Record<string, unknown>, base: GameSettings 
     engineVolume: num(p.engineVolume, 0, 1, base.engineVolume),
     sfxVolume: num(p.sfxVolume, 0, 1, base.sfxVolume),
     screamVolume: num(p.screamVolume, 0, 1, base.screamVolume),
+    musicVolume: num(p.musicVolume, 0, 1, base.musicVolume),
+    clips: pick(p.clips, ['auto', 'on', 'off'] as const, base.clips),
     drivingAssist: num(p.drivingAssist, 0, 1, base.drivingAssist),
     autoGas: typeof p.autoGas === 'boolean' ? p.autoGas : base.autoGas,
     autoOptimize: typeof p.autoOptimize === 'boolean' ? p.autoOptimize : base.autoOptimize,
@@ -218,32 +242,6 @@ export function applyQualityPreset(preset: QualityPreset): Partial<GameSettings>
     renderScale: preset === 'low' ? 0.85 : preset === 'medium' ? 0.95 : 1.0,
   };
 }
-
-export const CAMERA_LABELS: Record<CameraMode, string> = {
-  chase: 'Takip 3B',
-  cockpit: 'Kokpit',
-  isometric: '2.5D',
-};
-
-export const QUALITY_LABELS: Record<QualityPreset, string> = {
-  low: 'Düşük',
-  medium: 'Orta',
-  high: 'Yüksek',
-};
-
-export const ATMOSPHERE_LABELS: Record<Atmosphere, string> = {
-  sunset: 'Kanlı Akşam',
-  neon: 'Gece Kabusu',
-  rain: 'Kanlı Yağmur',
-  fog: 'Sisli Dehşet',
-};
-
-export const VIOLENCE_LABELS: Record<ViolenceLevel, string> = {
-  extreme: 'Ultra Kanlı',
-  high: 'Kanlı',
-  arcade: 'Arcade',
-  clean: 'Temiz',
-};
 
 export function nextCameraMode(current: CameraMode): CameraMode {
   if (current === 'chase') return 'cockpit';

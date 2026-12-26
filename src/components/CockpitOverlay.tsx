@@ -1,3 +1,4 @@
+import { T } from '../i18n';
 import React from 'react';
 
 interface CockpitOverlayProps {
@@ -152,7 +153,7 @@ export const CockpitOverlay: React.FC<CockpitOverlayProps> = ({
           </div>
           <div className="cluster-speed">
             <strong>{speedKmh}</strong>
-            <span>KM/S · {gear > 0 ? `${gear}. VİTES` : gear < 0 ? 'GERİ' : 'N'}</span>
+            <span>{T('KM/S', 'KM/H')} · {gear > 0 ? T(`${gear}. VİTES`, `GEAR ${gear}`) : gear < 0 ? T('GERİ', 'REV') : 'N'}</span>
           </div>
           <div className="cluster-status-row">
             <span className={`cluster-lamp ${hpPct < 35 ? 'is-danger' : ''}`}>HASAR</span>

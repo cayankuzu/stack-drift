@@ -4,6 +4,16 @@ Açık şehirde drift, yıkım ve polis kaçışı: tarayıcıda çalışan 3B a
 
 **Oyna:** https://cayankuzu.github.io/stack-drift/
 
+## Oynanış
+
+- **Skor** makas, drift, yıkım, polis ve kontrol noktasından gelir; kombo çarpanı büyütür. Boş durmak puan vermez, polis duran aracı kuşatıp yakalar.
+- **Öfke modu**: göstergeyi doldurunca kısa süre hasar almazsın ve puan ikiye katlanır.
+- **Güç kutuları**, tamir kitleri, 5 yıldızda helikopter.
+- **Görevler ve rütbe**, araç başına motor/zırh/nitro yükseltmesi.
+- **Günün Avı**: herkese aynı araç, aynı kural, 90 saniye.
+- **Paylaşım**: her turun en iyi 12 saniyesi dikey klip olur; skor kartı ve arkadaşına meydan okuma bağlantısı (`?vs=skor&by=ad`).
+- Türkçe ve İngilizce. Kan seviyesi ayarlardan değişir (Vahşet, Kanlı, Hafif, Kansız).
+
 ## Kontroller
 
 | Tuş | İşlev |
@@ -13,9 +23,11 @@ Açık şehirde drift, yıkım ve polis kaçışı: tarayıcıda çalışan 3B a
 | A D / ← → | Direksiyon |
 | Space | El freni, drift başlat |
 | Shift | Nitro |
-| C | Kamera (2.5D, takip, kokpit) |
+| C | Kamera (takip, kokpit, kuşbakışı) |
+| R | Baştan başla |
+| Esc / P | Duraklat, ayarlar |
 
-Drift: Space ile arkayı kaydır, gazı basılı tutarak kaymayı sürdür, direksiyonla açıyı ayarla, gazı kesince araba toparlanır.
+Telefonda yatay tut: solda kaydırmalı direksiyon, sağda drift, nitro ve fren; gaz otomatiktir.
 
 ## Geliştirme
 
@@ -25,5 +37,7 @@ npm run dev      # http://localhost:5178
 npm test
 npm run build
 ```
+
+`VITE_QA=1` ile alınan derleme, otomatik testler için oyun motorunu `window.__engine` olarak açar; yayın derlemesinde kapalıdır.
 
 `main` dalına her push GitHub Actions ile GitHub Pages'e yayınlanır.

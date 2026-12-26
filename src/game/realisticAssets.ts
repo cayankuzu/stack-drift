@@ -9,6 +9,18 @@ import { clone as cloneSkinned, retargetClip } from 'three/examples/jsm/utils/Sk
 import { bakeSkinnedArchetype, SkinnedArchetype } from './skinnedCrowd';
 import type { CarRig, WheelRig } from './vehicles';
 
+/** Light bars and taxi signs: every car of a kind shares the same boxes, so restarts add nothing to the GPU. */
+const boxes = new Map<string, THREE.BoxGeometry>();
+function sharedBox(w: number, h: number, d: number): THREE.BoxGeometry {
+  const key = `${w}|${h}|${d}`;
+  let g = boxes.get(key);
+  if (!g) boxes.set(key, (g = new THREE.BoxGeometry(w, h, d)));
+  return g;
+}
+let lightBarMat: THREE.MeshStandardMaterial | null = null;
+let taxiSignMat: THREE.MeshStandardMaterial | null = null;
+
+
 /** Kenney Car Kit (CC0, www.kenney.nl) — low-poly but clean real modelled vehicles. */
 export const KENNEY_CARS = [
   'sedan',
@@ -73,7 +85,7 @@ export type QuatHumanKey =
   | 'woman_suit'
   | 'woman_worker';
 
-export type HumanModel = 'soldier' | 'michelle' | 'rpm' | QuatHumanKey;
+export type HumanModel = 'soldier' | QuatHumanKey;
 
 /** 6 distinct sculpted Quaternius urban human archetypes used for GPU-instanced massive crowds (30 draw calls for 300+ humans!). */
 export const CROWD_ARCHETYPES: readonly QuatHumanKey[] = [
@@ -141,8 +153,6 @@ export interface RealisticAssetBundle {
   pbr: Record<'asphalt' | 'brick' | 'concrete' | 'cobble' | 'grass' | 'metal', PbrSet>;
   ferrari: GLTF | null;
   soldier: GLTF | null;
-  michelle: GLTF | null;
-  rpmMan: GLTF | null;
   concept: GLTF | null;
   humans: Record<QuatHumanKey, GLTF | null>;
   props: Record<PropModel, GLTF | null>;
@@ -364,8 +374,6 @@ class RealisticAssetManager {
     },
     ferrari: null,
     soldier: null,
-    michelle: null,
-    rpmMan: null,
     concept: null,
     kenney: {},
     humans: {
@@ -439,21 +447,16 @@ class RealisticAssetManager {
         new Promise((resolve) => gltfLoader.load(url, (g) => resolve(g), undefined, () => resolve(null)));
 
       const names = ['asphalt', 'brick', 'concrete', 'cobble', 'grass', 'metal'] as const;
-      const texPromises = names.flatMap((n) => [loadTex(`${ASSET}textures/${n}_diff.jpg`, true), loadTex(`${ASSET}textures/${n}_nor.jpg`, false)]);
+      const texPromises = names.flatMap((n) => [loadTex(`${ASSET}textures/${n}_diff.webp`, true), loadTex(`${ASSET}textures/${n}_nor.webp`, false)]);
       const propKeys = Object.keys(PROP_FILES) as PropModel[];
       const propPromise = Promise.all(propKeys.map((k) => loadGlb(`${ASSET}models/props/${PROP_FILES[k]}.glb`)));
       const humanPromise = Promise.all(QUAT_HUMAN_KEYS.map((k) => loadGlb(`${ASSET}models/humans/${k}.glb`)));
       const kenneyPromise = Promise.all(KENNEY_CARS.map((k) => loadGlb(`${ASSET}models/kenney/${k}.glb`)));
 
-      const liteDevice =
-        typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0);
-      const [hdr, ferrari, soldier, michelle, rpmMan, concept, ...texes] = await Promise.all([
+      const [hdr, ferrari, soldier, concept, ...texes] = await Promise.all([
         loadHdr,
         loadGlb(ASSET + 'models/ferrari.glb'),
         loadGlb(ASSET + 'models/soldier.glb'),
-        // Extra Mixamo humans are only variety for special NPCs: skip ~4.5 MB on phones/tablets
-        liteDevice ? Promise.resolve(null) : loadGlb(ASSET + 'models/michelle.glb'),
-        liteDevice ? Promise.resolve(null) : loadGlb(ASSET + 'models/rpm_man.glb'),
         loadGlb(ASSET + 'models/carconcept_lite.glb'),
         ...texPromises,
       ]);
@@ -475,12 +478,10 @@ class RealisticAssetManager {
       });
       this.bundle.ferrari = ferrari as GLTF | null;
       this.bundle.soldier = soldier as GLTF | null;
-      this.bundle.michelle = michelle as GLTF | null;
-      this.bundle.rpmMan = rpmMan as GLTF | null;
       this.bundle.concept = concept as GLTF | null;
 
       // Sanitize ALL loaded human GLBs globally so nothing can ever render white/untextured
-      const allLivingGlbs: (GLTF | null)[] = [soldier, michelle, rpmMan, ...humans];
+      const allLivingGlbs: (GLTF | null)[] = [soldier, ...humans];
       for (const g of allLivingGlbs) {
         g?.scene.traverse((o) => {
           const m = o as THREE.SkinnedMesh;
@@ -608,8 +609,6 @@ class RealisticAssetManager {
   }
 
   private humanGltf(model: HumanModel): GLTF | null {
-    if (model === 'michelle') return this.bundle.michelle;
-    if (model === 'rpm') return this.bundle.rpmMan;
     if (model === 'soldier') return this.bundle.soldier;
     return this.bundle.humans[model];
   }
@@ -673,10 +672,8 @@ class RealisticAssetManager {
   private static readonly HUMAN_MODELS: HumanModel[] = [
     'man_casual',
     'woman_casual',
-    'michelle',
     'man_punk',
     'woman_punk',
-    'rpm',
     'man_suit',
     'woman_suit',
     'soldier',
@@ -692,7 +689,7 @@ class RealisticAssetManager {
     const model = avail[variant % avail.length];
     const gltf = this.humanGltf(model)!;
     const quat = this.isQuatHuman(model);
-    const gender: 'female' | 'male' = model === 'michelle' || model.startsWith('woman_') ? 'female' : 'male';
+    const gender: 'female' | 'male' = model.startsWith('woman_') ? 'female' : 'male';
     const yaw = quat ? Math.PI / 2 : -Math.PI / 2;
     const { raw, wrapper, mixer } = this.instantiate(gltf, model, HUMAN_HEIGHT * (0.92 + ((variant >> 3) % 7) * 0.025), yaw);
     const tint = new THREE.Color(tintHex);
@@ -1134,9 +1131,9 @@ class RealisticAssetManager {
     }
     root.userData.lod = { small: [], shadow: [] };
     if (key === 'police') {
-      const red = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.8, t.width * 0.24), sirenRed());
+      const red = new THREE.Mesh(sharedBox(1.6, 0.8, t.width * 0.24), sirenRed());
       red.position.set(-1.2, t.height + 0.35, -t.width * 0.14);
-      const blue = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.8, t.width * 0.24), sirenBlue());
+      const blue = new THREE.Mesh(sharedBox(1.6, 0.8, t.width * 0.24), sirenBlue());
       blue.position.set(-1.2, t.height + 0.35, t.width * 0.14);
       cabinGroup.add(red, blue);
     }
@@ -1196,17 +1193,17 @@ class RealisticAssetManager {
     root.userData.lod = { small: lodSmall, shadow: lodShadow };
     const roofY = 8.6;
     if (livery === 'police') {
-      const barMat = new THREE.MeshStandardMaterial({ color: 0x15171b, roughness: 0.5, metalness: 0.4 });
-      const bar = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.6, t.width * 0.62), barMat);
+      const barMat = (lightBarMat ??= new THREE.MeshStandardMaterial({ color: 0x15171b, roughness: 0.5, metalness: 0.4 }));
+      const bar = new THREE.Mesh(sharedBox(2.2, 0.6, t.width * 0.62), barMat);
       bar.position.set(-1.5, roofY, 0);
       cabinGroup.add(bar);
-      const red = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.9, t.width * 0.28), sirenRed());
+      const red = new THREE.Mesh(sharedBox(1.8, 0.9, t.width * 0.28), sirenRed());
       red.position.set(-1.5, roofY + 0.7, -t.width * 0.16);
-      const blue = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.9, t.width * 0.28), sirenBlue());
+      const blue = new THREE.Mesh(sharedBox(1.8, 0.9, t.width * 0.28), sirenBlue());
       blue.position.set(-1.5, roofY + 0.7, t.width * 0.16);
       cabinGroup.add(red, blue);
     } else if (livery === 'taxi') {
-      const sign = new THREE.Mesh(new THREE.BoxGeometry(2.4, 1.4, 4.6), new THREE.MeshStandardMaterial({ color: 0xd99e1c, emissive: 0xd98a00, emissiveIntensity: 0.75 }));
+      const sign = new THREE.Mesh(sharedBox(2.4, 1.4, 4.6), (taxiSignMat ??= new THREE.MeshStandardMaterial({ color: 0xd99e1c, emissive: 0xd98a00, emissiveIntensity: 0.75 })));
       sign.position.set(-1.5, roofY + 0.5, 0);
       cabinGroup.add(sign);
     }

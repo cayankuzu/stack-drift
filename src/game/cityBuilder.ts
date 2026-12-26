@@ -147,41 +147,39 @@ function surfaceMat(kind: Surface): THREE.MeshStandardMaterial {
     const pbr = realisticAssets.bundle.pbr;
     const src =
       kind === 'asphalt' ? pbr.asphalt : kind === 'grass' ? pbr.grass : kind === 'cobble' ? pbr.cobble : kind === 'industrial' ? pbr.concrete : pbr.concrete;
-    const tint =
-      kind === 'asphalt'
-        ? 0x62666e
-        : kind === 'tiles'
-          ? 0x565c68
-          : kind === 'industrial'
-            ? 0x52565e
-            : kind === 'roof'
-              ? 0x383c44
-              : kind === 'sidewalk'
-                ? 0x60646c
-                : kind === 'grass'
-                  ? 0x556448
-                  : 0x666058;
     m = new THREE.MeshStandardMaterial({
-      color: tint,
       map: src.map ?? undefined,
       normalMap: src.normal ?? undefined,
       normalScale: new THREE.Vector2(kind === 'asphalt' ? 1.0 : 0.8, kind === 'asphalt' ? 1.0 : 0.8),
       roughness: kind === 'asphalt' ? 0.72 : kind === 'grass' ? 0.94 : 0.8,
       metalness: kind === 'asphalt' ? 0.08 : 0.03,
     });
-    if (!src.map) m.color.set(kind === 'asphalt' ? 0x1d2026 : kind === 'grass' ? 0x2a3822 : 0x454952);
   }
   surfaceCache.set(key, m);
   applyWetness(m, kind);
   return m;
 }
 
+/** Linear multipliers over the photo textures (whose mean albedo is only 0.05 to 0.15) towards real-world ground tones. */
+const SURFACE_TINT: Record<Surface, [number, number, number]> = {
+  asphalt: [0.62, 0.72, 0.98],
+  sidewalk: [1.1, 1.3, 1.78],
+  tiles: [1.05, 1.22, 1.64],
+  industrial: [0.92, 1.1, 1.4],
+  roof: [0.6, 0.72, 0.95],
+  grass: [0.72, 1.12, 1.05],
+  cobble: [0.72, 0.95, 1.5],
+};
+
 function applyWetness(m: THREE.MeshStandardMaterial, kind: Surface) {
   if (isPixel()) return;
   const base = kind === 'asphalt' ? 0.72 : kind === 'grass' ? 0.94 : 0.8;
   m.roughness = THREE.MathUtils.lerp(base, kind === 'grass' ? 0.65 : 0.18, wetness);
   m.envMapIntensity = 0.75 + wetness * 1.3;
-  if (kind === 'asphalt') m.color.setHex(0x62666e).multiplyScalar(1 - wetness * 0.35);
+  const [r, g, b] = SURFACE_TINT[kind];
+  m.color.setRGB(r, g, b);
+  // Wet stone and concrete darken more than asphalt, which is dark already
+  m.color.multiplyScalar(1 - wetness * (kind === 'asphalt' ? 0.3 : kind === 'grass' ? 0.2 : 0.5));
 }
 
 /** 0 = dry, 1 = soaking wet (rainy night): glossy, reflective asphalt. */
@@ -351,7 +349,9 @@ function facadeMat(kind: FacadeKind, variant: number): THREE.MeshStandardMateria
     emissiveIntensity: 1,
     roughnessMap: isPixel() ? undefined : set.roughnessMap,
     roughness: isPixel() ? 0.9 : 1,
-    metalness: isPixel() ? 0 : isGlass ? 0.65 : kind === 'warehouse' ? 0.35 : 0.04,
+    // The facade paintings are very dark; lift them so walls read as walls at dusk
+    color: isPixel() ? 0xffffff : new THREE.Color().setScalar(isGlass ? 2.6 : 1.9),
+    metalness: isPixel() ? 0 : isGlass ? 0.35 : kind === 'warehouse' ? 0.2 : 0.04,
     envMapIntensity: isGlass ? 1.5 : 0.8,
     flatShading: isPixel(),
   });
@@ -1218,13 +1218,14 @@ export function buildBarrelMesh(x: number, y: number, isGasPump = false, groundY
 export function buildMedkitMesh(x: number, y: number): THREE.Group {
   const g = new THREE.Group();
   const inner = new THREE.Group();
+  // White first-aid case with a green band, and a big floating cross that reads from far away
   const box = new THREE.Mesh(
-    cachedGeo('medkit', () => merge([[bx(9.5, 6.2, 9.5, 0, 3.2, 0), 0x1a2620], [bx(9.8, 1.1, 9.8, 0, 3.0, 0), 0x0e1612]])),
-    vcMat(0.42, 0.35, 'medkit')
+    cachedGeo('medkit', () => merge([[bx(9.5, 6.2, 7, 0, 3.2, 0), 0xf1f3ee], [bx(9.8, 1.5, 7.3, 0, 3.1, 0), 0x12a150], [bx(3.6, 1, 1, 0, 6.9, 0), 0x23302a]])),
+    vcMat(0.45, 0.05, 'medkit')
   );
   const cross = new THREE.Mesh(
-    cachedGeo('medcross', () => mergeGeometries([new THREE.BoxGeometry(7.8, 7.8, 2.4).translate(0, 8.2, 0), new THREE.BoxGeometry(2.4, 7.8, 7.8).translate(0, 8.2, 0)], false)!),
-    glow(0x22ff7a, 3.2, 'medcross')
+    cachedGeo('medcross', () => mergeGeometries([new THREE.BoxGeometry(9, 3, 2.4).translate(0, 15, 0), new THREE.BoxGeometry(3, 9, 2.4).translate(0, 15, 0)])!),
+    glow(0x22ff7a, 2.2, 'medcross')
   );
   inner.add(box, cross);
   // Crisp glowing emerald ground repair pad ring + soft green road glow (no solid spike!)
@@ -1250,7 +1251,7 @@ export function buildCoinMesh(x: number, y: number): THREE.Mesh {
       c.rotateX(Math.PI / 2);
       return c;
     }),
-    std(0xe0a72a, 0.42, 0.85, { emissive: 0x3a2600, emissiveIntensity: 0.6, envMapIntensity: 0.6 }, 'coin')
+    std(0xffc23a, 0.36, 0.55, { emissive: 0x8a5200, emissiveIntensity: 0.75, envMapIntensity: 0.6 }, 'coin')
   );
   mesh.position.set(x, 7.5, y);
   mesh.castShadow = true;

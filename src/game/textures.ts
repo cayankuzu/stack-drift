@@ -801,6 +801,9 @@ export function getBeamTexture(): THREE.Texture {
 // ─────────────────────────────────────────────────────────────────────────────
 export type SkyKind = 'night' | 'rain' | 'fog' | 'sunset';
 
+/** Horizon haze per sky; the scene fog uses the same colour so distant blocks melt into the sky. */
+export const SKY_HAZE: Record<SkyKind, string> = { sunset: '#8d463c', night: '#2a2147', rain: '#374453', fog: '#808684' };
+
 export function paintSkyCanvas(kind: SkyKind, style: TexStyle): HTMLCanvasElement {
   const pixel = style === 'pixel';
   const W = pixel ? 512 : 2048;
@@ -809,37 +812,35 @@ export function paintSkyCanvas(kind: SkyKind, style: TexStyle): HTMLCanvasElemen
   const rnd = mulberry32(2024);
   const stops: Record<SkyKind, [number, string][]> = {
     night: [
-      [0, '#04050d'],
-      [0.28, '#0b0c1c'],
-      [0.43, '#171127'],
-      [0.495, '#140d1b'],
-      [0.54, '#140d1b'],
-      [1, '#09070f'],
+      [0, '#070a1f'],
+      [0.24, '#131540'],
+      [0.38, '#33205f'],
+      [0.46, '#6a2f78'],
+      [0.5, '#2b2148'],
+      [1, '#15122a'],
     ],
     rain: [
-      [0, '#06080d'],
-      [0.32, '#0e131b'],
-      [0.44, '#181f29'],
-      [0.495, '#13181f'],
-      [0.54, '#13181f'],
-      [1, '#0a0d12'],
+      [0, '#141c28'],
+      [0.3, '#26323f'],
+      [0.44, '#46566a'],
+      [0.5, '#364352'],
+      [1, '#1c242e'],
     ],
     fog: [
-      [0, '#0d1013'],
-      [0.32, '#181c20'],
-      [0.44, '#22262b'],
-      [0.495, '#222428'],
-      [0.54, '#222428'],
-      [1, '#15171a'],
+      [0, '#4b5357'],
+      [0.3, '#6a7274'],
+      [0.44, '#8a8f8c'],
+      [0.5, '#7f8583'],
+      [1, '#4a4e4e'],
     ],
     sunset: [
-      [0, '#060409'],
-      [0.2, '#14080e'],
-      [0.35, '#2b0f15'],
-      [0.45, '#4c1619'],
-      [0.495, '#2a1419'],
-      [0.535, '#221218'],
-      [1, '#120a0e'],
+      [0, '#1a1236'],
+      [0.18, '#43204d'],
+      [0.32, '#8a2f45'],
+      [0.42, '#d9532f'],
+      [0.475, '#ff9a48'],
+      [0.5, '#96483a'],
+      [1, '#3a1d22'],
     ],
   };
   const g = ctx.createLinearGradient(0, 0, 0, H);
@@ -879,7 +880,7 @@ export function paintSkyCanvas(kind: SkyKind, style: TexStyle): HTMLCanvasElemen
       const y = H * (0.05 + rnd() * 0.41);
       const rr = (pixel ? 14 : 65) + rnd() * (pixel ? 35 : 175);
       const cg = ctx.createRadialGradient(x, y, 0, x, y, rr);
-      const v = kind === 'fog' ? '58,64,70' : kind === 'sunset' ? '64,22,26' : '42,48,58';
+      const v = kind === 'fog' ? '132,138,134' : kind === 'sunset' ? '70,20,44' : '34,42,54';
       cg.addColorStop(0, `rgba(${v},${0.15 + rnd() * 0.16})`);
       cg.addColorStop(1, `rgba(${v},0)`);
       ctx.fillStyle = cg;
@@ -891,24 +892,29 @@ export function paintSkyCanvas(kind: SkyKind, style: TexStyle): HTMLCanvasElemen
     const sx = W * 0.28;
     const sy = H * 0.46;
     const sg = ctx.createRadialGradient(sx, sy, 0, sx, sy, H * 0.24);
-    sg.addColorStop(0, 'rgba(215,58,38,0.62)');
-    sg.addColorStop(0.25, 'rgba(145,26,24,0.34)');
-    sg.addColorStop(1, 'rgba(72,14,18,0)');
+    sg.addColorStop(0, 'rgba(255,214,140,0.95)');
+    sg.addColorStop(0.16, 'rgba(255,150,70,0.6)');
+    sg.addColorStop(0.5, 'rgba(230,70,40,0.24)');
+    sg.addColorStop(1, 'rgba(160,40,50,0)');
     ctx.fillStyle = sg;
     ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#fff0c4';
+    ctx.beginPath();
+    ctx.arc(sx, sy - H * 0.012, H * 0.026, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   // Smooth atmospheric horizon haze band seamlessly matching 3D scene fog (NO cheap blocky 2D skyline wall!)
   const horizon = H * 0.5;
-  const fogHex = kind === 'fog' ? '#222428' : kind === 'sunset' ? '#221218' : kind === 'rain' ? '#13181f' : '#140d1b';
-  const hazeRgb = kind === 'fog' ? '34,36,40' : kind === 'sunset' ? '34,18,24' : kind === 'rain' ? '19,24,31' : '20,13,27';
-  const haze = ctx.createLinearGradient(0, horizon - H * 0.12, 0, horizon + H * 0.06);
+  const fogHex = SKY_HAZE[kind];
+  const hazeRgb = [1, 3, 5].map((i) => parseInt(fogHex.slice(i, i + 2), 16)).join(',');
+  const haze = ctx.createLinearGradient(0, horizon - H * 0.07, 0, horizon + H * 0.06);
   haze.addColorStop(0, `rgba(${hazeRgb},0)`);
   haze.addColorStop(0.55, `rgba(${hazeRgb},0.78)`);
   haze.addColorStop(0.78, `rgba(${hazeRgb},1)`);
   haze.addColorStop(1, fogHex);
   ctx.fillStyle = haze;
-  ctx.fillRect(0, horizon - H * 0.12, W, H * 0.18);
+  ctx.fillRect(0, horizon - H * 0.07, W, H * 0.13);
 
   ctx.fillStyle = fogHex;
   ctx.fillRect(0, horizon + H * 0.04, W, H - (horizon + H * 0.04));
