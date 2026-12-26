@@ -2667,7 +2667,7 @@ export class StackDriftEngine {
    * where they slap flat in 3D PBR lighting and slowly ooze/slide down the lens! ZERO 2D flat stickers!
    */
   private addScreenGore(model: HumanModel, kmh: number, extreme: boolean, gory: boolean) {
-    if (this.settings.violence === 'clean') return;
+    if (this.settings.violence === 'clean' || this.settings.violence === 'arcade') return;
     const zLens = -2.35;
     const halfH = Math.abs(zLens) * Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
     const halfW = halfH * Math.max(0.48, this.camera.aspect);

@@ -30,8 +30,8 @@ export interface DriverFaceProps {
 export const goreFor = (v: ViolenceLevel) => (v === 'extreme' ? 1 : v === 'high' ? 0.85 : v === 'arcade' ? 0.3 : 0);
 
 /** Shown until the live face has compiled (a few seconds on slow computers). */
-const stillUrl = (id: DriverId) => `${import.meta.env.BASE_URL}assets/faces/${id}.webp`;
-const still = (id: DriverId, v: ViolenceLevel) => (goreFor(v) > 0.5 ? { background: `center / 100% 100% url(${stillUrl(id)})`, imageRendering: 'pixelated' as const } : undefined);
+const stillUrl = (id: DriverId, v: ViolenceLevel) => `${import.meta.env.BASE_URL}assets/faces/${id}${v === 'arcade' ? '-light' : ''}.webp`;
+const still = (id: DriverId, v: ViolenceLevel) => (v !== 'clean' ? { background: `center / 100% 100% url(${stillUrl(id, v)})`, imageRendering: 'pixelated' as const } : undefined);
 
 /** Portrait of the current moment, reused by the share card and the clip recorder. */
 export const liveFace: { canvas: HTMLCanvasElement | null } = { canvas: null };
@@ -49,7 +49,7 @@ export function DriverFace(props: DriverFaceProps) {
     // Until the shader is compiled the still fills in, so the clip never starts with an empty half
     const poster = new Image();
     poster.onload = () => !faceReady(anim.driverId) && ctx.drawImage(poster, 0, 0, FACE_W, FACE_H);
-    if (goreFor(propsRef.current.violence) > 0.5) poster.src = stillUrl(propsRef.current.driverId);
+    if (propsRef.current.violence !== 'clean') poster.src = stillUrl(propsRef.current.driverId, propsRef.current.violence);
     const anim = new FaceAnimator(propsRef.current.driverId);
     let last = performance.now();
     let prevPhase = propsRef.current.phase;
@@ -122,7 +122,7 @@ export function DriverFacePreview({ driverId, active, violence = 'extreme', big 
     let poke = 3;
     const draw = () => {
       // The still is enough for a driver nobody picked; compiling six shaders at once would stall the game start
-      if (!active && gore > 0.5) return;
+      if (!active && gore > 0) return;
       if (!faceReady(driverId)) {
         id = window.setTimeout(draw, 160);
         return;

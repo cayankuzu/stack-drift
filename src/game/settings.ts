@@ -3,6 +3,9 @@ export type ControlLayout = 'right-handed' | 'left-handed' | 'split';
 export type QualityPreset = 'low' | 'medium' | 'high';
 export type Atmosphere = 'sunset' | 'neon' | 'rain' | 'fog';
 export type ViolenceLevel = 'extreme' | 'high' | 'arcade' | 'clean';
+/** Stores with stricter content rules get a build that never goes above a given gore level (VITE_MAX_GORE=arcade). */
+const ALL_GORE: ViolenceLevel[] = ['extreme', 'high', 'arcade', 'clean'];
+export const GORE_LEVELS = ALL_GORE.slice(Math.max(0, ALL_GORE.indexOf(import.meta.env.VITE_MAX_GORE as ViolenceLevel)));
 export type TouchControlsMode = 'auto' | 'on' | 'off';
 
 export interface GameSettings {
@@ -148,7 +151,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   hdrReflections: true,
   bloom: false,
   atmosphere: 'sunset',
-  violence: 'extreme',
+  violence: GORE_LEVELS[0],
   muted: false,
   volume: 0.85,
   engineVolume: 0.85,
@@ -186,7 +189,7 @@ export function sanitizeSettings(p: Record<string, unknown>, base: GameSettings 
     hdrReflections: typeof p.hdrReflections === 'boolean' ? p.hdrReflections : base.hdrReflections,
     bloom: typeof p.bloom === 'boolean' ? p.bloom : base.bloom,
     atmosphere: pick(p.atmosphere, ['sunset', 'neon', 'rain', 'fog'] as const, base.atmosphere),
-    violence: pick(p.violence, ['extreme', 'high', 'arcade', 'clean'] as const, base.violence),
+    violence: pick(p.violence, GORE_LEVELS, base.violence),
     muted: typeof p.muted === 'boolean' ? p.muted : base.muted,
     volume: num(p.volume, 0, 1, base.volume),
     engineVolume: num(p.engineVolume, 0, 1, base.engineVolume),

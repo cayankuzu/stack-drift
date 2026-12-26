@@ -7,7 +7,7 @@ import {
   GameSettings,
   isTouchDevice,
   QualityPreset,
-  ViolenceLevel,
+  GORE_LEVELS,
 } from '../game/settings';
 import { getLang, setLang, T } from '../i18n';
 import { cameraName, qualityName, violenceName } from '../labels';
@@ -24,7 +24,7 @@ interface SettingsModalProps {
 
 const CAMERAS: CameraMode[] = ['chase', 'cockpit', 'isometric'];
 const QUALITIES: QualityPreset[] = ['low', 'medium', 'high'];
-const GORE: ViolenceLevel[] = ['extreme', 'high', 'arcade', 'clean'];
+const GORE = GORE_LEVELS;
 const LAYOUTS: { id: ControlLayout; tr: string; en: string }[] = [
   { id: 'right-handed', tr: 'Sağlak', en: 'Right-handed' },
   { id: 'left-handed', tr: 'Solak', en: 'Left-handed' },
