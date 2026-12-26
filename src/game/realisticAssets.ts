@@ -40,7 +40,7 @@ export const KENNEY_CARS = [
   'race-future',
 ] as const;
 export type KenneyCar = (typeof KENNEY_CARS)[number];
-/** Target length in world units (Ferrari 458 ≈ 27.6). */
+/** Target length in world units (a sports car ≈ 27.6). */
 const KENNEY_LENGTH: Record<KenneyCar, number> = {
   sedan: 27,
   'sedan-sports': 27,
@@ -151,7 +151,6 @@ export interface RealisticAssetBundle {
   envMap: THREE.Texture | null;
   skyTexture: THREE.Texture | null;
   pbr: Record<'asphalt' | 'brick' | 'concrete' | 'cobble' | 'grass' | 'metal', PbrSet>;
-  ferrari: GLTF | null;
   soldier: GLTF | null;
   concept: GLTF | null;
   humans: Record<QuatHumanKey, GLTF | null>;
@@ -267,15 +266,6 @@ export interface AnimatedInstance {
   meshes?: THREE.Mesh[];
 }
 
-export interface FerrariInstance {
-  object: THREE.Group;
-  wheels: WheelRig[];
-  steeringWheel?: THREE.Object3D;
-  glass: THREE.Object3D[];
-  brakeMat: THREE.MeshBasicMaterial;
-  eye: THREE.Vector3;
-}
-
 type ConceptPart = 'paint' | 'paint2' | 'glass' | 'brake' | 'head' | 'other';
 interface ConceptTemplate {
   body: { geometry: THREE.BufferGeometry; material: THREE.Material; role: ConceptPart }[];
@@ -356,7 +346,6 @@ export function goreFleshBackface(src: THREE.MeshStandardMaterial): THREE.Materi
   return m;
 }
 
-const FERRARI_SCALE = 6.1;
 export const HUMAN_HEIGHT = 10.6; // ≈ 1.8 m at 5.9 units / m
 
 class RealisticAssetManager {
@@ -372,7 +361,6 @@ class RealisticAssetManager {
       grass: { map: null, normal: null },
       metal: { map: null, normal: null },
     },
-    ferrari: null,
     soldier: null,
     concept: null,
     kenney: {},
@@ -453,9 +441,8 @@ class RealisticAssetManager {
       const humanPromise = Promise.all(QUAT_HUMAN_KEYS.map((k) => loadGlb(`${ASSET}models/humans/${k}.glb`)));
       const kenneyPromise = Promise.all(KENNEY_CARS.map((k) => loadGlb(`${ASSET}models/kenney/${k}.glb`)));
 
-      const [hdr, ferrari, soldier, concept, ...texes] = await Promise.all([
+      const [hdr, soldier, concept, ...texes] = await Promise.all([
         loadHdr,
-        loadGlb(ASSET + 'models/ferrari.glb'),
         loadGlb(ASSET + 'models/soldier.glb'),
         loadGlb(ASSET + 'models/carconcept_lite.glb'),
         ...texPromises,
@@ -476,7 +463,6 @@ class RealisticAssetManager {
       names.forEach((n, i) => {
         this.bundle.pbr[n] = { map: texes[i * 2] as THREE.Texture | null, normal: texes[i * 2 + 1] as THREE.Texture | null };
       });
-      this.bundle.ferrari = ferrari as GLTF | null;
       this.bundle.soldier = soldier as GLTF | null;
       this.bundle.concept = concept as GLTF | null;
 
@@ -507,78 +493,6 @@ class RealisticAssetManager {
       return this.bundle;
     })();
     return this.loadingPromise;
-  }
-
-  // ── Player car: real Ferrari 458 Italia with clearcoat paint, sanitized dark interior/carbon & spinning wheels ──
-  public createFerrari(bodyColorHex: string): FerrariInstance | null {
-    const src = this.bundle.ferrari?.scene;
-    if (!src) return null;
-    const raw = src.clone(true);
-    const wrapper = new THREE.Group();
-
-    const bodyPaint = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color(bodyColorHex),
-      metalness: 0.62,
-      roughness: 0.24,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.06,
-    });
-    const glassMat = new THREE.MeshStandardMaterial({
-      color: 0x090e14,
-      metalness: 0.9,
-      roughness: 0.05,
-      transparent: true,
-      opacity: 0.68,
-    });
-    const carbonMat = new THREE.MeshStandardMaterial({ color: 0x1a1d24, roughness: 0.42, metalness: 0.35 });
-    const darkInteriorMat = new THREE.MeshStandardMaterial({ color: 0x15161a, roughness: 0.82, metalness: 0.05 });
-    const alloyMat = new THREE.MeshStandardMaterial({ color: 0x555b66, roughness: 0.28, metalness: 0.85 });
-    const brakeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xff2214).multiplyScalar(1.8) });
-    const headMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xfff1d6).multiplyScalar(2.4) });
-    const glass: THREE.Object3D[] = [];
-
-    raw.traverse((obj) => {
-      const m = obj as THREE.Mesh;
-      if (!m.isMesh) return;
-      const name = (m.name || '').toLowerCase();
-      const matName = ((m.material as THREE.Material)?.name || '').toLowerCase();
-      if (name === 'body' || matName === 'body_color') m.material = bodyPaint;
-      else if (name === 'glass' || matName.includes('glass')) {
-        m.material = glassMat;
-        glass.push(m);
-      } else if (name === 'lights_red') m.material = brakeMat;
-      else if (name === 'lights') m.material = headMat;
-      else if (matName === 'carbon_fiber') m.material = carbonMat;
-      else if (matName === 'carpet' || matName === 'interior_light') m.material = darkInteriorMat;
-      else if (matName === 'metal_chrome' || matName === 'metal_gray') m.material = alloyMat;
-      else if (m.material && !Array.isArray(m.material)) {
-        m.material = sanitizeMaterial(m.material.clone(), { maxEnv: 0.8, darkenWhite: 0.5 });
-      }
-      m.castShadow = name !== 'glass';
-      m.receiveShadow = false;
-    });
-
-    raw.scale.setScalar(FERRARI_SCALE);
-    raw.rotation.y = -Math.PI / 2;
-    raw.position.y = 0.05;
-    wrapper.add(raw);
-    wrapper.updateMatrixWorld(true);
-
-    const wheels: WheelRig[] = [];
-    for (const n of ['wheel_fl', 'wheel_fr', 'wheel_rl', 'wheel_rr']) {
-      const w = raw.getObjectByName(n);
-      if (!w) continue;
-      w.rotation.order = 'YXZ';
-      wheels.push({ pivot: w, spin: w, front: n.includes('_f'), radius: 0.36 * FERRARI_SCALE, axis: 'x', dir: -1 });
-    }
-    const steeringWheel = raw.getObjectByName('steering_wheel') ?? undefined;
-    const eye = new THREE.Vector3(-1.6, 6.25, -2.15);
-    if (steeringWheel) {
-      const p = new THREE.Vector3();
-      steeringWheel.getWorldPosition(p);
-      eye.set(p.x - 3.4, p.y + 1.35, p.z);
-    }
-    return { object: wrapper, wheels, steeringWheel, glass, brakeMat, eye };
   }
 
   private normalizedScale(key: string, root: THREE.Object3D, targetHeight: number): number {

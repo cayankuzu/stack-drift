@@ -62,7 +62,7 @@ export const CARS: CarSpec[] = [
   {
     id: 'apex-gt',
     name: 'APEX GT',
-    subtitle: 'Ferrari 458 · Dengeli',
+    subtitle: 'Spor · Dengeli',
     bodyColor: '#ef4444',
     accentColor: '#fef2f2',
     roofColor: '#dc2626',
@@ -259,7 +259,7 @@ export const CARS: CarSpec[] = [
   {
     id: 'hyper-noir',
     name: 'NOIR HYPER',
-    subtitle: 'Ferrari Noir · Ekstrem',
+    subtitle: 'Karbon · Ekstrem',
     bodyColor: '#18181b',
     accentColor: '#e11d48',
     roofColor: '#09090b',

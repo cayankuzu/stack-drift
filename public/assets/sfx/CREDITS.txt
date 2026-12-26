@@ -1,5 +1,5 @@
-STACK DRIFT — recorded sound credits
-All files were trimmed, peak-normalised and converted to mono MP3 for the game.
+STACK DRIFT — sound, model and texture credits
+Sound files were trimmed, peak-normalised and converted to mono MP3 for the game.
 
 screamF_* (female screams)
   - "Female screams" collection by congusbongus (OpenGameArt), sources:
@@ -31,4 +31,11 @@ gore_*, splat_*
 Licences: CC0 https://creativecommons.org/publicdomain/zero/1.0/
           CC-BY 3.0 https://creativecommons.org/licenses/by/3.0/
 
-Vehicle models (public/assets/models/kenney): Car Kit by Kenney (www.kenney.nl) — CC0
+Models and textures were compressed, recoloured and simplified for the game.
+  - Cars: Car Kit by Kenney (www.kenney.nl) — CC0
+  - Sports car: "Car Concept" by Eric Chadwick, Darmstadt Graphics Group GmbH, for the Khronos Group
+    (github.com/KhronosGroup/glTF-Sample-Assets) — CC-BY 4.0 https://creativecommons.org/licenses/by/4.0/
+    Changes: simplified, recoloured, tail panel, lights and wings added
+  - People: urban characters by Quaternius (quaternius.com) — CC0
+  - Soldier: "Vanguard" character and animations from Adobe Mixamo (mixamo.com), via three.js examples
+  - Street props, surface textures and sky: Poly Haven (polyhaven.com) — CC0

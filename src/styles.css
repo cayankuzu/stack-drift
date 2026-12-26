@@ -781,7 +781,7 @@ body,
   font-size: 9.5px;
 }
 
-/* Real Ferrari interior: only the digital cluster, cracks & splatter */
+/* Real modelled interior: only the digital cluster, cracks & splatter */
 .cockpit-overlay.is-real-interior .cockpit-dash-v4 {
   justify-content: center;
   background: none;

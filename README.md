@@ -10,7 +10,7 @@ Açık şehirde drift, yıkım ve polis kaçışı: tarayıcıda çalışan, kor
 
 | | |
 |---|---|
-| ![Gün batımında drift](docs/drift.jpg) | ![Neon gecede öfke modu](docs/rage.jpg) |
+| ![Gün batımında drift](docs/drift.jpg) | ![Neon gecede kalabalığa dalış](docs/rage.jpg) |
 | ![Yağmurda polis helikopteri](docs/helicopter.jpg) | ![Garaj ve sürücü seçimi](docs/menu.jpg) |
 
 **In English:** a free open-city drift, destruction and police-chase game that runs in the browser. Pick one of six unhinged drivers, chain near misses and drifts, survive five stars and send your score to a friend as a challenge. Contains intense blood, which can be turned off in settings.

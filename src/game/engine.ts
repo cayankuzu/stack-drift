@@ -1228,7 +1228,7 @@ export class StackDriftEngine {
     const rig = buildPlayerCar(this.selectedCar);
     setShadows(rig.root, true, false);
     if (rig.realInterior) {
-      // The scanned Ferrari is ~360k triangles: cast its shadow from a low-poly body proxy instead
+      // Models with a full interior are heavy: cast the shadow from a low-poly body proxy instead
       rig.body.traverse((o) => {
         if ((o as THREE.Mesh).isMesh) o.castShadow = false;
       });
@@ -3504,7 +3504,10 @@ export class StackDriftEngine {
 
       for (const c of rt.cell.coins) {
         const cm = rt.coinMeshes.get(c.id);
-        if (cm) cm.rotation.y += dt * 3.8;
+        if (!cm) continue;
+        cm.rotation.y += dt * 3.8;
+        // The garage camera sits low by the car: a coin there would cover it
+        cm.visible = this.phase !== 'menu' || Math.hypot(cm.position.x - this.px, cm.position.z - this.py) > 130;
       }
       for (const mk of rt.cell.medkits) {
         const m = rt.medkitMeshes.get(mk.id);
@@ -5305,7 +5308,7 @@ export class StackDriftEngine {
     }
     if (rig.steeringWheel) {
       rig.steeringWheel.rotation.copy(this.steerBase);
-      // The column axis of the Ferrari wheel is its local Y (thin axis of the rim), so spin about it.
+      // The column axis of a modelled wheel is its local Y (thin axis of the rim), so spin about it.
       rig.steeringWheel.rotateY(this.steerVisual * 1.15);
     }
     if (rig.brakeMat) {
@@ -5437,7 +5440,7 @@ export class StackDriftEngine {
       const ry = fx;
       const rig = this.playerRig;
       if (rig && rig.realInterior) {
-        // Real modelled Ferrari interior: sit behind its steering wheel.
+        // Real modelled interior: sit behind its steering wheel.
         rig.root.updateMatrixWorld(true);
         const eye = this.tmpV.copy(rig.eye);
         rig.body.localToWorld(eye);

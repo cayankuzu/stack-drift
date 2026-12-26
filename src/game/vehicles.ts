@@ -313,7 +313,7 @@ export interface CarRig {
   brakeMat?: THREE.MeshBasicMaterial;
   hideInCockpit: THREE.Object3D[];
   showInCockpit: THREE.Object3D[];
-  /** True when the model has a real modelled interior (Ferrari) — the cockpit overlay then hides its fake frame. */
+  /** True when the model has a real modelled interior  — the cockpit overlay then hides its fake frame. */
   realInterior: boolean;
   eye: THREE.Vector3;
   lookHeight: number;
@@ -627,7 +627,7 @@ function addHeadlightFx(rig: CarRig, frontX: number, y: number, halfW: number) {
   rig.headlights = fx;
 }
 
-// ── Player car: 12 distinct realistic 3D vehicles (Ferrari 458 GLB, Khronos Concept GLB + bespoke PBR fleet) ──
+// ── Player car: 12 distinct realistic 3D vehicles (Khronos Concept GLB, Kenney kit and bespoke PBR fleet) ──
 let hoodPlane: THREE.BufferGeometry | null = null;
 
 export function buildPlayerCar(spec: CarSpec): CarRig {
@@ -640,50 +640,24 @@ export function buildPlayerCar(spec: CarSpec): CarRig {
 
   if (rig) {
     /* modelled Kenney vehicle */
-  } else if (spec.style === 'sport' || spec.style === 'hyper') {
-    const ferrari = realisticAssets.createFerrari(spec.bodyColor);
-    if (ferrari) {
-      const root = new THREE.Group();
-      const body = new THREE.Group();
-      root.add(body);
-      body.add(ferrari.object);
-      const blob = new THREE.Mesh(cachedGeo('blob_plane', () => new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2)), shadowBlob(0.6));
-      blob.scale.set(31, 1, 16);
-      blob.position.y = 0.12;
-      root.add(blob);
-      const cabinGroup = new THREE.Group();
-      body.add(cabinGroup);
-      rig = {
-        root,
-        body,
-        cabinGroup,
-        wheels: ferrari.wheels,
-        steeringWheel: ferrari.steeringWheel,
-        brakeMat: ferrari.brakeMat,
-        hideInCockpit: [cabinGroup, ...ferrari.glass],
-        showInCockpit: [],
-        realInterior: true,
-        eye: ferrari.eye,
-        lookHeight: 5.0,
-        length: 27.6,
-        width: 12.4,
-        headlights: new THREE.Object3D(),
-      };
-      if (spec.style === 'hyper') {
-        // Carbon GT wing + spiked crimson splitter on Hyper Noir!
-        const aero = mergeColored([
-          { g: box(2.2, 0.35, 13.0, -12.2, 6.8, 0), c: 0x111214 },
-          { g: box(1.1, 1.8, 0.45, -12.0, 5.8, -4.0), c: 0xe11d48 },
-          { g: box(1.1, 1.8, 0.45, -12.0, 5.8, 4.0), c: 0xe11d48 },
-          { g: box(2.4, 0.45, 12.6, 13.4, 1.7, 0), c: 0x111214 },
-        ]);
-        cabinGroup.add(new THREE.Mesh(aero, trimMat()));
-      }
-    }
-  } else if (spec.style === 'coupe' || spec.style === 'police') {
+  } else if (spec.style === 'sport' || spec.style === 'hyper' || spec.style === 'coupe' || spec.style === 'police') {
     const concept = realisticAssets.createConceptCar(color, spec.style === 'police' ? 'police' : 'civil');
     if (concept) {
       rig = concept;
+      // The concept's tail is bare: dark panel, full-width light bar, diffuser and exhausts
+      const tail = cachedGeo('concept_tail', () => {
+        const parts = [
+          { g: box(0.5, 1.5, 11.0, -13.35, 4.75, 0), c: 0x0c0d10 },
+          { g: box(2.2, 1.7, 9.4, -12.6, 2.35, 0), c: 0x101115 },
+          { g: box(0.5, 0.9, 3.4, -13.45, 3.45, 0), c: 0x1a1b20 },
+        ];
+        for (const z of [-3, -1, 1, 3]) parts.push({ g: box(1.5, 1.3, 0.22, -13.9, 2.1, z), c: 0x24262c });
+        for (const z of [-1.9, 1.9]) parts.push({ g: new THREE.CylinderGeometry(0.5, 0.5, 1.6, 14).rotateZ(Math.PI / 2).translate(-13.5, 2.75, z), c: 0x3a3c42 });
+        return mergeColored(parts);
+      });
+      rig.body.add(new THREE.Mesh(tail, trimMat()));
+      rig.brakeMat = new THREE.MeshBasicMaterial({ vertexColors: true });
+      rig.body.add(new THREE.Mesh(cachedGeo('concept_lightbar', () => mergeColored([box(0.3, 0.42, 10.2, -13.6, 5.0, 0), box(0.3, 0.9, 1.5, -13.6, 4.8, -4.6), box(0.3, 0.9, 1.5, -13.6, 4.8, 4.6)].map((g) => ({ g, c: 0xc81414 })))), rig.brakeMat));
       if (spec.style === 'coupe') {
         // Carbon GT drift wing
         const wing = mergeColored([
@@ -692,7 +666,16 @@ export function buildPlayerCar(spec: CarSpec): CarRig {
           { g: box(1.0, 2.2, 0.45, -11.6, 6.4, 4.2), c: 0xf43f5e },
         ]);
         rig.cabinGroup.add(new THREE.Mesh(wing, trimMat()));
-      } else {
+      } else if (spec.style === 'hyper') {
+        // Carbon GT wing and crimson splitter
+        const aero = mergeColored([
+          { g: box(2.2, 0.35, 13.0, -12.2, 7.4, 0), c: 0x111214 },
+          { g: box(1.1, 2.0, 0.45, -12.0, 6.2, -4.0), c: 0xe11d48 },
+          { g: box(1.1, 2.0, 0.45, -12.0, 6.2, 4.0), c: 0xe11d48 },
+          { g: box(2.4, 0.45, 12.6, 13.4, 1.7, 0), c: 0x111214 },
+        ]);
+        rig.cabinGroup.add(new THREE.Mesh(aero, trimMat()));
+      } else if (spec.style === 'police') {
         // Steel pursuit push-bar on Interceptor
         const ram = mergeColored([
           { g: box(1.2, 3.6, 9.6, 14.0, 3.2, 0), c: 0x111318 },

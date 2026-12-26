@@ -11,7 +11,7 @@ interface CockpitOverlayProps {
   nitroActive: boolean;
   splatterAlpha: number; // 0..1
   accentColor: string;
-  /** The 3D model has a real interior (Ferrari): skip the painted cabin frame & wheel. */
+  /** The 3D model has a real interior: skip the painted cabin frame & wheel. */
   realInterior: boolean;
 }
 
