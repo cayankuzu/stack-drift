@@ -432,6 +432,7 @@ interface CellRuntime {
   treeMeshes: Map<string, THREE.Group>;
   lampMeshes: Map<string, THREE.Group>;
   coinMeshes: Map<string, THREE.Mesh>;
+  rampMeshes: THREE.Object3D[];
   smashMeshes: Map<string, THREE.Group>;
   parkedRigs: Map<string, CarRig>;
   hydrantMeshes: Map<string, THREE.Group>;
@@ -1390,6 +1391,11 @@ export class StackDriftEngine {
     this.emitHud();
   }
 
+  /** The garage camera orbits low around a car cruising the centre line: ramps, coins and medkits beside it would cover it. */
+  private blocksGarageView(o: THREE.Object3D): boolean {
+    return this.phase === 'menu' && Math.hypot(o.position.x - this.px, o.position.z - this.py) < 190;
+  }
+
   /** Back to the garage: attract-mode cruise, no cops. */
   public returnToMenu() {
     this.phase = 'menu';
@@ -1933,7 +1939,8 @@ export class StackDriftEngine {
       const m = buildBuildingMesh(b);
       buildingMeshes.set(b.id, m);
     }
-    for (const r of cell.ramps) group.add(buildRampMesh(r.x, r.y, r.angle));
+    const rampMeshes = cell.ramps.map((r) => buildRampMesh(r.x, r.y, r.angle));
+    if (rampMeshes.length) group.add(...rampMeshes);
 
     const midGroup = new THREE.Group();
     const clutterGroup = new THREE.Group();
@@ -1953,6 +1960,7 @@ export class StackDriftEngine {
       treeMeshes: new Map(),
       lampMeshes: new Map(),
       coinMeshes: new Map(),
+      rampMeshes,
       smashMeshes: new Map(),
       parkedRigs: new Map(),
       hydrantMeshes: new Map(),
@@ -3502,16 +3510,17 @@ export class StackDriftEngine {
         }
       }
 
+      for (const ramp of rt.rampMeshes) ramp.visible = !this.blocksGarageView(ramp);
       for (const c of rt.cell.coins) {
         const cm = rt.coinMeshes.get(c.id);
         if (!cm) continue;
         cm.rotation.y += dt * 3.8;
-        // The garage camera sits low by the car: a coin there would cover it
-        cm.visible = this.phase !== 'menu' || Math.hypot(cm.position.x - this.px, cm.position.z - this.py) > 130;
+        cm.visible = !this.blocksGarageView(cm);
       }
       for (const mk of rt.cell.medkits) {
         const m = rt.medkitMeshes.get(mk.id);
         if (m) {
+          m.visible = !this.blocksGarageView(m);
           const spin = m.getObjectByName('spin');
           if (spin) {
             spin.rotation.y += dt * 2.4;
