@@ -945,6 +945,8 @@ export class StackDriftEngine {
     for (const [kind] of TRAFFIC_KINDS) extras.add(buildTrafficCar(kind, TRAFFIC_COLORS[0]).root);
     for (const kind of POWER_KINDS) extras.add(buildPowerCrate(kind));
     extras.add(buildHelicopter().root);
+    // Torn limbs and the drops on the lens: without these the very first hit froze for half a second
+    extras.add(realisticAssets.prepareGore(), createBloodGlobuleMesh());
     extras.position.set(x + 60, h, y);
     this.scene.add(extras);
     this.fx.explosion(x + 40, y, h + 4, true);

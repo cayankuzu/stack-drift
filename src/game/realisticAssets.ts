@@ -770,6 +770,24 @@ class RealisticAssetManager {
     return out;
   }
 
+  /** Cuts every loaded pedestrian model into limbs up front and returns one of each material, for the shader warm-up. */
+  public prepareGore(): THREE.Group {
+    const out = new THREE.Group();
+    const seen = new Set<THREE.Material>();
+    for (const model of RealisticAssetManager.HUMAN_MODELS) {
+      for (const seg of this.goreSegments(model)?.values() ?? []) {
+        for (const part of seg.parts) {
+          if (seen.has(part.material)) continue;
+          seen.add(part.material);
+          const m = new THREE.Mesh(part.geometry, part.material);
+          m.castShadow = true;
+          out.add(m);
+        }
+      }
+    }
+    return out;
+  }
+
   public buildGorePiece(model: HumanModel, segments: GoreSegment[]): { object: THREE.Group; center: THREE.Vector3 } | null {
     const data = this.goreSegments(model);
     if (!data) return null;
