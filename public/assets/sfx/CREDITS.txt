@@ -32,10 +32,13 @@ Licences: CC0 https://creativecommons.org/publicdomain/zero/1.0/
           CC-BY 3.0 https://creativecommons.org/licenses/by/3.0/
 
 Models and textures were compressed, recoloured and simplified for the game.
-  - Cars: Car Kit by Kenney (www.kenney.nl) — CC0
+  - City cars, trees and building facades: modelled in Blender for this game
   - Sports car: "Car Concept" by Eric Chadwick, Darmstadt Graphics Group GmbH, for the Khronos Group
     (github.com/KhronosGroup/glTF-Sample-Assets) — CC-BY 4.0 https://creativecommons.org/licenses/by/4.0/
-    Changes: simplified, recoloured, tail panel, lights and wings added
+    Changes: simplified, recoloured, new tail, lamps, plate, diffuser and exhausts, wings and push bar added
   - People: urban characters by Quaternius (quaternius.com) — CC0
   - Soldier: "Vanguard" character and animations from Adobe Mixamo (mixamo.com), via three.js examples
-  - Street props, surface textures and sky: Poly Haven (polyhaven.com) — CC0
+  - Street props, surface textures: Poly Haven (polyhaven.com) — CC0
+  - Skies, regraded: Belfast Sunset, Qwantani Night, Kloofendal Overcast and Overcast Soil from Poly Haven — CC0
+
+Fonts: Anton, Plus Jakarta Sans and JetBrains Mono — SIL Open Font License 1.1 (openfontlicense.org)

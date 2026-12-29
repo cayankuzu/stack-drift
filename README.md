@@ -4,7 +4,9 @@
 
 Açık şehirde drift, yıkım ve polis kaçışı: tarayıcıda çalışan, korku tonunda 3B araba oyunu (Three.js + React + TypeScript). Masaüstü ve telefonda, Türkçe ve İngilizce oynanır.
 
-**Oyna:** https://cayankuzu.github.io/stack-drift/ · [itch.io](https://memode.itch.io/stack-drift) (bağış açık) · [Game Jolt](https://gamejolt.com/games/stack-drift/1128266) (kan seviyesi hafif)
+**İndir (Windows ve Android):** [itch.io](https://memode.itch.io/stack-drift) (ücretsiz, bağış açık)
+
+**Tarayıcıda oyna:** https://cayankuzu.github.io/stack-drift/ · [Game Jolt](https://gamejolt.com/games/stack-drift/1128266) (kan seviyesi hafif)
 
 > Yoğun kan ve şiddet içerir. Kan seviyesi ayarlardan kapatılabilir.
 
@@ -38,6 +40,8 @@ Açık şehirde drift, yıkım ve polis kaçışı: tarayıcıda çalışan, kor
 | R | Baştan başla |
 | Esc / P | Duraklat, ayarlar |
 
+Oyun kolu: sol çubuk direksiyon, RT gaz, LT fren, A drift, X veya RB nitro, Y kamera, Start duraklat, Back baştan başla.
+
 Telefonda yatay tut: solda kaydırmalı direksiyon, sağda drift, nitro ve fren; gaz otomatiktir.
 
 ## Geliştirme
@@ -48,6 +52,17 @@ npm run dev      # http://localhost:5178
 npm test
 npm run build
 ```
+
+### İndirilebilir sürümler
+
+İkisi de aynı oyunu kendi içinde taşır; tarayıcı ve internet gerekmez.
+
+```bash
+npm run win      # release/ içine Windows kurulumu ve taşınabilir zip (Electron)
+npm run android  # android/ projesini günceller (Capacitor); sonra: cd android && ./gradlew assembleRelease
+```
+
+Bina cepheleri, ağaçlar ve bütün araçlar `tools/` içindeki Blender betikleriyle üretilir (`build_traffic.py`, `build_trees.py`, `bake_facades.py`).
 
 `VITE_QA=1` ile alınan derleme, otomatik testler için oyun motorunu `window.__engine` olarak açar; yayın derlemesinde kapalıdır.
 

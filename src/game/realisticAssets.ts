@@ -6,65 +6,10 @@ import { GLTF, GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { clone as cloneSkinned, retargetClip } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { CITY_CARS, setCityCar } from './cityCars';
+import { setCityTrees } from './cityTrees';
 import { bakeSkinnedArchetype, SkinnedArchetype } from './skinnedCrowd';
-import type { CarRig, WheelRig } from './vehicles';
-
-/** Light bars and taxi signs: every car of a kind shares the same boxes, so restarts add nothing to the GPU. */
-const boxes = new Map<string, THREE.BoxGeometry>();
-function sharedBox(w: number, h: number, d: number): THREE.BoxGeometry {
-  const key = `${w}|${h}|${d}`;
-  let g = boxes.get(key);
-  if (!g) boxes.set(key, (g = new THREE.BoxGeometry(w, h, d)));
-  return g;
-}
-let lightBarMat: THREE.MeshStandardMaterial | null = null;
-let taxiSignMat: THREE.MeshStandardMaterial | null = null;
-
-
-/** Kenney Car Kit (CC0, www.kenney.nl) — low-poly but clean real modelled vehicles. */
-export const KENNEY_CARS = [
-  'sedan',
-  'sedan-sports',
-  'hatchback-sports',
-  'suv',
-  'suv-luxury',
-  'van',
-  'taxi',
-  'police',
-  'ambulance',
-  'truck',
-  'delivery',
-  'garbage-truck',
-  'firetruck',
-  'race',
-  'race-future',
-] as const;
-export type KenneyCar = (typeof KENNEY_CARS)[number];
-/** Target length in world units (a sports car ≈ 27.6). */
-const KENNEY_LENGTH: Record<KenneyCar, number> = {
-  sedan: 27,
-  'sedan-sports': 27,
-  'hatchback-sports': 24.5,
-  suv: 28.5,
-  'suv-luxury': 29,
-  van: 30,
-  taxi: 27,
-  police: 28,
-  ambulance: 33,
-  truck: 31,
-  delivery: 34,
-  'garbage-truck': 41,
-  firetruck: 46,
-  race: 28,
-  'race-future': 29,
-};
-interface KenneyTemplate {
-  body: { geometry: THREE.BufferGeometry; material: THREE.Material }[];
-  wheels: { centre: THREE.Vector3; geometry: THREE.BufferGeometry; front: boolean; radius: number }[];
-  length: number;
-  width: number;
-  height: number;
-}
+import { loadBakedFacades } from './textures';
 
 /** Public asset root; follows Vite's base so the game also works under a sub-path (GitHub Pages). */
 const ASSET = import.meta.env.BASE_URL + 'assets/';
@@ -152,10 +97,8 @@ export interface RealisticAssetBundle {
   skyTexture: THREE.Texture | null;
   pbr: Record<'asphalt' | 'brick' | 'concrete' | 'cobble' | 'grass' | 'metal', PbrSet>;
   soldier: GLTF | null;
-  concept: GLTF | null;
   humans: Record<QuatHumanKey, GLTF | null>;
   props: Record<PropModel, GLTF | null>;
-  kenney: Partial<Record<KenneyCar, GLTF | null>>;
 }
 
 /** Body segments a pedestrian can be torn into (Mixamo + Quaternius skeletons). */
@@ -266,27 +209,6 @@ export interface AnimatedInstance {
   meshes?: THREE.Mesh[];
 }
 
-type ConceptPart = 'paint' | 'paint2' | 'glass' | 'brake' | 'head' | 'other';
-interface ConceptTemplate {
-  body: { geometry: THREE.BufferGeometry; material: THREE.Material; role: ConceptPart }[];
-  wheels: { name: string; centre: THREE.Vector3; radius: number; front: boolean; parts: { geometry: THREE.BufferGeometry; material: THREE.Material }[] }[];
-  length: number;
-  width: number;
-}
-
-let sirenRedMat: THREE.MeshBasicMaterial | null = null;
-let sirenBlueMat: THREE.MeshBasicMaterial | null = null;
-let sirenHook: { red: THREE.MeshBasicMaterial; blue: THREE.MeshBasicMaterial } | null = null;
-export function useSirenMaterials(mats: { red: THREE.MeshBasicMaterial; blue: THREE.MeshBasicMaterial }) {
-  sirenHook = mats;
-}
-function sirenRed() {
-  return sirenHook?.red ?? (sirenRedMat ??= new THREE.MeshBasicMaterial({ color: 0xff2020 }));
-}
-function sirenBlue() {
-  return sirenHook?.blue ?? (sirenBlueMat ??= new THREE.MeshBasicMaterial({ color: 0x2050ff }));
-}
-
 /**
  * Universal GLB material sanitizer: eliminates ALL accidental glowing-white emissives (like CarConcept's
  * Rim1/Rim2/Mirror/unnamed), KHR_materials_transmission milky-white glass, and over-bright HDR washouts.
@@ -362,8 +284,6 @@ class RealisticAssetManager {
       metal: { map: null, normal: null },
     },
     soldier: null,
-    concept: null,
-    kenney: {},
     humans: {
       man_casual: null,
       man_punk: null,
@@ -380,15 +300,13 @@ class RealisticAssetManager {
   private retargeted = new Map<string, THREE.AnimationClip[]>();
   private goreCache = new Map<HumanModel, Map<GoreSegment, GoreSegmentData>>();
   private instancedCrowdCache: InstancedHumanArchetype[] | null = null;
-  private conceptTemplate: ConceptTemplate | null = null;
   private propTemplates = new Map<PropModel, { geometry: THREE.BufferGeometry; material: THREE.Material }[]>();
-  private paintCache = new Map<string, THREE.MeshPhysicalMaterial>();
 
   public progress = 0;
   private loadingPromise: Promise<RealisticAssetBundle> | null = null;
   private scaleCache = new Map<string, number>();
 
-  public loadAll(renderer: THREE.WebGLRenderer, onProgress?: (p: number) => void): Promise<RealisticAssetBundle> {
+  public loadAll(renderer: THREE.WebGLRenderer, fineFacades: boolean, onProgress?: (p: number) => void): Promise<RealisticAssetBundle> {
     if (this.loadingPromise) return this.loadingPromise;
     const manager = new THREE.LoadingManager();
     manager.onProgress = (_url, loaded, total) => {
@@ -408,7 +326,12 @@ class RealisticAssetManager {
               t.wrapT = THREE.RepeatWrapping;
               if (srgb) t.colorSpace = THREE.SRGBColorSpace;
               t.anisotropy = aniso;
-              resolve(t);
+              // Unpacked off the main thread and sent to the GPU now, not in the frame that first shows it
+              const ready = (t.image as HTMLImageElement).decode?.().catch(() => undefined) ?? Promise.resolve();
+              void ready.then(() => {
+                renderer.initTexture(t);
+                resolve(t);
+              });
             },
             undefined,
             () => resolve(null)
@@ -439,19 +362,27 @@ class RealisticAssetManager {
       const propKeys = Object.keys(PROP_FILES) as PropModel[];
       const propPromise = Promise.all(propKeys.map((k) => loadGlb(`${ASSET}models/props/${PROP_FILES[k]}.glb`)));
       const humanPromise = Promise.all(QUAT_HUMAN_KEYS.map((k) => loadGlb(`${ASSET}models/humans/${k}.glb`)));
-      const kenneyPromise = Promise.all(KENNEY_CARS.map((k) => loadGlb(`${ASSET}models/kenney/${k}.glb`)));
+      const cityCarPromise = Promise.all(CITY_CARS.map((k) => loadGlb(`${ASSET}models/city/${k}.glb`).then(setCityCar)));
 
-      const [hdr, soldier, concept, ...texes] = await Promise.all([
+      const treePromise = Promise.all([loadGlb(`${ASSET}models/trees.glb`), loadTex(`${ASSET}models/trees.webp`, true)]).then(([g, t]) => setCityTrees(g, t));
+      const facadePromise = loadBakedFacades(`${ASSET}facades/`, fineFacades, loadTex);
+
+      const [hdr, soldier, ...texes] = await Promise.all([
         loadHdr,
         loadGlb(ASSET + 'models/soldier.glb'),
-        loadGlb(ASSET + 'models/carconcept_lite.glb'),
         ...texPromises,
       ]);
-      const [props, humans, kenney] = await Promise.all([propPromise, humanPromise, kenneyPromise]);
-      KENNEY_CARS.forEach((k, i) => (this.bundle.kenney[k] = kenney[i]));
+      const [props, humans] = await Promise.all([propPromise, humanPromise, facadePromise, cityCarPromise, treePromise]);
       propKeys.forEach((k, i) => (this.bundle.props[k] = props[i]));
       QUAT_HUMAN_KEYS.forEach((k, i) => (this.bundle.humans[k] = humans[i]));
       draco.dispose();
+      for (const g of [soldier as GLTF | null, ...props, ...humans]) {
+        g?.scene.traverse((o) => {
+          for (const m of [(o as THREE.Mesh).material].flat() as (THREE.MeshStandardMaterial | undefined)[]) {
+            for (const t of [m?.map, m?.normalMap, m?.roughnessMap, m?.aoMap, m?.emissiveMap]) if (t) renderer.initTexture(t);
+          }
+        });
+      }
 
       if (hdr) {
         const pmrem = new THREE.PMREMGenerator(renderer);
@@ -464,7 +395,6 @@ class RealisticAssetManager {
         this.bundle.pbr[n] = { map: texes[i * 2] as THREE.Texture | null, normal: texes[i * 2 + 1] as THREE.Texture | null };
       });
       this.bundle.soldier = soldier as GLTF | null;
-      this.bundle.concept = concept as GLTF | null;
 
       // Sanitize ALL loaded human GLBs globally so nothing can ever render white/untextured
       const allLivingGlbs: (GLTF | null)[] = [soldier, ...humans];
@@ -806,353 +736,6 @@ class RealisticAssetManager {
       }
     }
     return { object: group, center };
-  }
-
-  // ── Traffic / police / drift coupe: Khronos "Car Concept" — ALL white-emissive & transmission bugs FIXED! ──
-  private buildConceptTemplate(): ConceptTemplate | null {
-    if (this.conceptTemplate) return this.conceptTemplate;
-    const src = this.bundle.concept?.scene;
-    if (!src) return null;
-    const scene = src.clone(true);
-    scene.updateMatrixWorld(true);
-    const box = new THREE.Box3().setFromObject(scene);
-    const size = box.getSize(new THREE.Vector3());
-    const lengthAxis: 'x' | 'z' = size.x >= size.z ? 'x' : 'z';
-    const head = scene.getObjectByName('BodyHeadlights');
-    const center = box.getCenter(new THREE.Vector3());
-    const hp = new THREE.Vector3();
-    head?.getWorldPosition(hp);
-    let yaw = 0;
-    if (lengthAxis === 'x') yaw = hp.x >= center.x ? 0 : Math.PI;
-    else yaw = hp.z >= center.z ? Math.PI / 2 : -Math.PI / 2;
-    const scale = 27 / Math.max(size.x, size.z);
-    const orient = new THREE.Matrix4().makeRotationY(yaw).multiply(new THREE.Matrix4().makeScale(scale, scale, scale));
-    orient.premultiply(new THREE.Matrix4().makeTranslation(0, -box.min.y * scale, 0));
-    const shift = center.clone().applyMatrix4(new THREE.Matrix4().makeRotationY(yaw).multiply(new THREE.Matrix4().makeScale(scale, scale, scale)));
-    orient.premultiply(new THREE.Matrix4().makeTranslation(-shift.x, 0, -shift.z));
-
-    const wheelRe = /^Wheel(Front|Rear)(L|R)/;
-    const wheelOf = (o: THREE.Object3D): string | null => {
-      for (let p: THREE.Object3D | null = o; p; p = p.parent) {
-        const m = p.name.match(wheelRe);
-        if (m) return `${m[1]}${m[2]}`;
-        if (!p.name && p.children.some((c) => wheelRe.test(c.name))) {
-          const c = p.children.find((ch) => wheelRe.test(ch.name))!;
-          const mm = c.name.match(wheelRe)!;
-          return `${mm[1]}${mm[2]}`;
-        }
-      }
-      return null;
-    };
-
-    const darkGlassMat = new THREE.MeshStandardMaterial({
-      color: 0x0a1017,
-      roughness: 0.06,
-      metalness: 0.9,
-      transparent: true,
-      opacity: 0.84,
-      envMapIntensity: 1.2,
-    });
-    const darkTrimMat = new THREE.MeshStandardMaterial({ color: 0x16181d, roughness: 0.55, metalness: 0.25, envMapIntensity: 0.6 });
-    const darkRimMat = new THREE.MeshStandardMaterial({ color: 0x3b414d, roughness: 0.3, metalness: 0.85, envMapIntensity: 0.9 });
-    const darkTireMat = new THREE.MeshStandardMaterial({ color: 0x121316, roughness: 0.88, metalness: 0.05 });
-
-    const cleanConceptMat = (orig: THREE.Material): THREE.Material => {
-      const n = (orig.name || '').toLowerCase();
-      if (/glass/.test(n)) return darkGlassMat;
-      if (/rim/.test(n)) return darkRimMat;
-      if (/tiretread/.test(n)) return darkTireMat;
-      if (/mirror/.test(n) || !n) return darkTrimMat;
-      if (/brakelight|headlight|signallight/.test(n)) {
-        const lm = (orig as THREE.MeshStandardMaterial).clone();
-        lm.emissiveIntensity = /brakelight/.test(n) ? 2.0 : /headlight/.test(n) ? 2.4 : 1.4;
-        return lm;
-      }
-      const cm = sanitizeMaterial((orig as THREE.MeshStandardMaterial).clone(), { maxEnv: 0.85, darkenWhite: 0.45 });
-      return cm;
-    };
-
-    const bodyByMat = new Map<THREE.Material, THREE.BufferGeometry[]>();
-    const wheels = new Map<string, { geos: { g: THREE.BufferGeometry; m: THREE.Material }[]; centre: THREE.Vector3 }>();
-    const matMap = new Map<THREE.Material, THREE.Material>();
-    const mapMat = (m: THREE.Material) => {
-      let c = matMap.get(m);
-      if (!c) {
-        c = cleanConceptMat(m);
-        matMap.set(m, c);
-      }
-      return c;
-    };
-
-    scene.traverse((o) => {
-      const mesh = o as THREE.Mesh;
-      if (!mesh.isMesh) return;
-      const g = mesh.geometry.clone();
-      g.applyMatrix4(new THREE.Matrix4().multiplyMatrices(orient, mesh.matrixWorld));
-      for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'uv'].includes(k)) g.deleteAttribute(k);
-      if (!g.attributes.uv) g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
-      if (!g.index) g.setIndex([...Array(g.attributes.position.count).keys()]);
-      const origMat = mesh.material as THREE.Material;
-      const mat = mapMat(origMat);
-      // Preserve original material name for role detection
-      if (!mat.name && origMat.name) mat.name = origMat.name;
-      const w = wheelOf(mesh);
-      if (w) {
-        let entry = wheels.get(w);
-        if (!entry) wheels.set(w, (entry = { geos: [], centre: new THREE.Vector3() }));
-        entry.geos.push({ g, m: mat });
-      } else {
-        let list = bodyByMat.get(origMat);
-        if (!list) bodyByMat.set(origMat, (list = []));
-        list.push(g);
-      }
-    });
-
-    let frontX = 0;
-    let nf = 0;
-    for (const [name, w] of wheels)
-      if (name.startsWith('Front'))
-        for (const { g } of w.geos) {
-          g.computeBoundingBox();
-          frontX += (g.boundingBox!.min.x + g.boundingBox!.max.x) / 2;
-          nf++;
-        }
-    if (nf && frontX / nf < 0) {
-      const flip = new THREE.Matrix4().makeRotationY(Math.PI);
-      for (const geos of bodyByMat.values()) for (const g of geos) g.applyMatrix4(flip);
-      for (const w of wheels.values()) for (const { g } of w.geos) g.applyMatrix4(flip);
-    }
-    const body: ConceptTemplate['body'] = [];
-    for (const [origMat, geos] of bodyByMat) {
-      const merged = mergeGeometries(geos, false);
-      if (!merged) continue;
-      merged.computeBoundingSphere();
-      const n = (origMat.name || '').toLowerCase();
-      const role: ConceptPart = /paint 1/.test(n)
-        ? 'paint'
-        : /paint 2|panel sides/.test(n)
-          ? 'paint2'
-          : /glass/.test(n)
-            ? 'glass'
-            : /brakelight/.test(n)
-              ? 'brake'
-              : /headlight/.test(n)
-                ? 'head'
-                : 'other';
-      body.push({ geometry: merged, material: mapMat(origMat), role });
-    }
-    const wheelList: ConceptTemplate['wheels'] = [];
-    for (const [name, w] of wheels) {
-      const box2 = new THREE.Box3();
-      for (const { g } of w.geos) {
-        g.computeBoundingBox();
-        box2.union(g.boundingBox!);
-      }
-      const c = box2.getCenter(new THREE.Vector3());
-      const parts = w.geos.map(({ g, m }) => {
-        g.translate(-c.x, -c.y, -c.z);
-        g.computeBoundingSphere();
-        return { geometry: g, material: m };
-      });
-      wheelList.push({ name, centre: c, radius: (box2.max.y - box2.min.y) / 2, front: name.startsWith('Front'), parts });
-    }
-    this.conceptTemplate = { body, wheels: wheelList, length: 27, width: size.x >= size.z ? size.z * scale : size.x * scale };
-    return this.conceptTemplate;
-  }
-
-  private paint(hex: number, kind: string): THREE.MeshPhysicalMaterial {
-    const key = `${hex}_${kind}`;
-    let m = this.paintCache.get(key);
-    if (!m) {
-      m = new THREE.MeshPhysicalMaterial({
-        color: hex,
-        metalness: kind === 'matte' ? 0.1 : 0.58,
-        roughness: kind === 'matte' ? 0.62 : 0.28,
-        clearcoat: kind === 'matte' ? 0.2 : 0.95,
-        clearcoatRoughness: 0.08,
-      });
-      this.paintCache.set(key, m);
-    }
-    return m;
-  }
-
-  /** Real modelled car (CarRig-compatible) painted per spawn with gritty tactical/dark liveries. */
-  private kenneyTemplates = new Map<KenneyCar, KenneyTemplate | null>();
-  private kenneyMat: THREE.MeshStandardMaterial | null = null;
-
-  public hasKenney(key: KenneyCar) {
-    return !!this.bundle.kenney[key];
-  }
-
-  private kenneyTemplate(key: KenneyCar): KenneyTemplate | null {
-    if (this.kenneyTemplates.has(key)) return this.kenneyTemplates.get(key)!;
-    const gltf = this.bundle.kenney[key];
-    if (!gltf) {
-      this.kenneyTemplates.set(key, null);
-      return null;
-    }
-    const scene = gltf.scene;
-    scene.updateMatrixWorld(true);
-    const box = new THREE.Box3().setFromObject(scene);
-    const size = box.getSize(new THREE.Vector3());
-    const c = box.getCenter(new THREE.Vector3());
-    const s = KENNEY_LENGTH[key] / Math.max(0.01, size.z);
-    // Kenney models face +Z; our rigs drive along +X.
-    const M = new THREE.Matrix4()
-      .makeRotationY(Math.PI / 2)
-      .multiply(new THREE.Matrix4().makeScale(s, s, s))
-      .multiply(new THREE.Matrix4().makeTranslation(-c.x, -box.min.y, -c.z));
-    const bodyGeos: THREE.BufferGeometry[] = [];
-    const wheels: KenneyTemplate['wheels'] = [];
-    let srcMat: THREE.MeshStandardMaterial | null = null;
-    scene.traverse((o) => {
-      const mesh = o as THREE.Mesh;
-      if (!mesh.isMesh) return;
-      srcMat = srcMat ?? (mesh.material as THREE.MeshStandardMaterial);
-      let isWheel = false;
-      for (let q: THREE.Object3D | null = mesh; q; q = q.parent) if (q.name.startsWith('wheel')) isWheel = true;
-      const g = mesh.geometry.clone();
-      g.applyMatrix4(new THREE.Matrix4().multiplyMatrices(M, mesh.matrixWorld));
-      for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal' && k !== 'uv') g.deleteAttribute(k);
-      if (isWheel) {
-        g.computeBoundingBox();
-        const centre = g.boundingBox!.getCenter(new THREE.Vector3());
-        g.translate(-centre.x, -centre.y, -centre.z);
-        const radius = (g.boundingBox!.max.y - g.boundingBox!.min.y) / 2;
-        wheels.push({ centre, geometry: g, front: centre.x > 0, radius });
-      } else {
-        bodyGeos.push(g.index ? g.toNonIndexed() : g);
-      }
-    });
-    if (!this.kenneyMat && srcMat) {
-      const src = srcMat as THREE.MeshStandardMaterial;
-      this.kenneyMat = new THREE.MeshStandardMaterial({ map: src.map, roughness: 0.42, metalness: 0.32, envMapIntensity: 0.85 });
-    }
-    const mat = this.kenneyMat ?? new THREE.MeshStandardMaterial({ color: 0x777777 });
-    const merged = bodyGeos.length ? mergeGeometries(bodyGeos, false) : null;
-    const body = merged ? [{ geometry: merged, material: mat as THREE.Material }] : bodyGeos.map((g) => ({ geometry: g, material: mat as THREE.Material }));
-    for (const b of body) b.geometry.computeBoundingSphere();
-    const t: KenneyTemplate = { body, wheels, length: size.z * s, width: size.x * s, height: size.y * s };
-    this.kenneyTemplates.set(key, t);
-    return t;
-  }
-
-  /** Builds a drivable rig (spinning/steering wheels) from a Kenney Car Kit model. */
-  public createKenneyCar(key: KenneyCar): CarRig | null {
-    const t = this.kenneyTemplate(key);
-    if (!t) return null;
-    const root = new THREE.Group();
-    const body = new THREE.Group();
-    root.add(body);
-    const cabinGroup = new THREE.Group();
-    body.add(cabinGroup);
-    for (const part of t.body) {
-      const m = new THREE.Mesh(part.geometry, part.material);
-      m.castShadow = true;
-      body.add(m);
-    }
-    const wheels: WheelRig[] = [];
-    for (const w of t.wheels) {
-      const pivot = new THREE.Group();
-      pivot.position.copy(w.centre);
-      const spin = new THREE.Group();
-      spin.add(new THREE.Mesh(w.geometry, t.body[0]?.material ?? this.kenneyMat!));
-      pivot.add(spin);
-      root.add(pivot);
-      wheels.push({ pivot, spin, front: w.front, radius: w.radius, axis: 'z', dir: -1 });
-    }
-    root.userData.lod = { small: [], shadow: [] };
-    if (key === 'police') {
-      const red = new THREE.Mesh(sharedBox(1.6, 0.8, t.width * 0.24), sirenRed());
-      red.position.set(-1.2, t.height + 0.35, -t.width * 0.14);
-      const blue = new THREE.Mesh(sharedBox(1.6, 0.8, t.width * 0.24), sirenBlue());
-      blue.position.set(-1.2, t.height + 0.35, t.width * 0.14);
-      cabinGroup.add(red, blue);
-    }
-    return {
-      root,
-      body,
-      cabinGroup,
-      wheels,
-      hideInCockpit: [cabinGroup],
-      showInCockpit: [],
-      realInterior: false,
-      eye: new THREE.Vector3(t.length * 0.02, t.height * 0.86, -t.width * 0.16),
-      lookHeight: Math.max(6.4, t.height * 0.78),
-      length: t.length,
-      width: t.width,
-      headlights: new THREE.Object3D(),
-    };
-  }
-
-  public createConceptCar(colorHex: number, livery: 'civil' | 'taxi' | 'police' = 'civil'): CarRig | null {
-    const t = this.buildConceptTemplate();
-    if (!t) return null;
-    const root = new THREE.Group();
-    const body = new THREE.Group();
-    root.add(body);
-    const cabinGroup = new THREE.Group();
-    body.add(cabinGroup);
-    // Menacing tactical interceptor police scheme (dark gunmetal + deep navy, NOT bright white!)
-    const main = livery === 'police' ? this.paint(0x141923, 'gloss') : this.paint(colorHex, 'gloss');
-    const second = livery === 'police' ? this.paint(0x7c8594, 'matte') : livery === 'taxi' ? this.paint(0x111111, 'gloss') : main;
-    const lodSmall: THREE.Object3D[] = [];
-    const lodShadow: THREE.Mesh[] = [];
-    for (const part of t.body) {
-      const mat = part.role === 'paint' ? main : part.role === 'paint2' ? second : part.material;
-      const mesh = new THREE.Mesh(part.geometry, mat);
-      const big = part.role === 'paint' || part.role === 'glass' || (part.geometry.index?.count ?? 0) > 9000;
-      mesh.castShadow = big && part.role !== 'glass';
-      if (mesh.castShadow) lodShadow.push(mesh);
-      if (!big) lodSmall.push(mesh);
-      body.add(mesh);
-    }
-    const wheels: WheelRig[] = [];
-    for (const w of t.wheels) {
-      const pivot = new THREE.Group();
-      pivot.position.copy(w.centre);
-      const spin = new THREE.Group();
-      w.parts.forEach((p, i) => {
-        const m = new THREE.Mesh(p.geometry, p.material);
-        m.castShadow = false;
-        spin.add(m);
-        if (i > 0 && (p.geometry.index?.count ?? 0) < 6000) lodSmall.push(m);
-      });
-      pivot.add(spin);
-      root.add(pivot);
-      wheels.push({ pivot, spin, front: w.front, radius: w.radius, axis: 'z', dir: -1 });
-    }
-    root.userData.lod = { small: lodSmall, shadow: lodShadow };
-    const roofY = 8.6;
-    if (livery === 'police') {
-      const barMat = (lightBarMat ??= new THREE.MeshStandardMaterial({ color: 0x15171b, roughness: 0.5, metalness: 0.4 }));
-      const bar = new THREE.Mesh(sharedBox(2.2, 0.6, t.width * 0.62), barMat);
-      bar.position.set(-1.5, roofY, 0);
-      cabinGroup.add(bar);
-      const red = new THREE.Mesh(sharedBox(1.8, 0.9, t.width * 0.28), sirenRed());
-      red.position.set(-1.5, roofY + 0.7, -t.width * 0.16);
-      const blue = new THREE.Mesh(sharedBox(1.8, 0.9, t.width * 0.28), sirenBlue());
-      blue.position.set(-1.5, roofY + 0.7, t.width * 0.16);
-      cabinGroup.add(red, blue);
-    } else if (livery === 'taxi') {
-      const sign = new THREE.Mesh(sharedBox(2.4, 1.4, 4.6), (taxiSignMat ??= new THREE.MeshStandardMaterial({ color: 0xd99e1c, emissive: 0xd98a00, emissiveIntensity: 0.75 })));
-      sign.position.set(-1.5, roofY + 0.5, 0);
-      cabinGroup.add(sign);
-    }
-    return {
-      root,
-      body,
-      cabinGroup,
-      wheels,
-      hideInCockpit: [cabinGroup],
-      showInCockpit: [],
-      realInterior: false,
-      eye: new THREE.Vector3(-2.2, 7.4, -2.0),
-      lookHeight: 6.6,
-      length: t.length,
-      width: t.width,
-      headlights: new THREE.Object3D(),
-    };
   }
 
   private propTemplate(kind: PropModel) {

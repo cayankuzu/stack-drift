@@ -12,19 +12,21 @@ interface KindDef {
   smoke: boolean;
   grow: number; // end size multiplier
   drag: number;
+  /** Drawn out along its flight, as an eye or a camera sees a fast drop; a round dot looks like a snowball. */
+  streak?: boolean;
   endColor?: THREE.Color;
 }
 
 const KINDS: Record<SpriteKind, KindDef> = {
   fire: { additive: true, smoke: false, grow: 1.7, drag: 1.2, endColor: new THREE.Color(0.45, 0.06, 0.02) },
-  spark: { additive: true, smoke: false, grow: 0.4, drag: 0.4 },
+  spark: { additive: true, smoke: false, grow: 0.4, drag: 0.4, streak: true },
   nitro: { additive: true, smoke: false, grow: 1.9, drag: 2.5, endColor: new THREE.Color(0.1, 0.1, 0.6) },
   glow: { additive: true, smoke: false, grow: 2.5, drag: 0, endColor: new THREE.Color(0.2, 0.05, 0.0) },
   star: { additive: true, smoke: false, grow: 0.6, drag: 1.5 },
   smoke: { additive: false, smoke: true, grow: 3.2, drag: 1.4 },
   dust: { additive: false, smoke: true, grow: 2.6, drag: 2.2 },
-  water: { additive: false, smoke: false, grow: 1.8, drag: 0.6 },
-  blood: { additive: false, smoke: false, grow: 1.1, drag: 0.5 },
+  water: { additive: false, smoke: false, grow: 1.8, drag: 0.6, streak: true },
+  blood: { additive: false, smoke: false, grow: 1.1, drag: 0.5, streak: true },
   leaf: { additive: false, smoke: false, grow: 1.0, drag: 1.8 },
   feather: { additive: false, smoke: false, grow: 1.0, drag: 3.0 },
 };
@@ -33,20 +35,36 @@ const VERT = /* glsl */ `
 attribute float aSize;
 attribute float aAlpha;
 attribute vec3 aColor;
+attribute vec3 aVel;
+attribute float aFloor;
 uniform float uScale;
 uniform vec2 uNear;
+uniform vec2 uStreak; // width in sizes, brightness
 varying vec3 vColor;
 varying float vAlpha;
+varying vec3 vStreak; // direction on the screen, length : width (0 = round)
+varying float vLow; // middle of the puff over the ground, in puffs
 #include <fog_pars_vertex>
 void main() {
   vColor = aColor;
   vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
   float dist = max(1.0, -mvPosition.z);
-  float px = aSize * uScale / dist;
+  float px = abs(aSize) * uScale / dist;
+  vStreak = vec3(0.0);
+  if (aSize < 0.0) {
+    vec4 tail = modelViewMatrix * vec4(position - aVel * 0.024, 1.0);
+    vec2 way = (mvPosition.xy / dist - tail.xy / max(1.0, -tail.z)) * uScale;
+    float len = length(way);
+    float wide = max(px * uStreak.x, 1.3);
+    vColor *= uStreak.y;
+    vStreak = vec3(way / max(len, 0.01), (wide + len) / wide);
+    px = wide + len;
+  }
   // Billboards close to the lens fade out instead of whiting out the screen
   float maxPx = uScale * 0.62;
   vAlpha = aAlpha * smoothstep(uNear.x, uNear.y, dist) * mix(1.0, 0.45, smoothstep(maxPx * 0.5, maxPx * 1.6, px));
   gl_PointSize = min(maxPx, px);
+  vLow = (position.y - aFloor) / max(0.1, gl_PointSize * dist / uScale);
   gl_Position = projectionMatrix * mvPosition;
   #include <fog_vertex>
 }`;
@@ -55,10 +73,20 @@ const FRAG = /* glsl */ `
 uniform sampler2D uMap;
 varying vec3 vColor;
 varying float vAlpha;
+varying vec3 vStreak;
+varying float vLow;
 #include <fog_pars_fragment>
 void main() {
-  vec4 t = texture2D(uMap, gl_PointCoord);
+  vec2 at = gl_PointCoord;
+  if (vStreak.z > 0.0) {
+    vec2 p = vec2(at.x - 0.5, 0.5 - at.y);
+    at = vec2(dot(p, vStreak.xy), dot(p, vec2(-vStreak.y, vStreak.x)) * vStreak.z) + 0.5;
+    if (at.y < 0.0 || at.y > 1.0) discard;
+  }
+  vec4 t = texture2D(uMap, at);
   float a = t.a * vAlpha;
+  // Smoke thins out towards the road instead of ending there in a hard line
+  if (vStreak.z == 0.0) a *= smoothstep(0.0, 0.34, vLow + 0.5 - gl_PointCoord.y);
   if (a < 0.004) discard;
   gl_FragColor = vec4(vColor * t.rgb, a);
   #include <tonemapping_fragment>
@@ -80,6 +108,7 @@ class SpriteLayer {
   private maxLife: Float32Array;
   private grav: Float32Array;
   private baseSize: Float32Array;
+  private floor: Float32Array;
   private startCol: Float32Array;
   private kind: Uint8Array;
   private readonly material: THREE.ShaderMaterial;
@@ -97,6 +126,7 @@ class SpriteLayer {
     this.maxLife = new Float32Array(cap);
     this.grav = new Float32Array(cap);
     this.baseSize = new Float32Array(cap);
+    this.floor = new Float32Array(cap);
     this.startCol = new Float32Array(cap * 3);
     this.kind = new Uint8Array(cap);
     const geo = new THREE.BufferGeometry();
@@ -104,10 +134,13 @@ class SpriteLayer {
     geo.setAttribute('aColor', new THREE.BufferAttribute(this.col, 3).setUsage(THREE.DynamicDrawUsage));
     geo.setAttribute('aSize', new THREE.BufferAttribute(this.size, 1).setUsage(THREE.DynamicDrawUsage));
     geo.setAttribute('aAlpha', new THREE.BufferAttribute(this.alpha, 1).setUsage(THREE.DynamicDrawUsage));
+    geo.setAttribute('aFloor', new THREE.BufferAttribute(this.floor, 1).setUsage(THREE.DynamicDrawUsage));
+    geo.setAttribute('aVel', new THREE.BufferAttribute(this.vel, 3).setUsage(THREE.DynamicDrawUsage));
     geo.setDrawRange(0, 0);
     geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e7);
     this.material = new THREE.ShaderMaterial({
-      uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uScale: { value: 400 }, uMap: { value: map }, uNear: { value: new THREE.Vector2(near[0], near[1]) } }]),
+      // uStreak: a spark is a hot thread, a drop has a body
+      uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uScale: { value: 400 }, uMap: { value: map }, uNear: { value: new THREE.Vector2(near[0], near[1]) }, uStreak: { value: new THREE.Vector2(additive ? 0.13 : 0.55, additive ? 3.2 : 1) } }]),
       vertexShader: VERT,
       fragmentShader: FRAG,
       transparent: true,
@@ -153,7 +186,8 @@ class SpriteLayer {
     this.maxLife[i] = life;
     this.grav[i] = gravity;
     this.baseSize[i] = size;
-    this.size[i] = size;
+    this.floor[i] = groundHeightAt(x, y);
+    this.size[i] = KINDS[kind].streak ? -size : size;
     this.alpha[i] = 1;
     this.kind[i] = this.kindList.indexOf(kind);
   }
@@ -176,6 +210,7 @@ class SpriteLayer {
       this.pos[i3 + 1] += this.vel[i3 + 1] * dt;
       this.pos[i3 + 2] += this.vel[i3 + 2] * dt;
       const floorY = groundHeightAt(this.pos[i3], this.pos[i3 + 2]) + 0.3;
+      this.floor[i] = floorY - 0.3;
       if (this.pos[i3 + 1] < floorY) {
         this.pos[i3 + 1] = floorY;
         this.vel[i3 + 1] *= -0.25;
@@ -183,7 +218,8 @@ class SpriteLayer {
         this.vel[i3 + 2] *= 0.6;
       }
       const t = 1 - this.life[i] / this.maxLife[i]; // 0 → 1
-      this.size[i] = this.baseSize[i] * (1 + (k.grow - 1) * t);
+      // Below zero tells the shader to draw it out
+      this.size[i] = this.baseSize[i] * (1 + (k.grow - 1) * t) * (k.streak ? -1 : 1);
       if (k.smoke) this.alpha[i] = Math.min(1, t * 6) * (1 - t) * 0.9;
       else this.alpha[i] = t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3;
       if (k.endColor) {
@@ -200,6 +236,8 @@ class SpriteLayer {
       (g.attributes.aColor as THREE.BufferAttribute).needsUpdate = true;
       (g.attributes.aSize as THREE.BufferAttribute).needsUpdate = true;
       (g.attributes.aAlpha as THREE.BufferAttribute).needsUpdate = true;
+      (g.attributes.aVel as THREE.BufferAttribute).needsUpdate = true;
+      (g.attributes.aFloor as THREE.BufferAttribute).needsUpdate = true;
     }
   }
 
@@ -220,6 +258,7 @@ class SpriteLayer {
       this.maxLife[i] = this.maxLife[last];
       this.grav[i] = this.grav[last];
       this.baseSize[i] = this.baseSize[last];
+      this.floor[i] = this.floor[last];
       this.kind[i] = this.kind[last];
     }
     this.count--;
@@ -493,9 +532,9 @@ export class FxSystem {
     for (let i = 0; i < this.n(big ? 26 : 14); i++) {
       const a = Math.random() * Math.PI * 2;
       const s = (30 + Math.random() * 110) * r;
-      this.sprite('fire', x, y, h + Math.random() * 8, Math.cos(a) * s, Math.sin(a) * s, 40 + Math.random() * 120 * r, (14 + Math.random() * 16) * r, 0.5 + Math.random() * 0.5, Math.random() < 0.5 ? 0xb8743a : 0xb24a14, -30);
+      this.sprite('fire', x, y, h + Math.random() * 8, Math.cos(a) * s, Math.sin(a) * s, 40 + Math.random() * 120 * r, (12 + Math.random() * 15) * r, 0.5 + Math.random() * 0.6, Math.random() < 0.4 ? 0x8a4a1e : 0x7a2a0a, -30);
     }
-    for (let i = 0; i < this.n(big ? 16 : 8); i++) {
+    for (let i = 0; i < this.n(big ? 24 : 10); i++) {
       const a = Math.random() * Math.PI * 2;
       const s = (20 + Math.random() * 70) * r;
       this.sprite('smoke', x, y, h + 6 + Math.random() * 10, Math.cos(a) * s, Math.sin(a) * s, 30 + Math.random() * 50, (18 + Math.random() * 14) * r, 1.6 + Math.random() * 1.6, 0x2b2b2e, -6);
@@ -510,7 +549,7 @@ export class FxSystem {
       const s = 40 + Math.random() * 160 * r;
       this.chunk(x, y, h + 6, Math.cos(a) * s, Math.sin(a) * s, 80 + Math.random() * 160, Math.random() < 0.5 ? 0x26272b : 0x52463c, 1.6 + Math.random() * 2.8);
     }
-    this.sprite('glow', x, y, h + 8, 0, 0, 0, big ? 48 : 30, 0.28, 0x8a4c1c);
+    this.sprite('glow', x, y, h + 8, 0, 0, 0, big ? 40 : 26, 0.22, 0x5c2e10);
     this.decal('scorch', x, y, big ? 46 : 26, big ? 46 : 26, Math.random() * Math.PI, 0x0a0a0a);
   }
 

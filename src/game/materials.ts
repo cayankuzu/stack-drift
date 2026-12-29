@@ -1,5 +1,6 @@
 // Realistic PBR material & geometry factory with caching.
 import * as THREE from 'three';
+import { mirrorCity } from './cityMirror';
 
 export const isPixel = () => false;
 
@@ -46,7 +47,8 @@ export function registerNightReactive(mat: THREE.Material, prop: Reactive['prop'
 }
 
 function applyReactive(r: Reactive) {
-  const v = r.day + (r.night - r.day) * nightFactor;
+  // Never below zero: a negative glow would darken what it should light
+  const v = Math.max(0, r.day + (r.night - r.day) * nightFactor);
   if (r.prop === 'emissiveIntensity') (r.mat as THREE.MeshStandardMaterial).emissiveIntensity = v;
   else if (r.prop === 'opacity') (r.mat as THREE.MeshBasicMaterial).opacity = v;
   else if (r.base) (r.mat as THREE.MeshBasicMaterial).color.copy(r.base).multiplyScalar(v);
@@ -82,13 +84,15 @@ export function std(
 export function paint(color: number | string, key = ''): THREE.MeshPhysicalMaterial {
   const c = new THREE.Color(color);
   return cachedMat(`paint_${c.getHexString()}_${key}`, () => {
-    return new THREE.MeshPhysicalMaterial({
-      color: c,
-      metalness: 0.58,
-      roughness: 0.28,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.06,
-    });
+    return mirrorCity(
+      new THREE.MeshPhysicalMaterial({
+        color: c,
+        metalness: 0.58,
+        roughness: 0.28,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.06,
+      })
+    );
   });
 }
 
@@ -110,14 +114,16 @@ export function nightGlow(color: number, day: number, night: number, key = ''): 
 
 export function glass(tint = 0x080d14, key = ''): THREE.MeshStandardMaterial {
   return cachedMat(`glass_${tint}_${key}`, () => {
-    return new THREE.MeshStandardMaterial({
-      color: tint,
-      roughness: 0.14,
-      metalness: 0.65,
-      transparent: true,
-      opacity: 0.9,
-      envMapIntensity: 0.45,
-    });
+    return mirrorCity(
+      new THREE.MeshStandardMaterial({
+        color: tint,
+        roughness: 0.14,
+        metalness: 0.65,
+        transparent: true,
+        opacity: 0.9,
+        envMapIntensity: 0.45,
+      })
+    );
   });
 }
 
@@ -129,9 +135,14 @@ export function additive(map: THREE.Texture, color: number, opacity: number, key
       color,
       transparent: true,
       opacity,
-      blending: THREE.AdditiveBlending,
+      // Adds light but leaves the alpha of the picture alone: there the wet road notes how much it mirrors
+      blending: THREE.CustomBlending,
+      blendDst: THREE.OneFactor,
+      blendSrcAlpha: THREE.ZeroFactor,
+      blendDstAlpha: THREE.OneFactor,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true, // two passes set the material up twice in every frame, for the same picture
       fog: true,
     });
   });

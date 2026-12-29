@@ -19,6 +19,7 @@ import { freshStats } from './game/rules';
 import { GameSettings, isTouchDevice, loadSettings, nextCameraMode, saveSettings } from './game/settings';
 import { arcadeSound } from './game/sound';
 import { T } from './i18n';
+import { IS_ANDROID_APP, publicUrl } from './platform';
 import { carName, driverName } from './labels';
 import { makeCard } from './share/card';
 import { Clip, ClipRecorder, Highlight, shareFile, shareLabel, shareLink } from './share/clip';
@@ -156,9 +157,10 @@ export function App() {
     recorder.current?.setPaused(paused);
   }, [modal, inGame, rotateBlock]);
 
-  // Leaving the tab pauses the run instead of letting the police arrest a parked car
+  // Leaving the game pauses the run instead of letting the police arrest a parked car, and nothing plays on behind
   useEffect(() => {
     const onHide = () => {
+      arcadeSound.setAway(document.hidden);
       if (document.hidden && hudRef.current.phase === 'playing') setModal((m) => m ?? 'settings');
     };
     document.addEventListener('visibilitychange', onHide);
@@ -293,7 +295,7 @@ export function App() {
     };
     engine.startLoop();
     engineRef.current = engine;
-    if (import.meta.env.DEV || import.meta.env.VITE_QA) (window as unknown as { __engine?: StackDriftEngine }).__engine = engine;
+    if (import.meta.env.DEV || import.meta.env.VITE_QA) Object.assign(window, { __engine: engine, __cars: CARS });
     const onResize = () => engine.updateResolution();
     window.addEventListener('resize', onResize);
     return () => {
@@ -427,6 +429,18 @@ export function App() {
     };
   }, [hud.phase, modal, panel]);
 
+  // Android's back button (MainActivity): closes what is open, pauses a run, and only leaves from the menu
+  useEffect(() => {
+    if (!IS_ANDROID_APP) return;
+    (window as unknown as { stackDriftBack: () => boolean }).stackDriftBack = () => {
+      if (modal) setModal(null);
+      else if (hud.phase === 'playing') setModal('settings');
+      else if (hud.phase !== 'menu') toMenu();
+      else return false;
+      return true;
+    };
+  });
+
   const owned = (car: CarSpec) => car.unlockCoins === 0 || save.unlockedIds.includes(car.id);
   const selectCar = (car: CarSpec) => {
     setSave((s) => ({ ...s, selectedCarId: car.id }));
@@ -468,7 +482,7 @@ export function App() {
   };
 
   const runText = () => (outcome ? shareText(outcome.stats, { daily: outcome.daily?.daily, busted: outcome.reason === 'busted' }) : '');
-  const myLink = () => challengeUrl(window.location.href, { score: outcome?.score ?? 0, name: save.name, day: outcome?.daily?.daily.day });
+  const myLink = () => challengeUrl(publicUrl(), { score: outcome?.score ?? 0, name: save.name, day: outcome?.daily?.daily.day });
   const tell = (label: string) => {
     setNote(label);
     window.setTimeout(() => setNote((n) => (n === label ? '' : n)), 3200);

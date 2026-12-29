@@ -8,12 +8,19 @@ import { ComboMeter, drivePoints, freshStats, nearMissPoints, RageMeter, RunStat
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import type { Pass } from 'three/examples/jsm/postprocessing/Pass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { calculateCrashArmorDamage, calculateVehicleCollisionDamage, evaluateBuildingImpact } from './buildingPhysics';
 import { CARS, CarSpec } from './cars';
+import { makeContactShadows, sceneDepth } from './contactShadows';
+import { frameDepth, StreetRenderPass, StreetScreenPass } from './streetScreen';
+import { setGroundDetail, setGroundWater, tickGroundWater } from './wetGround';
+import { awningMesh, bannerMesh, flagMesh, stepCloth, washingMesh } from './cloth';
+import { setCityMirror } from './cityMirror';
+import { ClearView } from './clearView';
+import { CameraShake, ease, PadInput, Spring, sway, thump } from './driveFeel';
 import { CarState, createCarState, stepCar, UNITS_PER_M } from './carPhysics';
 import { InstancedCrowd } from './crowd';
 import { DriverLineCategory, pickDriverLine } from './driverLines';
@@ -29,6 +36,8 @@ import {
   buildMedkitMesh,
   buildRampMesh,
   buildRubbleMesh,
+  roomShard,
+  roomShardsForWarmup,
   shardGeometry,
   buildSmashPropMesh,
   buildStreetLampMesh,
@@ -41,7 +50,7 @@ import {
 } from './cityBuilder';
 import { disposeUncached, setNightFactor, setShadows } from './materials';
 import { FxSystem } from './particles';
-import { GoreSegment, HumanModel, realisticAssets, SEVER_BONES, useSirenMaterials } from './realisticAssets';
+import { GoreSegment, HumanModel, realisticAssets, SEVER_BONES } from './realisticAssets';
 import { createBloodGlobuleMesh, createOrganMesh, GoreSystem, OrganKind } from './gore';
 import { Body, Contact, obbContact, OBB, rectObb, resolveContact } from './collision2d';
 import {
@@ -55,7 +64,7 @@ import {
 } from './settings';
 import { music } from './music';
 import { arcadeSound } from './sound';
-import { paintSkyCanvas, setFacadeBaseImages, setMaxAnisotropy, SKY_HAZE, SkyKind, toTexture } from './textures';
+import { getHeadlightTexture, setFacadeBaseImages, setMaxAnisotropy, SKY_HAZE, SkyKind } from './textures';
 import { buildPlayerCar, buildPoliceCar, buildTrafficCar, CarRig, sirenMats, VehicleKind, vehicleRadius } from './vehicles';
 import {
   BLOCK_SIZE,
@@ -487,6 +496,14 @@ interface AtmosDef {
   wet: number;
   rain: number;
   headlight: number;
+  /** The sky as puddles show it: over the roofs, and overhead. */
+  water: [number, number];
+  /** Sun shafts between the houses. */
+  shaft: number;
+  /** Low mist: colour, amount per unit of way, height, most it may cover. */
+  mist: [number, number, number, number];
+  /** Colour grading: tint of the shadows and of the lights, contrast, saturation. */
+  grade: { shade: [number, number, number]; light: [number, number, number]; contrast: number; sat: number };
 }
 
 const hazeOf = (k: SkyKind) => parseInt(SKY_HAZE[k].slice(1), 16);
@@ -494,26 +511,31 @@ const ATMOS: Record<Atmosphere, AtmosDef> = {
   sunset: {
     sky: 'sunset', night: 0.6, fog: hazeOf('sunset'), fogNear: 420, fogFar: 1480,
     hemiSky: 0xd59a9c, hemiGround: 0x5a3c3a, hemi: 1.25, sun: 0xffb27a, sunI: 4.2, sunDir: [-0.72, 0.42, 0.56],
-    env: 0.2, exposure: 1.12, bloom: 0.3, bloomThreshold: 1.1, wet: 0.35, rain: 0, headlight: 0.6,
+    env: 0.2, exposure: 1.12, bloom: 0.26, bloomThreshold: 1.15, wet: 0.14, rain: 0, headlight: 0.6,
+    water: [0x84443a, 0x55241e], shaft: 0.5, mist: [0xb06a5a, 0.0007, 24, 0.24], grade: { shade: [0.93, 0.98, 1.1], light: [1.05, 1.0, 0.93], contrast: 1.07, sat: 1.05 },
   },
   neon: {
     sky: 'night', night: 1, fog: hazeOf('night'), fogNear: 380, fogFar: 1360,
     hemiSky: 0x7f86d8, hemiGround: 0x2a2140, hemi: 0.85, sun: 0x9fb0ff, sunI: 1.05, sunDir: [0.45, 0.8, -0.38],
-    env: 0.11, exposure: 1.18, bloom: 0.7, bloomThreshold: 0.92, wet: 0.7, rain: 0, headlight: 1,
+    env: 0.11, exposure: 1.18, bloom: 0.7, bloomThreshold: 0.92, wet: 0.86, rain: 0, headlight: 1,
+    water: [0x2b1c49, 0x351a63], shaft: 0, mist: [0x3a3270, 0.0009, 22, 0.34], grade: { shade: [0.94, 0.95, 1.12], light: [1.03, 0.98, 1.02], contrast: 1.08, sat: 1.08 },
   },
   rain: {
     sky: 'rain', night: 0.9, fog: hazeOf('rain'), fogNear: 300, fogFar: 1220,
     hemiSky: 0x9db2cc, hemiGround: 0x38424e, hemi: 0.98, sun: 0xb4c6e0, sunI: 1.1, sunDir: [0.3, 0.85, 0.42],
     env: 0.17, exposure: 1.12, bloom: 0.7, bloomThreshold: 0.9, wet: 1, rain: 1, headlight: 0.9,
+    water: [0x3f4e60, 0x2a3746], shaft: 0, mist: [0x55687c, 0.0012, 24, 0.42], grade: { shade: [0.92, 1.0, 1.08], light: [1.0, 1.01, 0.98], contrast: 1.08, sat: 0.94 },
   },
   fog: {
     sky: 'fog', night: 0.7, fog: hazeOf('fog'), fogNear: 70, fogFar: 780,
     hemiSky: 0xc9cfca, hemiGround: 0x5c5f5a, hemi: 1.22, sun: 0xd8dcd2, sunI: 1.1, sunDir: [0.2, 0.9, 0.3],
     env: 0.22, exposure: 1.02, bloom: 0.6, bloomThreshold: 0.95, wet: 0.45, rain: 0, headlight: 0.9,
+    water: [0x949a96, 0x868b87], shaft: 0.14, mist: [0x9ea39a, 0.0011, 20, 0.4], grade: { shade: [0.95, 1.01, 1.02], light: [1.02, 1.01, 0.96], contrast: 1.05, sat: 0.9 },
   },
 };
 
-const TRAFFIC_COLORS = [0x1d2229, 0x3b414a, 0x661a1d, 0x1b304f, 0x253e2f, 0x5c4a36, 0x45224d, 0x313438, 0x7a2b1c, 0x4d5259];
+/** The paints of a real street: greys and silvers first, a few strong colours between them. */
+const TRAFFIC_COLORS = [0x343b45, 0x767e89, 0x8f2328, 0x28508a, 0x3a6b4c, 0x9c8260, 0xc4c7ca, 0x4a4f56, 0xa8482c, 0x8d949d];
 const TRAFFIC_KINDS: [VehicleKind, number][] = [
   ['sedan', 30],
   ['hatch', 18],
@@ -528,13 +550,24 @@ const UP = new THREE.Vector3(0, 1, 0);
 /** Gravity for jumps: real g with a 1.55× arcade punch factor so flights feel soaring yet snappy. */
 const JUMP_GRAVITY = 9.81 * UNITS_PER_M * 1.55;
 
-// Post FX: vignette, damage pulse & nitro chromatic speed-split (runs after tone mapping).
+// Post FX: speed blur, colour grading, film grain, vignette, damage pulse & nitro chromatic speed-split (after tone mapping).
 const GradeShader = {
   uniforms: {
     tDiffuse: { value: null as THREE.Texture | null },
     uVignette: { value: 0.55 },
     uDamage: { value: 0 },
     uNitro: { value: 0 },
+    tDepth: { value: null as THREE.Texture | null },
+    uProjInv: { value: new THREE.Matrix4() },
+    uThen: { value: new THREE.Matrix4() },
+    uCar: { value: new THREE.Matrix4() },
+    uCarHalf: { value: new THREE.Vector2(14, 7) },
+    uBlur: { value: 0 },
+    uAspect: { value: 1.78 },
+    uTime: { value: 0 },
+    uShade: { value: new THREE.Vector3(1, 1, 1) },
+    uLight: { value: new THREE.Vector3(1, 1, 1) },
+    uTone: { value: new THREE.Vector2(1, 1) },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -545,21 +578,63 @@ const GradeShader = {
     uniform float uVignette;
     uniform float uDamage;
     uniform float uNitro;
+    uniform sampler2D tDepth;
+    uniform mat4 uProjInv;
+    uniform mat4 uThen;  // where this frame's view space was on the screen one frame ago
+    uniform mat4 uCar;   // view space to the player's car, which rides with the camera and stays sharp
+    uniform vec2 uCarHalf;
+    uniform float uBlur;
+    uniform float uAspect;
+    uniform float uTime;
+    uniform vec3 uShade;
+    uniform vec3 uLight;
+    uniform vec2 uTone;
     varying vec2 vUv;
+    vec3 viewAt(vec2 uv) { vec4 p = uProjInv * vec4(vec3(uv, texture2D(tDepth, uv).x) * 2.0 - 1.0, 1.0); return p.xyz / p.w; }
+    bool onCar(vec3 p) { vec3 q = (uCar * vec4(p, 1.0)).xyz; return abs(q.x) < uCarHalf.x + 2.0 && abs(q.z) < uCarHalf.y + 1.5 && q.y > 0.35 && q.y < 14.0; }
+    vec3 smear(vec3 here) {
+      vec3 p = viewAt(vUv);
+      if (onCar(p) || -p.z < 9.0) return here;
+      vec4 then = uThen * vec4(p, 1.0);
+      if (then.w <= 0.0) return here;
+      vec2 v = (vUv - (then.xy / then.w * 0.5 + 0.5)) * uBlur;
+      float l = length(v * vec2(uAspect, 1.0));
+      if (l < 0.0012) return here;
+      v *= min(1.0, 0.045 / l);
+      float j = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
+      vec3 sum = here;
+      float w = 1.0;
+      for (int i = 0; i < 7; i++) {
+        vec2 uv = vUv + v * ((float(i) + j + 0.5) / 7.0 - 0.5);
+        if (onCar(viewAt(uv))) continue; // the car does not bleed into the street
+        sum += texture2D(tDiffuse, uv).rgb;
+        w += 1.0;
+      }
+      return sum / w;
+    }
     void main() {
       vec2 d = vUv - 0.5;
       float r = length(d);
       vec4 c = texture2D(tDiffuse, vUv);
+      if (uBlur > 0.0) c.rgb = smear(c.rgb);
       if (uNitro > 0.001) {
-        vec2 off = d * 0.012 * uNitro;
-        c.r = texture2D(tDiffuse, vUv + off).r;
-        c.b = texture2D(tDiffuse, vUv - off).b;
+        vec2 off = d * r * 0.007 * uNitro; // only a breath at the rim: more reads as a broken picture
+        // Only the shift is added: taking the sharp picture over would undo the speed blur in red and blue
+        vec3 raw = texture2D(tDiffuse, vUv).rgb;
+        float part = uBlur > 0.0 ? 0.5 : 1.0;
+        c.r = max(0.0, c.r + (texture2D(tDiffuse, vUv + off).r - raw.r) * part);
+        c.b = max(0.0, c.b + (texture2D(tDiffuse, vUv - off).b - raw.b) * part);
       }
+      float lum = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
+      c.rgb = mix(vec3(lum), c.rgb, uTone.y) * mix(uShade, uLight, smoothstep(0.05, 0.75, lum));
+      c.rgb = clamp((c.rgb - 0.42) * uTone.x + 0.42, 0.0, 1.0);
       float v = smoothstep(0.95, 0.25, r * 1.18);
       c.rgb *= mix(1.0, v, uVignette);
+      // Grain hides the bands in smooth skies and dark walls
+      c.rgb += (fract(sin(dot(gl_FragCoord.xy + uTime * 61.0, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.018;
       float edge = smoothstep(0.32, 0.78, r);
       c.rgb = mix(c.rgb, vec3(0.55, 0.02, 0.02), edge * uDamage * 0.6);
-      gl_FragColor = c;
+      gl_FragColor = vec4(c.rgb, 1.0);
     }
   `,
 };
@@ -643,7 +718,12 @@ export class StackDriftEngine {
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private composer!: EffectComposer;
-  private renderPass!: RenderPass;
+  private renderPass!: StreetRenderPass;
+  /** Mirrors in wet streets, sun shafts, mist; null on the lighter levels. */
+  private screenPass: StreetScreenPass | null = null;
+  private lastView = new THREE.Matrix4();
+  private lastCam = new THREE.Vector3();
+  private speedBlur = true;
   private bloomPass!: UnrealBloomPass;
   private gradePass!: ShaderPass;
   private renderW = 1;
@@ -675,7 +755,7 @@ export class StackDriftEngine {
   private flashLevel = 0;
   private lightning = 0;
   private lightningTimer = 8;
-  private skyTextures = new Map<string, THREE.Texture>();
+  private skyKey = '';
   private rain: THREE.LineSegments | null = null;
   private horizonFloor: THREE.Mesh;
 
@@ -711,8 +791,21 @@ export class StackDriftEngine {
   private lensGore: StuckLensGore[] = [];
   private braking = false;
   private wheelSpin = 0;
-  private bodyRoll = 0;
-  private bodyPitch = 0;
+  // The body leans, dives and squats on springs: it overshoots and settles like a real car
+  private bodyRoll = new Spring(1.75, 0.42);
+  private bodyPitch = new Spring(1.95, 0.44);
+  private camRoll = new Spring(1.3, 0.8);
+  private fovKick = new Spring(1.5, 0.55);
+  /** Dip of the camera after a landing. */
+  private camDip = new Spring(2.1, 0.5);
+  /** The driver's head: thrown forward by the brakes and outwards in bends. */
+  private headLong = new Spring(1.8, 0.6);
+  private headLat = new Spring(1.6, 0.65);
+  private wheelDroop = new Spring(4, 0.6);
+  private airPitch = 0;
+  private tyreAt = [{ x: 0, y: 0, on: false }, { x: 0, y: 0, on: false }];
+  private rootSlope = 0;
+  private pad = new PadInput();
   private lastForward = 0;
   private playerRig: CarRig | null = null;
   private carState: CarState = createCarState();
@@ -740,7 +833,7 @@ export class StackDriftEngine {
   // Live cross-device Web Auto-FPS Optimizer
   private fpsEma = 60;
   private dynScale = 1.0;
-  private autoBloomOff = false;
+  private aoPass: Pass | null = null;
   private lowFpsAccum = 0;
   private highFpsAccum = 0;
 
@@ -822,12 +915,12 @@ export class StackDriftEngine {
   private policeSpawnTimer = 2.4;
 
   // Camera smoothing
+  private view = new ClearView();
   private camPos = new THREE.Vector3(0, 60, 120);
   private camTarget = new THREE.Vector3(0, 0, 0);
   private chaseYaw = 0;
   private camBoom = 1;
-  private shakeTime = 0;
-  private shakeMag = 0;
+  private shake = new CameraShake();
   private hitStopTimer = 0;
   private smokeTimer = 0;
   private menuOrbit = 0;
@@ -893,7 +986,13 @@ export class StackDriftEngine {
     this.sun.shadow.camera.far = 1100;
     this.sun.shadow.bias = -0.00035;
     this.sun.shadow.normalBias = 0.55;
-    this.headlight = new THREE.SpotLight(0xfff1d6, 0, 340, 0.44, 0.85, 1.8);
+    this.headlight = new THREE.SpotLight(0xfff1d6, 0, 420, 0.6, 0.35, 1.55);
+    this.headlight.map = getHeadlightTexture();
+    // Starts in front of the bumper, so the car does not stand in its own light
+    this.headlight.shadow.camera.near = 5;
+    this.headlight.shadow.mapSize.set(1024, 1024);
+    this.headlight.shadow.bias = -0.0015;
+    this.headlight.shadow.normalBias = 0.25;
     this.copRed = new THREE.PointLight(0xff2020, 0, 170, 1.5);
     this.copBlue = new THREE.PointLight(0x2050ff, 0, 170, 1.5);
     this.flashLight = new THREE.PointLight(0xffa048, 0, 420, 1.3);
@@ -901,7 +1000,6 @@ export class StackDriftEngine {
     this.scene.add(this.hemi, this.sun, this.sun.target, this.headlight, this.headlight.target, this.copRed, this.copBlue, this.flashLight, this.cpLight);
 
     this.scene.add(this.worldGroup, this.entityGroup, this.crowd.group, this.fx.group, this.gore.group);
-    useSirenMaterials(sirenMats);
 
     this.buildComposer();
     this.applyQuality();
@@ -928,7 +1026,7 @@ export class StackDriftEngine {
       this.onLoading?.(1, true);
     };
     this.onLoading?.(0, false);
-    realisticAssets.loadAll(this.renderer, (p) => this.onLoading?.(p, false)).then(finishLoading);
+    Promise.all([realisticAssets.loadAll(this.renderer, this.profile.fineFacades, (p) => this.onLoading?.(p, false)), this.loadSky()]).then(finishLoading);
   }
 
   /**
@@ -943,10 +1041,15 @@ export class StackDriftEngine {
     const extras = new THREE.Group();
     for (const kind of ['police', 'police', 'swat'] as const) extras.add(buildPoliceCar(kind).root);
     for (const [kind] of TRAFFIC_KINDS) extras.add(buildTrafficCar(kind, TRAFFIC_COLORS[0]).root);
+    extras.add(this.view.glazed(buildPoliceCar('swat')), this.view.glazed(buildPoliceCar('police')), this.view.glazed(buildTrafficCar('taxi', TRAFFIC_COLORS[0])));
     for (const kind of POWER_KINDS) extras.add(buildPowerCrate(kind));
     extras.add(buildHelicopter().root);
     // Torn limbs and the drops on the lens: without these the very first hit froze for half a second
     extras.add(realisticAssets.prepareGore(), createBloodGlobuleMesh());
+    // The rooms a house falls into
+    extras.add(roomShardsForWarmup());
+    // Cloth hangs still and settled before the first house with an awning comes up
+    extras.add(awningMesh(40, '#a3262b'), flagMesh('#a3262b'), bannerMesh(0), washingMesh());
     extras.position.set(x + 60, h, y);
     this.scene.add(extras);
     this.fx.explosion(x + 40, y, h + 4, true);
@@ -960,13 +1063,20 @@ export class StackDriftEngine {
     this.updateGore(0.016);
     const culled: THREE.Object3D[] = [];
     this.scene.traverse((o) => {
-      if (o.frustumCulled && (extras === o.parent || o.parent === this.entityGroup)) {
+      if (o.frustumCulled && (extras === o.parent || extras === o.parent?.parent || o.parent === this.entityGroup)) {
         o.frustumCulled = false;
         culled.push(o);
       }
     });
+    // Same target as a real frame: a program made for the screen would be compiled a second time in the run
+    const composed = this.settings.bloom;
+    if (composed) this.renderer.setRenderTarget(this.composer.renderTarget2);
     this.renderer.compile(this.scene, this.camera);
     this.renderer.render(this.scene, this.camera);
+    if (composed) {
+      this.renderer.setRenderTarget(null);
+      this.composer.render(0.016);
+    }
     for (const o of culled) o.frustumCulled = true;
     this.scene.remove(extras);
     for (const cp of this.carParts) this.entityGroup.remove(cp.mesh);
@@ -980,19 +1090,60 @@ export class StackDriftEngine {
     return QUALITY_PROFILES[this.settings.qualityPreset];
   }
 
+  /** Undoes everything `lightenLoad` took away. */
+  private restoreEffects() {
+    this.bloomPass.enabled = this.settings.bloom;
+    if (this.aoPass) this.aoPass.enabled = true;
+    this.speedBlur = true;
+    if (this.screenPass) this.screenPass.mirror = this.screenPass.shafts = true;
+    this.sun.shadow.intensity = this.headlight.shadow.intensity = 1;
+    this.headlight.shadow.autoUpdate = true;
+    this.renderer.shadowMap.autoUpdate = true;
+  }
+
+  /**
+   * One step down for a machine that cannot keep up. Every step must leave the shader programs alone: leaving the
+   * composer or switching the shadow map off changes all of them at once, and compiling them froze the game for seconds.
+   */
+  private lightenLoad() {
+    if (this.aoPass?.enabled) {
+      this.aoPass.enabled = false;
+    } else if (this.screenPass && this.speedBlur) {
+      this.speedBlur = false;
+      this.headlight.shadow.intensity = 0;
+      this.headlight.shadow.autoUpdate = false;
+    } else if (this.screenPass?.mirror) {
+      this.screenPass.mirror = this.screenPass.shafts = false;
+    } else if (this.bloomPass.enabled) {
+      this.bloomPass.enabled = false;
+    } else if (this.dynScale > 0.78) {
+      this.dynScale = Math.max(0.78, +(this.dynScale - 0.1).toFixed(2));
+      this.updateResolution();
+    } else if (this.renderer.shadowMap.enabled && this.sun.shadow.intensity > 0) {
+      this.sun.shadow.intensity = this.headlight.shadow.intensity = 0;
+      this.renderer.shadowMap.autoUpdate = false;
+    }
+  }
+
   private buildComposer() {
     const samples = this.profile.msaa;
-    const rt = new THREE.WebGLRenderTarget(Math.max(1, this.renderW), Math.max(1, this.renderH), { type: THREE.HalfFloatType, samples });
+    const rt = new THREE.WebGLRenderTarget(Math.max(1, this.renderW), Math.max(1, this.renderH), { type: THREE.HalfFloatType, samples, depthTexture: this.profile.ao || this.profile.mirrorSteps ? sceneDepth() : null });
     if (this.composer) this.composer.dispose();
     this.composer = new EffectComposer(this.renderer, rt);
     this.composer.setPixelRatio(1);
-    this.renderPass = new RenderPass(this.scene, this.camera);
+    this.renderPass = new StreetRenderPass(this.scene, this.camera);
     this.bloomPass = new UnrealBloomPass(new THREE.Vector2(Math.max(1, this.renderW), Math.max(1, this.renderH)), 0.8, 0.55, 0.86);
     this.gradePass = new ShaderPass(GradeShader);
     this.composer.addPass(this.renderPass);
+    this.aoPass = this.profile.ao ? makeContactShadows(this.scene, this.camera) : null;
+    if (this.aoPass) this.composer.addPass(this.aoPass);
+    this.screenPass?.dispose();
+    this.screenPass = this.profile.mirrorSteps ? new StreetScreenPass(this.camera, this.profile.mirrorSteps, this.scene.fog as THREE.Fog) : null;
+    if (this.screenPass) this.composer.addPass(this.screenPass);
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
     this.composer.addPass(this.gradePass);
+    frameDepth.readers = [this.gradePass.uniforms.tDepth];
     this.composer.setSize(Math.max(1, this.renderW), Math.max(1, this.renderH));
   }
 
@@ -1009,13 +1160,11 @@ export class StackDriftEngine {
     if (prev.atmosphere !== next.atmosphere) music.setMood(next.atmosphere);
     if (prev.qualityPreset !== next.qualityPreset) {
       this.dynScale = 1.0;
-      this.autoBloomOff = false;
       this.buildComposer();
       this.applyQuality();
       this.applyAtmosphere();
       this.updateResolution();
     } else if (prev.shadows !== next.shadows || prev.hdrReflections !== next.hdrReflections || prev.bloom !== next.bloom) {
-      this.autoBloomOff = false;
       this.applyQuality();
       this.applyAtmosphere();
     }
@@ -1023,8 +1172,7 @@ export class StackDriftEngine {
     if (prev.renderScale !== next.renderScale || prev.autoOptimize !== next.autoOptimize) {
       if (!next.autoOptimize) {
         this.dynScale = 1.0;
-        this.autoBloomOff = false;
-        this.bloomPass.enabled = next.bloom;
+        this.restoreEffects();
       }
       this.updateResolution();
     }
@@ -1046,6 +1194,10 @@ export class StackDriftEngine {
     const shadows = this.settings.shadows && p.shadowMapSize > 0;
     this.renderer.shadowMap.enabled = shadows;
     this.sun.castShadow = shadows;
+    this.headlight.castShadow = shadows && p.beamShadows;
+    // The beam picture costs a lookup on every surface: weak devices get a plain cone
+    this.headlight.map = this.settings.qualityPreset === 'low' ? null : getHeadlightTexture();
+    this.headlight.penumbra = this.headlight.map ? 0.35 : 0.9;
     if (shadows) {
       const size = p.shadowMapSize;
       if (this.sun.shadow.mapSize.x !== size) {
@@ -1053,7 +1205,7 @@ export class StackDriftEngine {
         this.sun.shadow.map?.dispose();
         (this.sun.shadow as { map: THREE.WebGLRenderTarget | null }).map = null;
       }
-      const ext = size >= 1536 ? 175 : 140;
+      const ext = size >= 3000 ? 260 : size >= 1536 ? 175 : 140;
       const cam = this.sun.shadow.camera;
       cam.left = -ext;
       cam.right = ext;
@@ -1064,7 +1216,8 @@ export class StackDriftEngine {
       this.sun.shadow.blurSamples = p.softShadows ? 8 : 4;
     }
     this.fx.setParticleLimit(p.particleLimit);
-    this.bloomPass.enabled = this.settings.bloom;
+    setGroundDetail(this.settings.qualityPreset !== 'low');
+    this.restoreEffects();
     // Re-mount missing / drop extra blocks for the new streaming radius.
     if (this.worldReady) this.streamChunks();
     if (this.rain) {
@@ -1074,15 +1227,35 @@ export class StackDriftEngine {
     }
   }
 
-  private getSkyTexture(kind: SkyKind): THREE.Texture {
-    const key = `${kind}_realistic`;
-    let t = this.skyTextures.get(key);
-    if (!t) {
-      t = toTexture(paintSkyCanvas(kind, 'realistic'), 'realistic', true, false);
-      t.mapping = THREE.EquirectangularReflectionMapping;
-      this.skyTextures.set(key, t);
-    }
-    return t;
+  /** Hangs the photographed sky for this weather; until it has arrived the last one (or plain haze) stays up. */
+  private loadSky(): Promise<void> {
+    const kind = ATMOS[this.settings.atmosphere].sky;
+    const key = kind + (this.settings.qualityPreset === 'ultra' ? '' : '_s');
+    if (this.skyKey === key) return Promise.resolve();
+    this.skyKey = key;
+    return new Promise((done) => {
+      new THREE.TextureLoader().load(
+        `${import.meta.env.BASE_URL}assets/sky/${key}.webp`,
+        (t) => {
+          if (this.disposed || this.skyKey !== key) t.dispose();
+          else {
+            t.mapping = THREE.EquirectangularReflectionMapping;
+            t.colorSpace = THREE.SRGBColorSpace;
+            t.generateMipmaps = false;
+            t.minFilter = THREE.LinearFilter;
+            const old = this.scene.background;
+            this.scene.background = t;
+            if (old instanceof THREE.Texture) old.dispose();
+          }
+          done();
+        },
+        undefined,
+        () => {
+          this.scene.background = new THREE.Color(ATMOS[this.settings.atmosphere].fog);
+          done();
+        }
+      );
+    });
   }
 
   private applyAtmosphere() {
@@ -1090,7 +1263,8 @@ export class StackDriftEngine {
     const p = this.profile;
     setNightFactor(a.night);
     setWetness(a.wet);
-    this.scene.background = this.getSkyTexture(a.sky);
+    setGroundWater(a.wet, a.rain, new THREE.Color(a.water[0]), new THREE.Color(a.water[1]));
+    void this.loadSky();
     this.scene.backgroundIntensity = 1;
     const fog = this.scene.fog as THREE.Fog;
     fog.color.setHex(a.fog);
@@ -1100,7 +1274,8 @@ export class StackDriftEngine {
     this.scene.environmentIntensity = a.env * p.envMapIntensity;
     this.hemi.color.setHex(a.hemiSky);
     this.hemi.groundColor.setHex(a.hemiGround);
-    this.hemi.userData.base = a.hemi * (hasEnv ? 1 : 1.9);
+    // Without the composer there is no grading pass to lift the shaded sides
+    this.hemi.userData.base = a.hemi * (hasEnv ? 1 : 1.9) * (this.settings.bloom ? 1 : 1.4);
     this.hemi.intensity = this.hemi.userData.base;
     this.sun.color.setHex(a.sun);
     this.sun.intensity = a.sunI;
@@ -1111,6 +1286,12 @@ export class StackDriftEngine {
     this.bloomPass.radius = 0.55;
     this.headlight.userData.base = a.headlight;
     this.updateFogRange();
+    setCityMirror(this.settings.hdrReflections && this.settings.qualityPreset !== 'low', a.night, new THREE.Color(a.fog).multiplyScalar(0.8), a.wet);
+    this.screenPass?.setLook({ shaft: a.shaft, sun: new THREE.Color(a.sun), sunDir: this.sunDir, mist: new THREE.Color(a.mist[0]), density: a.mist[1], height: a.mist[2], most: a.mist[3], rain: a.rain });
+    const g = this.gradePass.uniforms;
+    g.uShade.value.fromArray(a.grade.shade);
+    g.uLight.value.fromArray(a.grade.light);
+    g.uTone.value.set(a.grade.contrast, a.grade.sat);
     // Rain
     if (a.rain > 0) {
       if (!this.rain) {
@@ -1326,6 +1507,7 @@ export class StackDriftEngine {
     this.carState = createCarState(this.px, this.py, 0);
     this.nitroBurst = 0;
     this.input = { ...EMPTY_INPUT };
+    this.shake.stop();
     this.heat = 0;
     this.crimeQuiet = 0;
     this.evade = 0;
@@ -1449,16 +1631,7 @@ export class StackDriftEngine {
           this.highFpsAccum = 0;
           if (this.lowFpsAccum >= 2.5) {
             this.lowFpsAccum = 0;
-            if (this.bloomPass.enabled && !this.autoBloomOff) {
-              this.autoBloomOff = true;
-              this.bloomPass.enabled = false;
-            } else if (this.dynScale > 0.78) {
-              this.dynScale = Math.max(0.78, +(this.dynScale - 0.1).toFixed(2));
-              this.updateResolution();
-            } else if (this.renderer.shadowMap.enabled) {
-              this.renderer.shadowMap.enabled = false;
-              this.sun.castShadow = false;
-            }
+            this.lightenLoad();
           }
         } else if (this.fpsEma > 55 && this.dynScale < 1.0) {
           this.highFpsAccum += dt;
@@ -1473,10 +1646,15 @@ export class StackDriftEngine {
         }
       }
 
+      this.pad.buttons(this.phase === 'playing');
       this.update(dt);
-      const useBloom = this.settings.bloom && !this.autoBloomOff && this.bloomPass.enabled;
-      if (useBloom) {
+      tickGroundWater(dt);
+      if (!this.paused) stepCloth(dt, this.settings.atmosphere === 'rain' ? 15 : this.settings.atmosphere === 'fog' ? 4 : 8, Math.min(1, Math.max(0, Math.hypot(this.pvx, this.pvy) - 90) / 420), this.settings.qualityPreset === 'low');
+      if (this.settings.bloom) {
+        this.aimSpeedBlur(rawDt);
         this.composer.render(dt);
+        this.lastView.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+        this.lastCam.copy(this.camera.position);
       } else {
         this.renderer.render(this.scene, this.camera);
       }
@@ -1485,6 +1663,28 @@ export class StackDriftEngine {
       this.rafId = requestAnimationFrame(tick);
     };
     this.rafId = requestAnimationFrame(tick);
+  }
+
+  /** Tells the last pass how the camera moved since the frame before; the smear stands for a shutter open 1/110 s. */
+  private aimSpeedBlur(rawDt: number) {
+    const u = this.gradePass.uniforms;
+    u.uTime.value = this.elapsed % 97;
+    if (this.screenPass) this.screenPass.ground = this.pGround;
+    const cam = this.camera;
+    const jump = cam.position.distanceToSquared(this.lastCam) > 90 * 90;
+    const on = !!this.screenPass && this.speedBlur && this.settings.motionBlur && this.phase === 'playing' && !this.paused && !jump && this.settings.cameraMode !== 'isometric';
+    u.uBlur.value = on ? Math.min(1, 1 / 110 / rawDt) : 0;
+    if (!on) return;
+    cam.updateMatrixWorld();
+    u.uAspect.value = cam.aspect;
+    u.uProjInv.value.copy(cam.projectionMatrixInverse);
+    u.uThen.value.multiplyMatrices(this.lastView, cam.matrixWorld);
+    const rig = this.playerRig;
+    if (rig) {
+      rig.root.updateMatrixWorld();
+      u.uCar.value.copy(rig.root.matrixWorld).invert().multiply(cam.matrixWorld);
+      u.uCarHalf.value.set(rig.length * 0.5, rig.width * 0.5);
+    }
   }
 
   public stopLoop() {
@@ -1533,8 +1733,8 @@ export class StackDriftEngine {
   }
 
   private addShake(duration: number, magnitude: number) {
-    this.shakeTime = Math.max(this.shakeTime, duration);
-    this.shakeMag = Math.max(this.shakeMag, magnitude);
+    this.shake.add(duration, magnitude);
+    if (magnitude > 1.5) thump(magnitude / 9, this.settings.haptics);
   }
 
   private addHitStop(duration: number) {
@@ -1755,7 +1955,7 @@ export class StackDriftEngine {
       const fwd = car.vx * Math.cos(car.angle) + car.vy * Math.sin(car.angle);
       car.wheelSpin += (fwd * dt) / 2.6;
       for (const w of rig.wheels) w.spin.rotation[w.axis] = w.dir * car.wheelSpin;
-      if (rig.brakeMat) rig.brakeMat.color.setRGB(braking ? 6 : 1.4, braking ? 0.5 : 0.12, braking ? 0.35 : 0.08);
+      if (rig.brakeMat) rig.brakeMat.color.setRGB(braking ? 2.6 : 0.85, braking ? 0.07 : 0.03, braking ? 0.03 : 0.015);
       if (car.damaged && Math.random() < dt * 6) {
         this.fx.sprite('smoke', car.x + Math.cos(car.angle) * 10, car.y + Math.sin(car.angle) * 10, 7, (Math.random() - 0.5) * 10, (Math.random() - 0.5) * 10, 22, 10, 1.6, 0x3a3a3e, -4);
       }
@@ -1981,7 +2181,8 @@ export class StackDriftEngine {
   private rebuildBuildingBatch(rt: CellRuntime) {
     if (rt.bldBatch) {
       rt.group.remove(rt.bldBatch);
-      rt.bldBatch.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
+      // Cloth is one moving sheet shared by the whole city
+      rt.bldBatch.traverse((o) => !o.userData.cloth && (o as THREE.Mesh).geometry?.dispose());
       rt.bldBatch = null;
     }
     const buckets = new Map<string, { mat: THREE.Material; geos: THREE.BufferGeometry[]; cast: boolean; receive: boolean; order: number }>();
@@ -1991,8 +2192,10 @@ export class StackDriftEngine {
       grp.traverse((o) => {
         const m = o as THREE.Mesh;
         if (!m.isMesh) return;
-        if (Array.isArray(m.material) || (m as unknown as THREE.InstancedMesh).isInstancedMesh) {
+        // Cloth moves, so it cannot be baked into the block
+        if (Array.isArray(m.material) || (m as unknown as THREE.InstancedMesh).isInstancedMesh || m.userData.cloth) {
           const c = m.clone();
+          c.onBeforeRender = m.onBeforeRender;
           c.matrixAutoUpdate = false;
           c.matrix.copy(m.matrixWorld);
           loose.push(c);
@@ -2148,8 +2351,8 @@ export class StackDriftEngine {
   private spawnLivingForCell(rt: CellRuntime) {
     // MASSIVE GPU-instanced human-only crowds & groups (topluluklar) — 30 draw calls TOTAL at 60 FPS!
     const preset = this.settings.qualityPreset;
-    const maxLiving = preset === 'high' ? 900 : preset === 'medium' ? 600 : 340;
-    const perCellCap = preset === 'high' ? 96 : preset === 'medium' ? 66 : 40;
+    const maxLiving = preset === 'high' || preset === 'ultra' ? 900 : preset === 'medium' ? 600 : 340;
+    const perCellCap = preset === 'high' || preset === 'ultra' ? 96 : preset === 'medium' ? 66 : 40;
     const spawns = [...rt.cell.livingSpawns].sort(
       (a, b) => Math.hypot(a.x - this.px, a.y - this.py) - Math.hypot(b.x - this.px, b.y - this.py)
     );
@@ -2350,34 +2553,35 @@ export class StackDriftEngine {
       ranked.push({ m: mat, v: (bb.max.x - bb.min.x) * (bb.max.y - bb.min.y) * (bb.max.z - bb.min.z) });
     });
     ranked.sort((a, c) => c.v - a.v);
-    const facade = ranked[0]?.m ?? new THREE.MeshStandardMaterial({ color: 0x6c6560, roughness: 0.9 });
+    // The plinth has no windows: a house shows its walls
+    const facade = ranked.find((r) => (r.m as THREE.MeshStandardMaterial).emissiveMap)?.m ?? ranked[0]?.m ?? new THREE.MeshStandardMaterial({ color: 0x6c6560, roughness: 0.9 });
     const trim = ranked[1]?.m ?? facade;
     const baseY = groundHeightAt(b.x, b.y);
     const nx = b.halfW > 26 ? 3 : 2;
     const nz = b.halfH > 26 ? 3 : 2;
-    const ny = Math.max(2, Math.min(7, Math.round(b.height / 20)));
-    const budget = this.settings.qualityPreset === 'low' ? 30 : this.settings.qualityPreset === 'medium' ? 48 : 72;
-    const total = nx * ny * nz;
-    const keepEvery = total > budget ? total / budget : 1;
+    // Sheds, silos and containers burst into sheets of metal and wood; houses into rooms
+    const house = !(b.isContainer || b.isBarn || b.isSilo || b.isGasStation || b.isOverpassPillar);
+    const budget = this.settings.qualityPreset === 'low' ? 30 : this.settings.qualityPreset === 'medium' ? 48 : this.settings.qualityPreset === 'high' ? 72 : 110;
+    const ny = Math.max(2, Math.min(7, Math.round(b.height / 20), Math.floor(budget / (nx * nz))));
     const sx = (b.halfW * 2) / nx;
     const sy = b.height / ny;
     const sz = (b.halfH * 2) / nz;
     const impSpd = Math.hypot(impactVx, impactVy);
     const dirX = impSpd > 5 ? impactVx / impSpd : 0;
     const dirY = impSpd > 5 ? impactVy / impSpd : 0;
-    let n = 0;
     for (let k = 0; k < ny; k++) {
       for (let i = 0; i < nx; i++) {
         for (let j = 0; j < nz; j++) {
-          n++;
-          if (keepEvery > 1 && Math.floor(n % keepEvery) !== 0) continue;
           const lx = (i + 0.5) / nx - 0.5;
           const lz = (j + 0.5) / nz - 0.5;
           const x = b.x + lx * b.halfW * 2;
           const y = b.y + lz * b.halfH * 2;
           const z = baseY + (k + 0.5) * sy;
           const jitter = 0.72 + Math.random() * 0.32;
-          const m = new THREE.Mesh(shardGeometry(sx * jitter, sy * (0.7 + Math.random() * 0.3), sz * jitter), Math.random() < 0.85 ? facade : trim);
+          const thin = j === 0 || j === nz - 1;
+          const m = house
+            ? roomShard(sx, sy, sz, { px: i === nx - 1, nx: i === 0, pz: j === nz - 1, nz: j === 0 }, facade)
+            : new THREE.Mesh(shardGeometry(thin ? sx * jitter : 2, sy * (0.7 + Math.random() * 0.3), thin ? 2 : sz * jitter), Math.random() < 0.85 ? facade : trim);
           m.castShadow = k < 2;
           m.receiveShadow = false;
           m.position.set(x, z, y);
@@ -3097,7 +3301,7 @@ export class StackDriftEngine {
     }
     if (this.hitStopTimer > 0 && this.phase === 'playing') {
       this.hitStopTimer -= dt;
-      if (this.shakeTime > 0) this.shakeTime -= dt;
+      this.shake.step(dt);
       this.updateCamera(dt * 0.25);
       return;
     }
@@ -3168,10 +3372,11 @@ export class StackDriftEngine {
     if (this.bloodTireTimer > 0) this.bloodTireTimer -= dt;
     if (this.splatterAlpha > 0) this.splatterAlpha = Math.max(0, this.splatterAlpha - dt * (this.settings.atmosphere === 'rain' ? 0.72 : 0.38));
     this.updateScreenSplatters(dt);
-    if (this.shakeTime > 0) this.shakeTime -= dt;
+    this.shake.step(dt);
 
     this.updateWanted(dt);
 
+    this.pad.read(this.input);
     // ── Real vehicle dynamics (responsive bicycle model, crisp turn-in & controllable drift)
     const digitalSteer = (this.input.right ? 1 : 0) - (this.input.left ? 1 : 0);
     const steerDir = Math.abs(this.input.steerAnalog) > 0.04 ? this.input.steerAnalog : digitalSteer;
@@ -3316,22 +3521,45 @@ export class StackDriftEngine {
       if (this.driftGap > 0.6) this.bankDrift();
     }
     const tyreMarks = report.skidding || report.wheelspin || (report.braking && report.speedMs > 8 && this.input.brake);
-    if (!airborne && (tyreMarks || (bloody && speed > 30))) {
-      const len = speed * dt + 1.2;
+    const marking = !airborne && (tyreMarks || (bloody && speed > 30));
+    if (!marking) this.tyreAt[0].on = this.tyreAt[1].on = false;
+    else {
       const back = (this.playerRig?.length ?? 26) * 0.32;
       const side = (this.playerRig?.width ?? 12) * 0.38;
       const col = bloody ? 0x5a0606 : 0x0a0b0d;
-      const travelAngle = speed > 1 ? Math.atan2(this.pvy, this.pvx) : this.pAngle;
-      for (const s of [-side, side]) {
-        this.fx.decal('skid', this.px - fx * back + rx * s, this.py - fy * back + ry * s, 3.4, len, travelAngle, col);
+      // Each piece runs from where the last one ended: pieces that overlap show as the rungs of a ladder
+      for (const [i, s] of [-side, side].entries()) {
+        const x = this.px - fx * back + rx * s;
+        const y = this.py - fy * back + ry * s;
+        const last = this.tyreAt[i];
+        const way = last.on ? Math.hypot(x - last.x, y - last.y) : 0;
+        if (last.on && way < 4) continue;
+        if (last.on && way < 60) this.fx.decal('skid', (x + last.x) / 2, (y + last.y) / 2, 3.4, way + 0.12, Math.atan2(y - last.y, x - last.x), col);
+        last.x = x;
+        last.y = y;
+        last.on = true;
       }
       // Tyre smoke scales with how hard the rubber is sliding; a TC-limited launch only puffs
       const slideK = Math.min(1, Math.abs(report.lateralMs) / 8 + (report.wheelspin ? 0.45 : 0));
-      if ((drifting || report.wheelspin) && Math.random() < 0.25 + 0.5 * slideK) {
-        this.fx.sprite('smoke', this.px - fx * back + rx * side * (Math.random() < 0.5 ? -1 : 1), this.py - fy * back + ry * side, this.pGround + 1.5, -this.pvx * 0.12 + (Math.random() - 0.5) * 24, -this.pvy * 0.12 + (Math.random() - 0.5) * 24, 6 + Math.random() * 10, 6 + 8 * slideK + Math.random() * 5, 1.2 + 0.4 * slideK, bloody ? 0x6e2a2a : 0xcfd2d8, -3);
+      if ((drifting || report.wheelspin) && Math.random() < (0.35 + 0.65 * slideK) * dt * 60) {
+        const at = side * (Math.random() < 0.5 ? -1 : 1);
+        this.fx.sprite('smoke', this.px - fx * back + rx * at, this.py - fy * back + ry * at, this.pGround + 1.5, -this.pvx * 0.12 + (Math.random() - 0.5) * 24, -this.pvy * 0.12 + (Math.random() - 0.5) * 24, 6 + Math.random() * 10, 6 + 8 * slideK + Math.random() * 5, 1.2 + 0.4 * slideK, bloody ? 0x6e2a2a : 0xcfd2d8, -3);
       }
       if (bloody && speed > 30 && Math.random() < 0.3) {
         this.fx.sprite('blood', this.px - fx * back + rx * side, this.py - fy * back + ry * side, this.pGround + 1, -this.pvx * 0.2, -this.pvy * 0.2, 25, 1.8, 0.5, 0x6a0505, 300);
+      }
+    }
+
+    // Wet streets: the wheels throw a veil of water up behind the car
+    const wetRoad = this.settings.atmosphere === 'rain' ? 1 : this.settings.atmosphere === 'neon' ? 0.35 : 0;
+    if (wetRoad > 0 && !airborne && speed > 70) {
+      const back = (this.playerRig?.length ?? 26) * 0.36;
+      const side = (this.playerRig?.width ?? 12) * 0.42;
+      const k = Math.min(1, (speed - 70) / 260) * wetRoad;
+      for (const at of [-side, side]) {
+        if (Math.random() > k * dt * 50) continue;
+        const out = Math.sign(at) * (8 + Math.random() * 16);
+        this.fx.sprite('smoke', this.px - fx * back + rx * at, this.py - fy * back + ry * at, this.pGround + 1.2, this.pvx * 0.5 + rx * out, this.pvy * 0.5 + ry * out, 9 + Math.random() * 12, 3.5 + k * 5, 0.5 + 0.25 * k, 0x77828e, 26);
       }
     }
 
@@ -3464,8 +3692,16 @@ export class StackDriftEngine {
     const cfLen = Math.hypot(cfx, cfz) || 1;
     const fxCam = cfx / cfLen;
     const fzCam = cfz / cfLen;
-    for (const t of this.traffic) this.carLod(t.rig, Math.hypot(t.x - camX, t.y - camZ), carCull);
-    for (const p of this.police) this.carLod(p.rig, Math.hypot(p.x - camX, p.y - camZ), carCull + 200);
+    const guard = this.phase === 'playing' && this.settings.cameraMode === 'chase';
+    if (guard) this.view.aim(this.camera.position, this.px, this.pGround + this.pz, this.py, this.pAngle, this.playerRig?.length ?? 26, this.playerRig?.width ?? 11);
+    for (const t of this.traffic) {
+      this.carLod(t.rig, Math.hypot(t.x - camX, t.y - camZ), carCull);
+      if (guard) this.view.look(t.rig);
+    }
+    for (const p of this.police) {
+      this.carLod(p.rig, Math.hypot(p.x - camX, p.y - camZ), carCull + 200);
+      if (guard) this.view.look(p.rig);
+    }
     const pcxNow = Math.floor(this.px / BLOCK_SIZE);
     const pcyNow = Math.floor(this.py / BLOCK_SIZE);
     for (const rt of this.cells.values()) {
@@ -3509,6 +3745,7 @@ export class StackDriftEngine {
         for (const pr of rt.parkedRigs.values()) {
           const pp = pr.root.position;
           this.carLod(pr, Math.hypot(pp.x - camX, pp.z - camZ), 900);
+          if (guard) this.view.look(pr);
         }
       }
 
@@ -3558,6 +3795,7 @@ export class StackDriftEngine {
         }
       }
     }
+    this.view.step(dt);
     if (this.checkpoint) {
       const cp = this.checkpoint;
       cp.ring.rotation.x += dt * 1.4;
@@ -3573,7 +3811,7 @@ export class StackDriftEngine {
       m.uniforms.uOpacity.value = 0.42 + this.lightning * 0.4;
       // Splashes on the road around the car
       for (let i = 0; i < this.fx.n(2); i++) {
-        this.fx.sprite('water', this.px + (Math.random() - 0.5) * 240, this.py + (Math.random() - 0.5) * 240, 0.5, 0, 0, 14, 2.4, 0.22, 0xbcd4ee, 80);
+        this.fx.sprite('water', this.px + (Math.random() - 0.5) * 240, this.py + (Math.random() - 0.5) * 240, 0.4, 0, 0, 14, 0.9, 0.18, 0x6f8296, 80);
       }
       this.lightningTimer -= dt;
       if (this.lightningTimer <= 0) {
@@ -3611,7 +3849,7 @@ export class StackDriftEngine {
     this.hemi.intensity = (this.hemi.userData.base ?? 0.6) + flick * 3.5;
     this.scene.backgroundIntensity = 1 + flick * 2.5;
     this.flashLevel = Math.max(0, this.flashLevel - dt * 3.2);
-    this.flashLight.intensity = this.flashLevel * this.flashLevel * 3600;
+    this.flashLight.intensity = this.flashLevel * this.flashLevel * 1300;
 
     // Player headlights (stronger at night)
     const fx = Math.cos(this.pAngle);
@@ -3619,7 +3857,7 @@ export class StackDriftEngine {
     const hy = this.pGround + this.pz + 3.5;
     this.headlight.position.set(this.px + fx * 12, hy, this.py + fy * 12);
     this.headlight.target.position.set(this.px + fx * 140, this.pGround, this.py + fy * 140);
-    this.headlight.intensity = (this.headlight.userData.base ?? 1) * (this.phase === 'gameover' ? 0 : 800);
+    this.headlight.intensity = (this.headlight.userData.base ?? 1) * (this.phase === 'gameover' ? 0 : 900);
 
     // Checkpoint glow
     this.cpLight.intensity = this.phase === 'playing' ? 1800 + Math.sin(this.elapsed * 5) * 400 : 0;
@@ -3643,8 +3881,10 @@ export class StackDriftEngine {
       const yy = getTerrainHeight(nearest.x, nearest.y) + 14;
       this.copRed.position.set(nearest.x - Math.sin(nearest.angle) * 4, yy, nearest.y + Math.cos(nearest.angle) * 4);
       this.copBlue.position.set(nearest.x + Math.sin(nearest.angle) * 4, yy, nearest.y - Math.cos(nearest.angle) * 4);
-      this.copRed.intensity = phaseA ? 2600 : 200;
-      this.copBlue.intensity = phaseA ? 200 : 2600;
+      // Next to the player's car the lamps would flood the whole picture
+      const far = THREE.MathUtils.clamp(nd / 230, 0.13, 1);
+      this.copRed.intensity = (phaseA ? 2400 : 180) * far;
+      this.copBlue.intensity = (phaseA ? 180 : 2400) * far;
       if (this.phase === 'playing') arcadeSound.updateSiren(Math.max(0, 1 - nd / 520));
     } else {
       this.copRed.intensity = 0;
@@ -3855,7 +4095,8 @@ export class StackDriftEngine {
   private landImpact(vz: number) {
     const ms = -vz / UNITS_PER_M;
     if (ms < 3) return;
-    this.kerbJolt = Math.min(1, ms / 9);
+    this.kerbJolt = Math.min(1.6, ms / 7);
+    this.camDip.v -= Math.min(34, ms * 2.6);
     if (ms > 6) {
       this.addShake(Math.min(0.22, 0.04 + ms * 0.012), Math.min(4, 1 + ms * 0.25));
       arcadeSound.playCrash(ms > 12);
@@ -4381,7 +4622,7 @@ export class StackDriftEngine {
     // Crowd is GPU-skinned (~6k tris/person): keep visible people inside a real frustum,
     // and adapt the draw radius so the on-screen count stays within the quality budget.
     const q = this.settings.qualityPreset;
-    const visBudget = q === 'high' ? 230 : q === 'medium' ? 160 : 100;
+    const visBudget = q === 'ultra' ? 300 : q === 'high' ? 230 : q === 'medium' ? 160 : 100;
     if (this.crowdVisLast > visBudget) this.crowdVisRadius = Math.max(170, this.crowdVisRadius - 18);
     else if (this.crowdVisLast < visBudget * 0.8) this.crowdVisRadius = Math.min(560, this.crowdVisRadius + 6);
     const maxVis = Math.min(animDist * 0.85, this.crowdVisRadius);
@@ -5262,35 +5503,47 @@ export class StackDriftEngine {
     const airborne = this.pz > 1.5 && !this.rampOn;
     if (!airborne && !this.rampOn) {
       this.alignToTerrain(rig.root, this.px, this.py, this.pAngle);
+      this.rootSlope = rig.root.rotation.z;
     } else {
       rig.root.rotation.order = 'YXZ';
       rig.root.rotation.y = -this.pAngle;
       rig.root.rotation.x *= Math.pow(0.08, Math.max(0.016, dt));
-      rig.root.rotation.z *= Math.pow(0.08, Math.max(0.016, dt));
+      this.rootSlope *= Math.pow(0.08, Math.max(0.016, dt));
     }
 
     void drifting;
     const cs = this.carState;
     const playing = this.phase === 'playing';
-    const targetRoll = playing && !airborne ? THREE.MathUtils.clamp((-cs.accelLat / 9.81) * 0.05, -0.085, 0.085) : 0;
+    const soft = this.selectedCar.heavy ? 1.35 : 1;
+    const targetRoll = playing && !airborne ? THREE.MathUtils.clamp((-cs.accelLat / 9.81) * 0.056 * soft, -0.095, 0.095) : 0;
     const flying = airborne || this.rampOn;
-    const targetPitch = flying
-      ? THREE.MathUtils.clamp(Math.atan2(this.pvz, Math.max(40, Math.hypot(this.pvx, this.pvy))), -0.4, 0.34)
-      : playing
-        ? THREE.MathUtils.clamp((cs.accelLong / 9.81) * 0.04, -0.06, 0.05)
-        : 0;
-    const k = dt > 0 ? Math.min(1, dt * (flying ? 12 : 7)) : 1;
-    this.bodyRoll += (targetRoll - this.bodyRoll) * k;
-    this.bodyPitch += (targetPitch - this.bodyPitch) * k;
+    // In the air the whole car tilts with its path, wheels included; on the road only the body moves on its springs
+    const airPitch = flying ? THREE.MathUtils.clamp(Math.atan2(this.pvz, Math.max(40, Math.hypot(this.pvx, this.pvy))), -0.4, 0.34) : 0;
+    this.airPitch += (airPitch - this.airPitch) * (dt > 0 ? ease(dt, flying ? 12 : 20) : 1);
+    rig.root.rotation.z = this.rootSlope + this.airPitch;
+    const targetPitch = playing && !flying
+      ? THREE.MathUtils.clamp((cs.accelLong / 9.81) * 0.05 * soft, -0.07, 0.06) + (this.nitroActive ? 0.012 : 0)
+      : 0;
     if (dt > 0) {
+      this.bodyRoll.step(dt, targetRoll);
+      this.bodyPitch.step(dt, targetPitch);
+    } else {
+      this.bodyRoll.snap(targetRoll);
+      this.bodyPitch.snap(targetPitch);
+    }
+    if (dt > 0) {
+      // The road is never quite smooth: patches and joints reach the body, more the faster it goes
+      const way = (this.px + this.py) * 0.09;
+      if (playing && !airborne) this.suspVel += (sway(way, 5) * 0.7 + sway(way * 3.1, 6) * 0.45) * Math.min(1, Math.abs(this.lastForward) / 260) * 34 * dt;
       this.suspVel += (-this.suspBounce * 260 - this.suspVel * 14) * dt - this.kerbJolt * 18;
       this.kerbJolt = 0;
       this.suspBounce += this.suspVel * dt;
-      this.suspBounce = THREE.MathUtils.clamp(this.suspBounce, -0.9, 0.9);
+      this.suspBounce = THREE.MathUtils.clamp(this.suspBounce, -1.15, 0.9);
+      this.wheelDroop.step(dt, airborne ? 0.75 : 0);
     }
     if (this.phase !== 'gameover') {
-      rig.body.rotation.x = this.bodyRoll;
-      rig.body.rotation.z = this.bodyPitch + this.suspVel * 0.002;
+      rig.body.rotation.x = this.bodyRoll.x;
+      rig.body.rotation.z = this.bodyPitch.x + this.suspVel * 0.002;
       rig.body.position.y = (rig.bodyBaseY ?? 0) + this.suspBounce;
     }
 
@@ -5316,6 +5569,9 @@ export class StackDriftEngine {
     for (const w of rig.wheels) {
       w.spin.rotation[w.axis] = w.dir * this.wheelSpin;
       if (w.front) w.pivot.rotation.y = playing ? -cs.steer : 0;
+      // Wheels hang down while the car flies
+      const base = (w.pivot.userData.baseY ??= w.pivot.position.y) as number;
+      w.pivot.position.y = base - Math.max(-0.2, this.wheelDroop.x);
     }
     if (rig.steeringWheel) {
       rig.steeringWheel.rotation.copy(this.steerBase);
@@ -5324,7 +5580,7 @@ export class StackDriftEngine {
     }
     if (rig.brakeMat) {
       const on = this.braking && this.phase === 'playing';
-      rig.brakeMat.color.setRGB(on ? 7 : 1.5, on ? 0.6 : 0.16, on ? 0.4 : 0.1);
+      rig.brakeMat.color.setRGB(on ? 2.8 : 0.9, on ? 0.08 : 0.03, on ? 0.03 : 0.015);
     }
     if (rig.underglow) (rig.underglow.material as THREE.MeshBasicMaterial).opacity = 0.55 + Math.sin(this.elapsed * 6) * 0.15;
   }
@@ -5337,7 +5593,7 @@ export class StackDriftEngine {
   // ───────────────────────────── Cameras ─────────────────────────────
   private setFov(target: number, dt: number, rate: number) {
     if (Math.abs(this.camera.fov - target) < 0.05) return;
-    this.camera.fov = dt >= 1 ? target : this.camera.fov + (target - this.camera.fov) * Math.min(1, dt * rate);
+    this.camera.fov = dt >= 1 ? target : this.camera.fov + (target - this.camera.fov) * ease(dt, rate);
     this.camera.updateProjectionMatrix();
     this.fx.setViewScale(this.renderH, this.camera.fov);
   }
@@ -5359,17 +5615,22 @@ export class StackDriftEngine {
   }
 
   private updateCamera(dt: number, snap = false) {
-    let shakeX = 0;
-    let shakeY = 0;
-    if (this.shakeTime > 0 && !this.paused) {
-      shakeX = (Math.random() - 0.5) * this.shakeMag;
-      shakeY = (Math.random() - 0.5) * this.shakeMag;
+    const shakeX = this.paused ? 0 : this.shake.x;
+    const shakeY = this.paused ? 0 : this.shake.y;
+    const cars = this.carState;
+    if (snap) for (const s of [this.camRoll, this.fovKick, this.camDip, this.headLong, this.headLat]) s.snap();
+    else if (dt > 0) {
+      this.camRoll.step(dt, THREE.MathUtils.clamp(-cars.accelLat / 9.81, -1.3, 1.3) * 0.02);
+      this.fovKick.step(dt, this.nitroActive ? 10 : 0);
+      this.camDip.step(dt, 0);
+      this.headLong.step(dt, THREE.MathUtils.clamp(-cars.accelLong / 9.81, -1, 1.2) * 0.42);
+      this.headLat.step(dt, THREE.MathUtils.clamp(-cars.accelLat / 9.81, -1.2, 1.2) * 0.34);
     }
     const isPortrait = this.camera.aspect < 0.85;
     const curSpeed = Math.hypot(this.pvx, this.pvy);
     const base = this.pGround + this.pz;
-    const lp = snap ? 1 : Math.min(1, dt * 8);
-    const lt = snap ? 1 : Math.min(1, dt * 10);
+    const lp = snap ? 1 : ease(dt, 8.6);
+    const lt = snap ? 1 : ease(dt, 11);
 
     if (this.phase === 'menu' || this.phase === 'gameover') {
       // Cinematic orbit
@@ -5378,8 +5639,8 @@ export class StackDriftEngine {
       const h = this.phase === 'menu' ? 17 : 48;
       this.setFov(isPortrait ? 62 : 48, snap ? 1 : dt, 4);
       const desired = this.tmpV.set(this.px + Math.cos(a) * dist, base + h, this.py + Math.sin(a) * dist);
-      this.camPos.lerp(desired, snap ? 1 : Math.min(1, dt * 3));
-      this.camTarget.lerp(this.tmpV2.set(this.px + 8, base + 5, this.py), snap ? 1 : Math.min(1, dt * 5));
+      this.camPos.lerp(desired, snap ? 1 : ease(dt, 3));
+      this.camTarget.lerp(this.tmpV2.set(this.px + 8, base + 5, this.py), snap ? 1 : ease(dt, 5));
       this.camera.position.copy(this.camPos);
       this.camera.lookAt(this.camTarget);
       return;
@@ -5406,45 +5667,46 @@ export class StackDriftEngine {
       const kmh = (curSpeed / UNITS_PER_M) * 3.6;
       const cs = this.carState;
       const baseFov = (isPortrait ? 64 : 54) + Math.min(11, kmh * 0.055);
-      this.setFov(this.nitroActive ? baseFov + 9 : baseFov, snap ? 1 : dt, 5);
+      this.setFov(baseFov + this.fovKick.x, snap ? 1 : dt, 9);
       if (!snap) {
         const fwdV = this.pvx * Math.cos(this.pAngle) + this.pvy * Math.sin(this.pAngle);
         const travel = curSpeed > 45 && fwdV > 10 ? Math.atan2(this.pvy, this.pvx) : this.pAngle;
         const camAim = this.pAngle + wrapAngle(travel - this.pAngle) * 0.26;
-        this.chaseYaw += wrapAngle(camAim - this.chaseYaw) * Math.min(1, dt * (6.8 + Math.min(3.2, kmh / 50)));
-        this.camLong += (THREE.MathUtils.clamp(cs.accelLong, -12, 12) - this.camLong) * Math.min(1, dt * 5);
-        this.camLat += (THREE.MathUtils.clamp(cs.accelLat, -12, 12) - this.camLat) * Math.min(1, dt * 5);
+        this.chaseYaw += wrapAngle(camAim - this.chaseYaw) * ease(dt, 7.2 + Math.min(3.6, kmh / 45));
+        this.camLong += (THREE.MathUtils.clamp(cs.accelLong, -12, 12) - this.camLong) * ease(dt, 5);
+        this.camLat += (THREE.MathUtils.clamp(cs.accelLat, -12, 12) - this.camLat) * ease(dt, 5);
       } else {
         this.chaseYaw = this.pAngle;
       }
       // A tall truck hides the road from the usual low chase spot (worst on short landscape phones): sit higher and further back.
       const tall = this.selectedCar.heavy ? 1 : 0;
-      const backDist = (isPortrait ? 50 : 44) + tall * 7 + Math.min(8, kmh * 0.035) + this.camLong * 0.35 + (this.nitroActive ? 7 : 0) + (this.megaK - 1) * 34;
+      const backDist = (isPortrait ? 50 : 44) + tall * 7 + Math.min(8, kmh * 0.035) + this.camLong * 0.42 + this.fovKick.x * 0.7 + (this.megaK - 1) * 34;
       const camH = (isPortrait ? 24 : 19.5) + tall * (this.compactView ? 8 : 5.5) - Math.min(2.2, kmh * 0.01) + this.pz * 0.55 + this.pGround + (this.megaK - 1) * 19;
       const cyw = Math.cos(this.chaseYaw);
       const syw = Math.sin(this.chaseYaw);
       const side = -this.camLat * 0.14;
-      const vib = kmh > 65 ? (Math.random() - 0.5) * Math.min(0.28, (kmh - 65) * 0.0016) : 0;
+      const vib = kmh > 65 ? sway(this.elapsed * 21, 9) * Math.min(0.17, (kmh - 65) * 0.001) : 0;
       const boomWant = this.clearBoom(cyw, syw, backDist, camH);
-      this.camBoom += (boomWant - this.camBoom) * (snap || boomWant < this.camBoom ? Math.min(1, snap ? 1 : dt * 16) : Math.min(1, dt * 3));
+      this.camBoom += (boomWant - this.camBoom) * (snap ? 1 : ease(dt, boomWant < this.camBoom ? 18 : 3));
       const boom = backDist * this.camBoom;
       const desired = this.tmpV.set(
         this.px - cyw * boom - syw * side + shakeX,
-        camH + (1 - this.camBoom) * 9 + shakeY * 0.3 + vib,
+        camH + (1 - this.camBoom) * 9 + shakeY * 0.4 + vib + this.camDip.x,
         this.py - syw * boom + cyw * side
       );
-      this.camPos.lerp(desired, snap ? 1 : Math.min(1, dt * 14));
+      this.camPos.lerp(desired, snap ? 1 : ease(dt, 16));
       const look = 48;
       this.camTarget.lerp(
         this.tmpV2.set(this.px + cyw * (look + tall * 14), 7 + tall * 2 + this.pz * 0.6 + this.pGround, this.py + syw * (look + tall * 14)),
-        snap ? 1 : Math.min(1, dt * 16)
+        snap ? 1 : ease(dt, 18.5)
       );
       this.camera.position.copy(this.camPos);
       this.camera.lookAt(this.camTarget);
+      this.camera.rotateZ(this.camRoll.x + this.shake.roll);
     } else {
       const compact = this.compactView;
       const baseFov = isPortrait ? 80 : compact ? 80 : 72;
-      this.setFov(this.nitroActive ? baseFov + 9 : baseFov, snap ? 1 : dt, 8);
+      this.setFov(baseFov + this.fovKick.x, snap ? 1 : dt, 10);
       const fx = Math.cos(this.pAngle);
       const fy = Math.sin(this.pAngle);
       const rx = -fy;
@@ -5458,9 +5720,9 @@ export class StackDriftEngine {
         // On a phone the wheel and the touch pedals would hide the road: lean in and look a little lower.
         const lean = compact ? 0.6 : 0;
         const lift = compact ? 0.35 : 0;
-        const ex = eye.x + fx * lean;
-        const ez = eye.z + fy * lean;
-        this.camera.position.set(ex + shakeX * 0.1, eye.y + lift + shakeY * 0.08, ez);
+        const ex = eye.x + fx * (lean + this.headLong.x) + rx * this.headLat.x;
+        const ez = eye.z + fy * (lean + this.headLong.x) + ry * this.headLat.x;
+        this.camera.position.set(ex + shakeX * 0.1, eye.y + lift + shakeY * 0.08 + this.camDip.x * 0.12, ez);
         this.camera.lookAt(ex + fx * 95, base + rig.lookHeight - (compact ? 7 : 0) + this.pvz * 0.03, ez + fy * 95);
       } else {
         const isTruck = !!this.selectedCar.heavy;
@@ -5470,6 +5732,7 @@ export class StackDriftEngine {
         this.camera.position.set(eyeX, eyeY, eyeZ);
         this.camera.lookAt(this.px + fx * 95 - rx * 1.4, base + (isTruck ? 8.1 : 7.0) - (compact ? 4 : 0) + this.pvz * 0.032, this.py + fy * 95 - ry * 1.4);
       }
+      this.camera.rotateZ(-this.bodyRoll.x * 0.7 + this.shake.roll * 0.6);
     }
   }
 

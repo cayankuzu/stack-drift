@@ -17,5 +17,5 @@ export const driverName = (id: DriverId): string => (getLang() === 'tr' ? getDri
 export const atmosphereName = (a: Atmosphere): string =>
   ({ sunset: T('Kanlı Akşam', 'Blood Dusk'), neon: T('Gece Kâbusu', 'Night Terror'), rain: T('Kanlı Yağmur', 'Red Rain'), fog: T('Sisli Dehşet', 'Dread Fog') })[a];
 export const cameraName = (c: CameraMode): string => ({ chase: T('Takip', 'Chase'), cockpit: T('Kokpit', 'Cockpit'), isometric: T('Kuşbakışı', 'Top') })[c];
-export const qualityName = (q: QualityPreset): string => ({ low: T('Düşük', 'Low'), medium: T('Orta', 'Medium'), high: T('Yüksek', 'High') })[q];
+export const qualityName = (q: QualityPreset): string => ({ low: T('Düşük', 'Low'), medium: T('Orta', 'Medium'), high: T('Yüksek', 'High'), ultra: T('Ultra', 'Ultra') })[q];
 export const violenceName = (v: ViolenceLevel): string => ({ extreme: T('Vahşet', 'Gruesome'), high: T('Kanlı', 'Bloody'), arcade: T('Hafif', 'Light'), clean: T('Kansız', 'No gore') })[v];

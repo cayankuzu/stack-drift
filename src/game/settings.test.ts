@@ -2,20 +2,20 @@ import { describe, expect, it } from 'vitest';
 import { CARS } from './cars';
 import { DRIVER_LINE_BANKS, pickDriverLine } from './driverLines';
 import { DRIVERS, getDriverById, nextDriverId } from './drivers';
-import { applyQualityPreset, DEFAULT_SETTINGS, QUALITY_PROFILES, sanitizeSettings, isWeakGpu } from './settings';
+import { applyQualityPreset, DEFAULT_SETTINGS, QUALITY_PROFILES, sanitizeSettings, isFastPhoneGpu, isWeakGpu } from './settings';
 import { BLOCK_SIZE, getTerrainHeight, groundHeightAt, HALF_ROAD, KERB_H } from './worldGen';
 
 describe('settings & roster: Realistic PBR presets, volume, 12+ cars, 6 horror drivers', () => {
   it('maps Low/Medium/High Realistic PBR presets to wide 5x5 streaming + 60 FPS budgets and removes pixel world mode', () => {
-    expect(QUALITY_PROFILES.low).toMatchObject({ shadowMapSize: 0, gridRadius: 2, dpr: 1.0, particleLimit: 140 });
+    expect(QUALITY_PROFILES.low).toMatchObject({ shadowMapSize: 0, gridRadius: 2, dpr: 1.25, particleLimit: 140 });
     expect(QUALITY_PROFILES.medium).toMatchObject({ shadowMapSize: 1024, gridRadius: 2, dpr: 1.25, particleLimit: 200 });
     expect(QUALITY_PROFILES.high).toMatchObject({ shadowMapSize: 1536, softShadows: true, gridRadius: 2, dpr: 1.5, particleLimit: 280 });
     expect(applyQualityPreset('low')).toMatchObject({ shadows: false, hdrReflections: false, bloom: false });
-    expect(applyQualityPreset('high')).toMatchObject({ shadows: true, hdrReflections: true, bloom: false });
+    expect(applyQualityPreset('high')).toMatchObject({ shadows: true, hdrReflections: true, bloom: true });
     expect('graphicsStyle' in DEFAULT_SETTINGS).toBe(false);
   });
 
-  it('sanitizes stored settings, migrates legacy ultra preset to high, and validates per-bus volume sliders', () => {
+  it('sanitizes stored settings, keeps the ultra preset, and validates per-bus volume sliders', () => {
     const s = sanitizeSettings({
       atmosphere: 'rain',
       violence: 'extreme',
@@ -30,7 +30,7 @@ describe('settings & roster: Realistic PBR presets, volume, 12+ cars, 6 horror d
     });
     expect(s.atmosphere).toBe('rain');
     expect(s.violence).toBe('extreme');
-    expect(s.qualityPreset).toBe('high');
+    expect(s.qualityPreset).toBe('ultra');
     expect(s.buttonScale).toBe(DEFAULT_SETTINGS.buttonScale);
     expect(s.cameraMode).toBe('cockpit');
     expect(s.volume).toBe(0.65);
@@ -94,5 +94,9 @@ describe('first-run quality', () => {
   it('spots chips that need the lighter preset', () => {
     for (const n of ['ANGLE (Intel, Intel(R) UHD Graphics (0x0000A78B) Direct3D11 vs_5_0 ps_5_0, D3D11)', 'Intel(R) Iris(R) Xe Graphics', 'Mali-G57', 'Adreno (TM) 619', 'AMD Radeon(TM) Graphics', 'Google SwiftShader']) expect(isWeakGpu(n), n).toBe(true);
     for (const n of ['ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11)', 'AMD Radeon RX 6700 XT', 'Intel(R) Arc(TM) A750 Graphics', 'Apple M2', '']) expect(isWeakGpu(n), n).toBe(false);
+  });
+  it('knows the phone chips that carry shadows and glow', () => {
+    for (const n of ['ANGLE (Qualcomm, Adreno (TM) 740, OpenGL ES 3.2)', 'Adreno (TM) 660', 'Adreno (TM) 830', 'Mali-G78', 'Mali-G715', 'Mali-G610 MC4', 'Immortalis-G720', 'ANGLE (Samsung Xclipse 940)']) expect(isFastPhoneGpu(n), n).toBe(true);
+    for (const n of ['Adreno (TM) 619', 'Adreno (TM) 710', 'Mali-G57 MC2', 'Mali-G52', 'PowerVR Rogue GE8320', 'NVIDIA GeForce RTX 3060', '']) expect(isFastPhoneGpu(n), n).toBe(false);
   });
 });

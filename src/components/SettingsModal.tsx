@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Camera, Clapperboard, Droplets, Gamepad2, Home, Languages, MonitorCog, RotateCcw, Volume2, VolumeX, X } from 'lucide-react';
 import {
   applyQualityPreset,
@@ -11,6 +11,7 @@ import {
 } from '../game/settings';
 import { getLang, setLang, T } from '../i18n';
 import { cameraName, qualityName, violenceName } from '../labels';
+import { IS_APP } from '../platform';
 import { clipMime } from '../share/clip';
 
 interface SettingsModalProps {
@@ -23,7 +24,7 @@ interface SettingsModalProps {
 }
 
 const CAMERAS: CameraMode[] = ['chase', 'cockpit', 'isometric'];
-const QUALITIES: QualityPreset[] = ['low', 'medium', 'high'];
+const QUALITIES: QualityPreset[] = ['low', 'medium', 'high', 'ultra'];
 const GORE = GORE_LEVELS;
 const LAYOUTS: { id: ControlLayout; tr: string; en: string }[] = [
   { id: 'right-handed', tr: 'Sağlak', en: 'Right-handed' },
@@ -33,6 +34,14 @@ const LAYOUTS: { id: ControlLayout; tr: string; en: string }[] = [
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange, onClose, inGame, onRestart, onQuit }) => {
   const touch = settings.touchControls === 'on' || (settings.touchControls === 'auto' && isTouchDevice());
+  const [credits, setCredits] = useState('');
+  // The app has no browser tab to open: the text unfolds under the link, a second press folds it away
+  const showCredits = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (!IS_APP) return;
+    e.preventDefault();
+    if (credits) return setCredits('');
+    void fetch(e.currentTarget.href).then((r) => r.text()).then(setCredits, () => undefined);
+  };
   return (
     <div className="overlay-backdrop settings-backdrop" onClick={onClose}>
       <div className="menu-card settings-card clean-settings" onClick={(e) => e.stopPropagation()}>
@@ -60,7 +69,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
             <span className="setting-label">
               <MonitorCog size={13} /> {T('Grafik', 'Graphics')}
             </span>
-            <div className="segmented-3">
+            <div className="segmented-3 is-four">
               {QUALITIES.map((q) => (
                 <button
                   key={q}
@@ -157,6 +166,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
                 </button>
               ))}
             </div>
+          </div>
+
+          <div className="toggle-row">
+            {(settings.qualityPreset === 'high' || settings.qualityPreset === 'ultra') && (
+              <button type="button" className={`toggle-btn ${settings.motionBlur ? 'is-on' : ''}`} onClick={() => onChange({ motionBlur: !settings.motionBlur })} aria-pressed={settings.motionBlur}>
+                <span className="toggle-knob" />
+                <span>{T('Hız bulanıklığı', 'Speed blur')}</span>
+              </button>
+            )}
+            <button type="button" className={`toggle-btn ${settings.haptics ? 'is-on' : ''}`} onClick={() => onChange({ haptics: !settings.haptics })} aria-pressed={settings.haptics}>
+              <span className="toggle-knob" />
+              <span>{T('Titreşim', 'Vibration')}</span>
+            </button>
           </div>
 
           <div className="setting-group">
@@ -302,6 +324,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
               <span><kbd>Shift</kbd>nitro</span>
               <span><kbd>C</kbd>{T('kamera', 'camera')}</span>
               <span><kbd>R</kbd>{T('baştan', 'restart')}</span>
+              <span>{T('Oyun kolu:', 'Controller:')} <kbd>RT</kbd>{T('gaz', 'gas')} <kbd>LT</kbd>{T('fren', 'brake')} <kbd>A</kbd>drift <kbd>X</kbd>nitro</span>
             </div>
           )}
         </div>
@@ -309,9 +332,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
         <button type="button" className="play is-small" onClick={onClose}>
           {inGame ? T('DEVAM ET', 'RESUME') : T('TAMAM', 'DONE')}
         </button>
-        <a className="credits-link" href={`${import.meta.env.BASE_URL}assets/sfx/CREDITS.txt`} target="_blank" rel="noreferrer">
+        <a className="credits-link" href={`${import.meta.env.BASE_URL}assets/sfx/CREDITS.txt`} target="_blank" rel="noreferrer" onClick={showCredits}>
           {T('Ses ve model kaynakları (CC0 / CC-BY)', 'Sound and model credits (CC0 / CC-BY)')}
         </a>
+        {credits && <pre className="credits-text">{credits}</pre>}
       </div>
     </div>
   );

@@ -5,8 +5,8 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { CarSpec } from './cars';
 import { additive, cachedGeo, glass, glow, isPixel, nightGlow, paint, registerNightReactive, setShadows, shadowBlob, std } from './materials';
-import { realisticAssets, type KenneyCar } from './realisticAssets';
-import { getBeamTexture, getLightPoolTexture, getSplatTexture, toTexture } from './textures';
+import { cityCarTop, createCityCar, hasCityCar, type CityCar, type CityCarOptions } from './cityCars';
+import { getLightPoolTexture, getSplatTexture, toTexture } from './textures';
 
 export type VehicleKind =
   | 'sedan'
@@ -319,6 +319,7 @@ export interface CarRig {
   lookHeight: number;
   length: number;
   width: number;
+  height?: number;
   headlights: THREE.Object3D;
   underglow?: THREE.Mesh;
   /** Dynamic hood/bumper blood stain overlay mesh whose opacity rises with pedestrian kills. */
@@ -598,93 +599,80 @@ export function buildVehicle(kind: VehicleKind, color: number, opts: { player?: 
   };
 }
 
-// ── Headlight volumetric beams (fake light shafts + ground pools) ──
-function addHeadlightFx(rig: CarRig, frontX: number, y: number, halfW: number) {
-  const beamGeo = cachedGeo('beam_cone', () => {
-    const g = new THREE.CylinderGeometry(0.6, 9, 62, 18, 1, true);
-    g.rotateZ(Math.PI / 2); // narrow apex (cylinder top) → -X, wide mouth → +X
-    g.translate(31, 0, 0); // apex sits at the headlight, beam reaches 62 units ahead
-    return g;
-  });
-  const beamMat = additive(getBeamTexture(), 0xfff2d2, 0.18, 'headbeam');
-  registerNightReactive(beamMat, 'opacity', 0.0, 0.11);
-  const fx = new THREE.Group();
-  for (const s of [-1, 1]) {
-    const b = new THREE.Mesh(beamGeo, beamMat);
-    b.position.set(frontX, y, s * halfW);
-    b.rotation.z = -0.05;
-    b.renderOrder = 14;
-    fx.add(b);
+// ── Player car: bodies from the Blender fleet plus the bespoke buggy ──
+let hoodPlane: THREE.BufferGeometry | null = null;
+
+/** Garage cars and the Blender body each one wears. */
+const FLEET: Partial<Record<string, { key: CityCar; paint?: number; opts?: CityCarOptions; spikes?: number; wing?: number; lamps?: boolean; beacons?: boolean }>> = {
+  sport: { key: 'apex', opts: { second: 0x121317 } },
+  coupe: { key: 'apex', opts: { second: 0x121317 }, wing: 0x111214 },
+  hyper: { key: 'apex', opts: { second: 0x9f1230 }, wing: 0x9f1230 },
+  police: { key: 'apex', paint: 0x141923, opts: { second: 0x7c8594 }, spikes: 4, beacons: true },
+  'race-future': { key: 'apex', opts: { second: 0xdfe3ea }, wing: 0xdfe3ea },
+  muscle: { key: 'muscle', spikes: 5 },
+  taxi: { key: 'taxi' },
+  monster: { key: 'pickup', opts: { lift: 0.7 }, spikes: 6, lamps: true },
+  ambulance: { key: 'ambulance' },
+  van: { key: 'van', spikes: 5 },
+  swat: { key: 'swat', opts: { second: 0xffffff }, spikes: 5 },
+  rig: { key: 'rig', spikes: 6 },
+  'sedan-sports': { key: 'sedan', wing: 0x111214 },
+  'hatchback-sports': { key: 'hatch' }, // its roof spoiler is part of the body
+  buggy: { key: 'buggy', opts: { second: 0x8b929c }, spikes: 5 },
+  'suv-luxury': { key: 'suv' },
+  'garbage-truck': { key: 'garbage', spikes: 6 },
+  firetruck: { key: 'firetruck', spikes: 6 },
+};
+
+/** Roof beacons that flash with the sirens, and the lit taxi sign. */
+function addRoofGear(rig: CarRig, key: CityCar, beacons = key === 'police') {
+  if (beacons) {
+    const y = cityCarTop(key, -2.4);
+    const base = new THREE.Mesh(cachedGeo('beacon_base', () => box(2.0, 0.5, 7.6, 0, 0.25, 0)), std(0x15171b, 0.5, 0.3));
+    const red = new THREE.Mesh(cachedGeo('beacon_red', () => box(1.7, 0.75, 3.4, 0, 0.85, -1.95)), sirenMats.red);
+    const blue = new THREE.Mesh(cachedGeo('beacon_blue', () => box(1.7, 0.75, 3.4, 0, 0.85, 1.95)), sirenMats.blue);
+    for (const m of [base, red, blue]) {
+      m.position.set(-2.4, y - 0.1, 0);
+      rig.cabinGroup.add(m);
+    }
+  } else if (key === 'taxi') {
+    const sign = new THREE.Mesh(cachedGeo('fleet_taxi_sign', () => box(1.5, 1.2, 4.4, 0, 0.6, 0)), nightGlow(0xffd23a, 0.7, 1.3, 'taxi'));
+    sign.position.set(-2.4, cityCarTop(key, -2.4) - 0.08, 0);
+    rig.cabinGroup.add(sign);
   }
-  const poolMat = additive(getLightPoolTexture(), 0xfff0cc, 0.35, 'headpool');
-  registerNightReactive(poolMat, 'opacity', 0.0, 0.32);
-  const pool = new THREE.Mesh(cachedGeo('pool_plane', () => new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2)), poolMat);
-  pool.scale.set(64, 1, 34);
-  pool.position.set(frontX + 34, 0.35, 0);
-  pool.renderOrder = 3;
-  fx.add(pool);
-  rig.root.add(fx);
-  rig.headlights = fx;
 }
 
-// ── Player car: 12 distinct realistic 3D vehicles (Khronos Concept GLB, Kenney kit and bespoke PBR fleet) ──
-let hoodPlane: THREE.BufferGeometry | null = null;
+function buildFleetCar(spec: CarSpec, color: number): CarRig | null {
+  const f = FLEET[spec.model ?? spec.style];
+  const rig = f && createCityCar(f.key, f.paint ?? (spec.style === 'taxi' ? 0xf7b600 : color), { ...f.opts, player: true });
+  if (!f || !rig) return null;
+  addRoofGear(rig, f.key, f.beacons);
+  const parts: { g: THREE.BufferGeometry; c: number }[] = [];
+  const nose = rig.length / 2;
+  if (f.spikes) {
+    // Steel ram with teeth
+    const y = 3.1 + (f.opts?.lift ?? 0) * 4.4;
+    parts.push({ g: box(0.7, 0.8, rig.width * 0.84, nose + 0.5, y + 1.3, 0), c: 0x24272d }, { g: box(0.7, 0.8, rig.width * 0.84, nose + 0.5, y - 0.6, 0), c: 0x24272d });
+    for (let i = 0; i < f.spikes; i++) {
+      const z = (i / (f.spikes - 1) - 0.5) * rig.width * 0.76;
+      const cone = new THREE.ConeGeometry(0.5, 2.6, 10).rotateZ(-Math.PI / 2).translate(nose + 2.1, y + 0.35, z);
+      parts.push({ g: box(0.5, 2.4, 0.5, nose + 0.4, y + 0.35, z), c: 0x24272d }, { g: cone, c: 0xb8bec6 });
+    }
+  }
+  if (f.wing) {
+    const y = cityCarTop(f.key, -nose + 1.4);
+    parts.push({ g: box(2.0, 0.28, rig.width * 0.92, -nose + 1.3, y + 1.7, 0), c: 0x111214 });
+    for (const z of [-0.46, 0.46]) parts.push({ g: box(2.2, 1.1, 0.16, -nose + 1.3, y + 1.6, z * rig.width), c: f.wing });
+    for (const z of [-0.3, 0.3]) parts.push({ g: box(0.9, 3.0, 0.3, -nose + 1.6, y + 0.25, z * rig.width), c: 0x111214 });
+  }
+  if (parts.length) rig.body.add(new THREE.Mesh(mergeColored(parts), trimMat()));
+  if (f.lamps) for (const z of [-3.2, -1.1, 1.1, 3.2]) rig.cabinGroup.add(new THREE.Mesh(box(0.7, 0.9, 1.6, -1.2, cityCarTop(f.key, -1.6) + 0.3, z), nightGlow(0xfff3c4, 1.2, 3.4, 'kc')));
+  return rig;
+}
 
 export function buildPlayerCar(spec: CarSpec): CarRig {
   const color = new THREE.Color(spec.bodyColor).getHex();
-  let rig: CarRig | null = null;
-
-  if (spec.model) {
-    rig = realisticAssets.createKenneyCar(spec.model as KenneyCar);
-  }
-
-  if (rig) {
-    /* modelled Kenney vehicle */
-  } else if (spec.style === 'sport' || spec.style === 'hyper' || spec.style === 'coupe' || spec.style === 'police') {
-    const concept = realisticAssets.createConceptCar(color, spec.style === 'police' ? 'police' : 'civil');
-    if (concept) {
-      rig = concept;
-      // The concept's tail is bare: dark panel, full-width light bar, diffuser and exhausts
-      const tail = cachedGeo('concept_tail', () => {
-        const parts = [
-          { g: box(0.5, 1.5, 11.0, -13.35, 4.75, 0), c: 0x0c0d10 },
-          { g: box(2.2, 1.7, 9.4, -12.6, 2.35, 0), c: 0x101115 },
-          { g: box(0.5, 0.9, 3.4, -13.45, 3.45, 0), c: 0x1a1b20 },
-        ];
-        for (const z of [-3, -1, 1, 3]) parts.push({ g: box(1.5, 1.3, 0.22, -13.9, 2.1, z), c: 0x24262c });
-        for (const z of [-1.9, 1.9]) parts.push({ g: new THREE.CylinderGeometry(0.5, 0.5, 1.6, 14).rotateZ(Math.PI / 2).translate(-13.5, 2.75, z), c: 0x3a3c42 });
-        return mergeColored(parts);
-      });
-      rig.body.add(new THREE.Mesh(tail, trimMat()));
-      rig.brakeMat = new THREE.MeshBasicMaterial({ vertexColors: true });
-      rig.body.add(new THREE.Mesh(cachedGeo('concept_lightbar', () => mergeColored([box(0.3, 0.42, 10.2, -13.6, 5.0, 0), box(0.3, 0.9, 1.5, -13.6, 4.8, -4.6), box(0.3, 0.9, 1.5, -13.6, 4.8, 4.6)].map((g) => ({ g, c: 0xc81414 })))), rig.brakeMat));
-      if (spec.style === 'coupe') {
-        // Carbon GT drift wing
-        const wing = mergeColored([
-          { g: box(2.4, 0.4, 13.4, -11.8, 7.6, 0), c: 0x111214 },
-          { g: box(1.0, 2.2, 0.45, -11.6, 6.4, -4.2), c: 0xf43f5e },
-          { g: box(1.0, 2.2, 0.45, -11.6, 6.4, 4.2), c: 0xf43f5e },
-        ]);
-        rig.cabinGroup.add(new THREE.Mesh(wing, trimMat()));
-      } else if (spec.style === 'hyper') {
-        // Carbon GT wing and crimson splitter
-        const aero = mergeColored([
-          { g: box(2.2, 0.35, 13.0, -12.2, 7.4, 0), c: 0x111214 },
-          { g: box(1.1, 2.0, 0.45, -12.0, 6.2, -4.0), c: 0xe11d48 },
-          { g: box(1.1, 2.0, 0.45, -12.0, 6.2, 4.0), c: 0xe11d48 },
-          { g: box(2.4, 0.45, 12.6, 13.4, 1.7, 0), c: 0x111214 },
-        ]);
-        rig.cabinGroup.add(new THREE.Mesh(aero, trimMat()));
-      } else if (spec.style === 'police') {
-        // Steel pursuit push-bar on Interceptor
-        const ram = mergeColored([
-          { g: box(1.2, 3.6, 9.6, 14.0, 3.2, 0), c: 0x111318 },
-          { g: box(1.0, 0.8, 10.6, 14.0, 5.0, 0), c: 0x111318 },
-        ]);
-        rig.body.add(new THREE.Mesh(ram, trimMat()));
-      }
-    }
-  }
+  let rig: CarRig | null = buildFleetCar(spec, color);
 
   if (!rig) {
     const styleMap: Record<CarSpec['style'], VehicleKind> = {
@@ -719,7 +707,8 @@ export function buildPlayerCar(spec: CarSpec): CarRig {
   });
   const hoodBlood = new THREE.Mesh((hoodPlane ??= new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2)), hoodBloodMat);
   hoodBlood.scale.set(rig.length * 0.42, 1, rig.width * 0.78);
-  hoodBlood.position.set(rig.length * 0.24, spec.heavy ? 9.8 : 5.4, 0);
+  const fleet = FLEET[spec.model ?? spec.style];
+  hoodBlood.position.set(rig.length * 0.24, fleet ? cityCarTop(fleet.key, rig.length * 0.24) + 0.15 + (rig.body.children[1]?.position.y ?? 0) : spec.heavy ? 9.8 : 5.4, 0);
   hoodBlood.renderOrder = 4;
   rig.body.add(hoodBlood);
   rig.hoodBlood = hoodBlood;
@@ -738,49 +727,37 @@ export function buildPlayerCar(spec: CarSpec): CarRig {
     rig.underglow = ug;
   }
 
-  addHeadlightFx(rig, rig.length / 2 - 0.5, spec.heavy ? 7.4 : 3.8, rig.width * 0.3);
   return rig;
 }
 
-const REAL_CAR_KINDS: VehicleKind[] = ['sedan', 'hatch', 'suv', 'sport', 'taxi'];
-
-/** Realistic mode uses the real modelled car (Khronos Car Concept); buses / vans / trucks stay procedural. */
-const KENNEY_TRAFFIC: Partial<Record<VehicleKind, KenneyCar[]>> = {
-  sedan: ['sedan', 'sedan-sports'],
-  hatch: ['hatchback-sports'],
-  suv: ['suv', 'suv-luxury'],
-  sport: ['race', 'sedan-sports'],
+/** What drives around town, per kind the traffic spawner asks for. */
+const TRAFFIC_BODY: Partial<Record<VehicleKind, CityCar[]>> = {
+  sedan: ['sedan', 'sedan', 'sedan', 'muscle'],
+  hatch: ['hatch'],
+  suv: ['suv'],
+  sport: ['muscle'],
   taxi: ['taxi'],
-  van: ['van', 'delivery', 'garbage-truck', 'truck', 'firetruck'],
-  pickup: ['truck'],
+  van: ['van', 'van', 'dolmus', 'garbage'],
+  pickup: ['pickup'],
+  bus: ['bus'],
   ambulance: ['ambulance'],
 };
 
 export function buildTrafficCar(kind: VehicleKind, color: number): CarRig {
-  const kenney = KENNEY_TRAFFIC[kind];
-  // Mix modelled Kenney vehicles into traffic for variety (vans/trucks/ambulances always modelled)
-  if (!isPixel() && kenney && (!REAL_CAR_KINDS.includes(kind) || Math.random() < 0.5)) {
-    const key = kenney[Math.floor(Math.random() * kenney.length)];
-    const rig = realisticAssets.createKenneyCar(key);
-    if (rig) return attachFarLod(rig, kind, color);
-  }
-  if (!isPixel() && REAL_CAR_KINDS.includes(kind)) {
-    const real = realisticAssets.createConceptCar(color, kind === 'taxi' ? 'taxi' : 'civil');
-    if (real) return attachFarLod(real, kind, kind === 'taxi' ? 0xf5c518 : color);
-  }
-  return attachFarLod(buildVehicle(kind, color), kind, color);
+  const bodies = TRAFFIC_BODY[kind]?.filter(hasCityCar);
+  if (!bodies?.length) return attachFarLod(buildVehicle(kind, color), kind, color);
+  const key = bodies[Math.floor(Math.random() * bodies.length)];
+  const paint = key === 'taxi' ? 0xf0b000 : key === 'dolmus' ? 0xe8e4da : key === 'garbage' ? 0x2f6b3a : color;
+  const rig = createCityCar(key, paint, key === 'dolmus' ? { second: 0x1f4f9c } : key === 'bus' ? { second: 0xe8e4da } : {})!;
+  addRoofGear(rig, key);
+  return rig;
 }
 
 export function buildPoliceCar(kind: 'police' | 'swat'): CarRig {
-  if (!isPixel() && kind === 'police' && Math.random() < 0.5) {
-    const rig = realisticAssets.createKenneyCar('police');
-    if (rig) return attachFarLod(rig, kind, 0x0d1117);
-  }
-  if (!isPixel() && kind === 'police') {
-    const real = realisticAssets.createConceptCar(0xffffff, 'police');
-    if (real) return attachFarLod(real, kind, 0x0d1117);
-  }
-  return attachFarLod(buildVehicle(kind, 0x0d1117), kind, 0x0d1117);
+  const rig = createCityCar(kind, kind === 'swat' ? 0x1a212b : 0x10141b, { second: 0xdfe3e8 });
+  if (!rig) return attachFarLod(buildVehicle(kind, 0x0d1117), kind, 0x0d1117);
+  addRoofGear(rig, kind);
+  return rig;
 }
 
 /** Collision radius per vehicle kind (cars are approximated as circles in the arcade physics). */
@@ -807,7 +784,7 @@ function bakeFarLodGeometry(kind: VehicleKind, color: number): THREE.BufferGeome
     if (!m.isMesh) return;
     const mat = m.material as THREE.MeshStandardMaterial;
     if (!mat || mat.transparent && mat.opacity < 0.6 && !(mat as THREE.MeshPhysicalMaterial).isMeshStandardMaterial) return;
-    if ((mat as unknown as { blending?: number }).blending === THREE.AdditiveBlending) return;
+    if ((mat as unknown as { blending?: number }).blending !== THREE.NormalBlending) return;
     if (m.scale.x > 10) return; // contact shadow blob
     const g = (m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone()) as THREE.BufferGeometry;
     g.applyMatrix4(m.matrixWorld);

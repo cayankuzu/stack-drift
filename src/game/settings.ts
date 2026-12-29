@@ -1,6 +1,8 @@
 export type CameraMode = 'isometric' | 'chase' | 'cockpit';
 export type ControlLayout = 'right-handed' | 'left-handed' | 'split';
-export type QualityPreset = 'low' | 'medium' | 'high';
+import { IS_ANDROID_APP, IS_WINDOWS_APP } from '../platform';
+
+export type QualityPreset = 'low' | 'medium' | 'high' | 'ultra';
 export type Atmosphere = 'sunset' | 'neon' | 'rain' | 'fog';
 export type ViolenceLevel = 'extreme' | 'high' | 'arcade' | 'clean';
 /** Stores with stricter content rules get a build that never goes above a given gore level (VITE_MAX_GORE=arcade). */
@@ -41,6 +43,10 @@ export interface GameSettings {
   autoOptimize: boolean;
   /** Manual resolution scale multiplier (0.5..1.0) for web performance tuning. */
   renderScale: number;
+  /** The street smears past at speed (high and ultra). */
+  motionBlur: boolean;
+  /** Controller motors or the phone answer knocks. */
+  haptics: boolean;
   /** Show live FPS counter badge in HUD. */
   showFps: boolean;
   /** Touch devices: go fullscreen + lock landscape when a run starts. */
@@ -64,11 +70,19 @@ export interface QualityProfile {
   /** Max distance at which animated creatures are ticked. */
   animDistance: number;
   fogScale: number;
+  /** Contact shadows in corners and under cars. */
+  ao: boolean;
+  /** 1024 px facades with relief instead of the light 512 px set. */
+  fineFacades: boolean;
+  /** Steps of the light ray that looks for reflections in wet streets; 0 also leaves out sun shafts, mist and speed blur. */
+  mirrorSteps: number;
+  /** People and cars throw shadows in the player's headlights. */
+  beamShadows: boolean;
 }
 
 export const QUALITY_PROFILES: Record<QualityPreset, QualityProfile> = {
   low: {
-    dpr: 1.0,
+    dpr: 1.25,
     gridRadius: 2,
     shadowMapSize: 0,
     softShadows: false,
@@ -78,9 +92,13 @@ export const QUALITY_PROFILES: Record<QualityPreset, QualityProfile> = {
     rainDrops: 450,
     animDistance: 520,
     fogScale: 0.94,
+    ao: false,
+    fineFacades: false,
+    mirrorSteps: 0,
+    beamShadows: false,
   },
   medium: {
-    dpr: 1.25,
+    dpr: IS_ANDROID_APP ? 1.5 : 1.25,
     gridRadius: 2,
     shadowMapSize: 1024,
     softShadows: false,
@@ -90,6 +108,10 @@ export const QUALITY_PROFILES: Record<QualityPreset, QualityProfile> = {
     rainDrops: 850,
     animDistance: 620,
     fogScale: 1.0,
+    ao: false,
+    fineFacades: false,
+    mirrorSteps: 0,
+    beamShadows: false,
   },
   high: {
     dpr: 1.5,
@@ -98,10 +120,30 @@ export const QUALITY_PROFILES: Record<QualityPreset, QualityProfile> = {
     softShadows: true,
     particleLimit: 280,
     envMapIntensity: 1.05,
-    msaa: 0,
+    msaa: 4,
     rainDrops: 1200,
     animDistance: 720,
     fogScale: 1.05,
+    ao: false,
+    fineFacades: true,
+    mirrorSteps: 18,
+    beamShadows: false,
+  },
+  ultra: {
+    dpr: 2,
+    gridRadius: 2,
+    shadowMapSize: 3072,
+    softShadows: true,
+    particleLimit: 360,
+    envMapIntensity: 1.1,
+    msaa: 4,
+    rainDrops: 1800,
+    animDistance: 860,
+    fogScale: 1.15,
+    ao: true,
+    fineFacades: true,
+    mirrorSteps: 28,
+    beamShadows: true,
   },
 };
 
@@ -115,6 +157,16 @@ export function isTouchDevice(): boolean {
 /** Integrated and phone chips run "medium" at twice the frame rate of "high". */
 export function isWeakGpu(name: string): boolean {
   return /swiftshader|llvmpipe|basic render|mali|adreno|powervr|videocore/i.test(name) || (/intel/i.test(name) && !/\barc\b/i.test(name)) || /radeon(\(tm\))? (graphics|vega)/i.test(name);
+}
+
+/** Dedicated gaming chips start on the top level. */
+export function isStrongGpu(name: string): boolean {
+  return /\brtx\b|radeon(\(tm\))? rx [6-9]\d{3}|\barc\b/i.test(name);
+}
+
+/** Phone chips of the last few years: they carry shadows and glow on a sharp picture. */
+export function isFastPhoneGpu(name: string): boolean {
+  return /adreno.*\b(6[5-9]\d|7[3-9]\d|8[2-9]\d)\b|mali-g(7[78]|[67][12]\d)\b|immortalis|xclipse/i.test(name);
 }
 
 function gpuName(): string {
@@ -134,9 +186,10 @@ function detectDefaultPreset(): QualityPreset {
   const coarse = isTouchDevice();
   const small = Math.min(window.innerWidth, window.innerHeight) < 600;
   const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 8 : 8;
-  if (coarse && (small || cores <= 4)) return 'low';
-  if (coarse || cores <= 4 || isWeakGpu(gpuName())) return 'medium';
-  return 'high';
+  const gpu = gpuName();
+  if (coarse && (small || cores <= 4)) return IS_ANDROID_APP && cores >= 8 && isFastPhoneGpu(gpu) ? 'medium' : 'low';
+  if (coarse || cores <= 4 || isWeakGpu(gpu)) return 'medium';
+  return IS_WINDOWS_APP && isStrongGpu(gpu) ? 'ultra' : 'high';
 }
 
 export const DEFAULT_SETTINGS: GameSettings = {
@@ -163,6 +216,8 @@ export const DEFAULT_SETTINGS: GameSettings = {
   autoGas: false,
   autoOptimize: true,
   renderScale: 1.0,
+  motionBlur: true,
+  haptics: true,
   showFps: false,
   autoFullscreen: true,
 };
@@ -176,7 +231,6 @@ function num(value: unknown, min: number, max: number, fallback: number): number
 }
 
 export function sanitizeSettings(p: Record<string, unknown>, base: GameSettings = DEFAULT_SETTINGS): GameSettings {
-  const rawPreset = p.qualityPreset === 'ultra' ? 'high' : p.qualityPreset;
   return {
     cameraMode: pick(p.cameraMode, ['isometric', 'chase', 'cockpit'] as const, base.cameraMode),
     controlLayout: pick(p.controlLayout, ['right-handed', 'left-handed', 'split'] as const, base.controlLayout),
@@ -184,7 +238,7 @@ export function sanitizeSettings(p: Record<string, unknown>, base: GameSettings 
     buttonScale: num(p.buttonScale, 0.75, 1.5, base.buttonScale),
     bottomOffset: num(p.bottomOffset, 8, 84, base.bottomOffset),
     buttonOpacity: num(p.buttonOpacity, 0.35, 1, base.buttonOpacity),
-    qualityPreset: pick(rawPreset, ['low', 'medium', 'high'] as const, base.qualityPreset),
+    qualityPreset: pick(p.qualityPreset, ['low', 'medium', 'high', 'ultra'] as const, base.qualityPreset),
     shadows: typeof p.shadows === 'boolean' ? p.shadows : base.shadows,
     hdrReflections: typeof p.hdrReflections === 'boolean' ? p.hdrReflections : base.hdrReflections,
     bloom: typeof p.bloom === 'boolean' ? p.bloom : base.bloom,
@@ -201,6 +255,8 @@ export function sanitizeSettings(p: Record<string, unknown>, base: GameSettings 
     autoGas: typeof p.autoGas === 'boolean' ? p.autoGas : base.autoGas,
     autoOptimize: typeof p.autoOptimize === 'boolean' ? p.autoOptimize : base.autoOptimize,
     renderScale: num(p.renderScale, 0.5, 1.0, base.renderScale),
+    motionBlur: typeof p.motionBlur === 'boolean' ? p.motionBlur : base.motionBlur,
+    haptics: typeof p.haptics === 'boolean' ? p.haptics : base.haptics,
     showFps: typeof p.showFps === 'boolean' ? p.showFps : base.showFps,
     autoFullscreen: typeof p.autoFullscreen === 'boolean' ? p.autoFullscreen : base.autoFullscreen,
   };
@@ -213,7 +269,7 @@ export function loadSettings(): GameSettings {
     ...DEFAULT_SETTINGS,
     ...applyQualityPreset(preset),
     autoGas: touch,
-    renderScale: touch ? 0.85 : 1.0,
+    renderScale: 1.0,
     buttonScale: touch ? 1.1 : DEFAULT_SETTINGS.buttonScale,
   };
   try {
@@ -241,7 +297,7 @@ export function applyQualityPreset(preset: QualityPreset): Partial<GameSettings>
     qualityPreset: preset,
     shadows: preset !== 'low',
     hdrReflections: preset !== 'low',
-    bloom: false,
+    bloom: preset === 'high' || preset === 'ultra',
     renderScale: preset === 'low' ? 0.85 : preset === 'medium' ? 0.95 : 1.0,
   };
 }

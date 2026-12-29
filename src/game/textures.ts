@@ -64,6 +64,36 @@ export interface FacadeSet {
   roughnessMap: THREE.Texture;
 }
 
+/** Facades modelled in Blender and baked straight on (tools/bake_facades.py): colour, relief, ao/roughness/metal and lit rooms. */
+export interface BakedFacade {
+  map: THREE.Texture;
+  normalMap: THREE.Texture | null;
+  ormMap: THREE.Texture;
+  emissiveMap: THREE.Texture;
+}
+export const FACADE_KINDS: readonly FacadeKind[] = ['glass', 'office', 'brick', 'apartment', 'neon', 'warehouse', 'storefront'];
+export const FACADE_VARIANTS = 3;
+const baked = new Map<string, BakedFacade>();
+export const bakedFacade = (kind: FacadeKind, variant: number) => baked.get(`${kind}_${variant % FACADE_VARIANTS}`) ?? null;
+
+export async function loadBakedFacades(dir: string, fine: boolean, load: (url: string, srgb: boolean) => Promise<THREE.Texture | null>) {
+  const base = fine ? dir : `${dir}s/`;
+  await Promise.all(
+    FACADE_KINDS.flatMap((kind) =>
+      Array.from({ length: FACADE_VARIANTS }, async (_, v) => {
+        const id = `${kind}_${v}`;
+        const [map, normalMap, ormMap, emissiveMap] = await Promise.all([
+          load(`${base}${id}_col.webp`, true),
+          fine ? load(`${base}${id}_nrm.webp`, false) : Promise.resolve(null),
+          load(`${base}${id}_orm.webp`, false),
+          load(`${base}${id}_light.webp`, true),
+        ]);
+        if (map && ormMap && emissiveMap) baked.set(id, { map, normalMap, ormMap, emissiveMap });
+      })
+    )
+  );
+}
+
 const facadeCache = new Map<string, FacadeSet>();
 let brickImage: CanvasImageSource | null = null;
 let concreteImage: CanvasImageSource | null = null;
@@ -706,11 +736,12 @@ export function getSkidTexture(): THREE.Texture {
     g.addColorStop(1, 'rgba(255,255,255,0)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, 64, 32);
-    // Tread grain
+    // The ribs of the tread drag lines along the way, the same at both ends so that pieces join
     ctx.globalCompositeOperation = 'destination-out';
-    for (let x = 0; x < 64; x += 4) {
-      ctx.fillStyle = 'rgba(0,0,0,0.35)';
-      ctx.fillRect(x, 0, 1, 32);
+    const rnd = mulberry32(31);
+    for (let y = 0; y < 32; y++) {
+      ctx.fillStyle = `rgba(0,0,0,${(y % 7 === 3 ? 0.5 : 0.05) + rnd() * 0.3})`;
+      ctx.fillRect(0, y, 64, 1);
     }
     return c;
   });
@@ -760,6 +791,57 @@ export function getScorchTexture(): THREE.Texture {
   });
 }
 
+/** What two low beams throw: a hot spot each, a wide soft carpet, streaks of the lens, and dark above the cut-off line. */
+export function getHeadlightTexture(): THREE.Texture {
+  return cachedSprite('headlamp', () => {
+    const [c, ctx] = canvas(256, 256);
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, 256, 256);
+    ctx.globalCompositeOperation = 'lighter';
+    const blob = (x: number, y: number, rx: number, ry: number, k: number) => {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(rx, ry);
+      const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+      g.addColorStop(0, `rgba(255,246,226,${k})`);
+      g.addColorStop(0.45, `rgba(255,240,214,${k * 0.42})`);
+      g.addColorStop(1, 'rgba(255,236,205,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(-1, -1, 2, 2);
+      ctx.restore();
+    };
+    blob(128, 150, 124, 92, 0.42);
+    for (const x of [100, 156]) {
+      blob(x, 139, 46, 20, 0.85);
+      blob(x, 152, 70, 44, 0.4);
+    }
+    const rnd = mulberry32(78);
+    for (let i = 0; i < 46; i++) {
+      ctx.fillStyle = `rgba(255,240,210,${0.02 + rnd() * 0.035})`;
+      ctx.fillRect(18 + rnd() * 220, 128, 1 + rnd() * 5, 118);
+    }
+    // Cut-off, kicked up on the kerb side; a little stray light still finds faces
+    ctx.globalCompositeOperation = 'source-over';
+    const cut = ctx.createLinearGradient(0, 118, 0, 131);
+    cut.addColorStop(0, 'rgba(0,0,0,0.86)');
+    cut.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(256, 0);
+    ctx.lineTo(256, 112);
+    ctx.lineTo(150, 131);
+    ctx.lineTo(0, 131);
+    ctx.clip();
+    ctx.fillStyle = 'rgba(0,0,0,0.86)';
+    ctx.fillRect(0, 0, 256, 118);
+    ctx.fillStyle = cut;
+    ctx.fillRect(0, 118, 256, 13);
+    ctx.restore();
+    return c;
+  });
+}
+
 /** Warm radial light pool painted on the ground under street lamps / headlights. */
 export function getLightPoolTexture(): THREE.Texture {
   return cachedSprite('pool', () => {
@@ -797,126 +879,10 @@ export function getBeamTexture(): THREE.Texture {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// SKY DOMES (equirectangular canvases)
+// SKIES (public/assets/sky, developed by tools/develop_skies.py)
 // ─────────────────────────────────────────────────────────────────────────────
 export type SkyKind = 'night' | 'rain' | 'fog' | 'sunset';
 
 /** Horizon haze per sky; the scene fog uses the same colour so distant blocks melt into the sky. */
 export const SKY_HAZE: Record<SkyKind, string> = { sunset: '#8d463c', night: '#2a2147', rain: '#374453', fog: '#808684' };
 
-export function paintSkyCanvas(kind: SkyKind, style: TexStyle): HTMLCanvasElement {
-  const pixel = style === 'pixel';
-  const W = pixel ? 512 : 2048;
-  const H = pixel ? 256 : 1024;
-  const [c, ctx] = canvas(W, H);
-  const rnd = mulberry32(2024);
-  const stops: Record<SkyKind, [number, string][]> = {
-    night: [
-      [0, '#070a1f'],
-      [0.24, '#131540'],
-      [0.38, '#33205f'],
-      [0.46, '#6a2f78'],
-      [0.5, '#2b2148'],
-      [1, '#15122a'],
-    ],
-    rain: [
-      [0, '#141c28'],
-      [0.3, '#26323f'],
-      [0.44, '#46566a'],
-      [0.5, '#364352'],
-      [1, '#1c242e'],
-    ],
-    fog: [
-      [0, '#4b5357'],
-      [0.3, '#6a7274'],
-      [0.44, '#8a8f8c'],
-      [0.5, '#7f8583'],
-      [1, '#4a4e4e'],
-    ],
-    sunset: [
-      [0, '#1a1236'],
-      [0.18, '#43204d'],
-      [0.32, '#8a2f45'],
-      [0.42, '#d9532f'],
-      [0.475, '#ff9a48'],
-      [0.5, '#96483a'],
-      [1, '#3a1d22'],
-    ],
-  };
-  const g = ctx.createLinearGradient(0, 0, 0, H);
-  for (const [o, col] of stops[kind]) g.addColorStop(o, col);
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, W, H);
-
-  if (kind === 'night' || kind === 'sunset') {
-    const n = pixel ? 220 : 1400;
-    for (let i = 0; i < n; i++) {
-      const y = rnd() * H * 0.4;
-      const a = (1 - y / (H * 0.42)) * (0.3 + rnd() * 0.65) * (kind === 'sunset' ? 0.3 : 1);
-      ctx.fillStyle = `rgba(${220 + rnd() * 35},${225 + rnd() * 30},255,${a})`;
-      const s = pixel ? 1 : rnd() < 0.05 ? 2 : 1;
-      ctx.fillRect(rnd() * W, y, s, s);
-    }
-  }
-  if (kind === 'night') {
-    // Moon with subtle halo
-    const mx = W * 0.7;
-    const my = H * 0.2;
-    const mr = pixel ? 5 : 16;
-    const halo = ctx.createRadialGradient(mx, my, mr, mx, my, mr * 8);
-    halo.addColorStop(0, 'rgba(185,200,245,0.32)');
-    halo.addColorStop(1, 'rgba(185,200,245,0)');
-    ctx.fillStyle = halo;
-    ctx.fillRect(mx - mr * 8, my - mr * 8, mr * 16, mr * 16);
-    ctx.fillStyle = '#ece9dc';
-    ctx.beginPath();
-    ctx.arc(mx, my, mr, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  if (kind === 'rain' || kind === 'fog' || kind === 'sunset') {
-    // Smooth moody volumetric ash & storm cloud bands
-    for (let i = 0; i < (pixel ? 60 : 340); i++) {
-      const x = rnd() * W;
-      const y = H * (0.05 + rnd() * 0.41);
-      const rr = (pixel ? 14 : 65) + rnd() * (pixel ? 35 : 175);
-      const cg = ctx.createRadialGradient(x, y, 0, x, y, rr);
-      const v = kind === 'fog' ? '132,138,134' : kind === 'sunset' ? '70,20,44' : '34,42,54';
-      cg.addColorStop(0, `rgba(${v},${0.15 + rnd() * 0.16})`);
-      cg.addColorStop(1, `rgba(${v},0)`);
-      ctx.fillStyle = cg;
-      ctx.fillRect(x - rr, y - rr, rr * 2, rr * 2);
-    }
-  }
-  if (kind === 'sunset') {
-    // Brooding blood-red dying sun glow behind smog clouds
-    const sx = W * 0.28;
-    const sy = H * 0.46;
-    const sg = ctx.createRadialGradient(sx, sy, 0, sx, sy, H * 0.24);
-    sg.addColorStop(0, 'rgba(255,214,140,0.95)');
-    sg.addColorStop(0.16, 'rgba(255,150,70,0.6)');
-    sg.addColorStop(0.5, 'rgba(230,70,40,0.24)');
-    sg.addColorStop(1, 'rgba(160,40,50,0)');
-    ctx.fillStyle = sg;
-    ctx.fillRect(0, 0, W, H);
-    ctx.fillStyle = '#fff0c4';
-    ctx.beginPath();
-    ctx.arc(sx, sy - H * 0.012, H * 0.026, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // Smooth atmospheric horizon haze band seamlessly matching 3D scene fog (NO cheap blocky 2D skyline wall!)
-  const horizon = H * 0.5;
-  const fogHex = SKY_HAZE[kind];
-  const hazeRgb = [1, 3, 5].map((i) => parseInt(fogHex.slice(i, i + 2), 16)).join(',');
-  const haze = ctx.createLinearGradient(0, horizon - H * 0.07, 0, horizon + H * 0.06);
-  haze.addColorStop(0, `rgba(${hazeRgb},0)`);
-  haze.addColorStop(0.55, `rgba(${hazeRgb},0.78)`);
-  haze.addColorStop(0.78, `rgba(${hazeRgb},1)`);
-  haze.addColorStop(1, fogHex);
-  ctx.fillStyle = haze;
-  ctx.fillRect(0, horizon - H * 0.07, W, H * 0.13);
-
-  ctx.fillStyle = fogHex;
-  ctx.fillRect(0, horizon + H * 0.04, W, H - (horizon + H * 0.04));
-  return c;
-}

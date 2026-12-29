@@ -1,5 +1,6 @@
 import { liveFace } from '../components/DriverFace';
 import { num, T } from '../i18n';
+import { shareInApp } from '../platform';
 
 export interface Clip {
   blob: Blob;
@@ -236,6 +237,7 @@ const isPhone = () => matchMedia('(pointer: coarse)').matches;
 /** Phones get the native share sheet; computers get the file plus the text on the clipboard, ready to paste. */
 export async function shareFile(blob: Blob, name: string, text: string, url: string): Promise<ShareResult> {
   const file = new File([blob], name, { type: blob.type });
+  if (await shareInApp(`${text}\n${url}`, file)) return 'shared';
   if (isPhone() && navigator.canShare?.({ files: [file] })) {
     try {
       await navigator.share({ files: [file], text: `${text}\n${url}`, title: 'STACK DRIFT' });
@@ -254,6 +256,7 @@ export async function shareFile(blob: Blob, name: string, text: string, url: str
 }
 
 export async function shareLink(text: string, url: string): Promise<ShareResult> {
+  if (await shareInApp(`${text}\n${url}`)) return 'shared';
   if (navigator.share && isPhone()) {
     try {
       await navigator.share({ text, url, title: 'STACK DRIFT' });

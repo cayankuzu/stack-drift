@@ -53,7 +53,7 @@ export interface CarSpec {
   heavy?: boolean;
   /** Spiked bullbar / cowcatcher front ram bonus. */
   hasSpikes?: boolean;
-  /** Kenney Car Kit model key (public/assets/models/kenney/<model>.glb). */
+  /** Body of the Blender fleet this car wears (see FLEET in vehicles.ts). */
   model?: string;
   physics: CarPhysicsSpec;
 }

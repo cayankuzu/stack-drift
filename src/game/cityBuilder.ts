@@ -1,6 +1,8 @@
 // City mesh builders: ground blocks, buildings (UV-scaled facades with lit windows), street furniture,
 // interactive props, checkpoint gate, pickups and rubble.  All builders take GAME coords (x, y).
 import * as THREE from 'three';
+import { cityTree } from './cityTrees';
+import { awningMesh, bannerMesh, flagMesh, washingMesh } from './cloth';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   additive,
@@ -14,7 +16,9 @@ import {
   std,
 } from './materials';
 import { PropModel, realisticAssets } from './realisticAssets';
+import { allRooms, ROOM, roomGeometry, RoomSides } from './rubble';
 import {
+  bakedFacade,
   FACADE_TILE_H,
   FACADE_TILE_W,
   FacadeKind,
@@ -45,6 +49,7 @@ import {
   RAMP_HW,
   SmashPropKind,
 } from './worldGen';
+import { roadPaint, wetGround } from './wetGround';
 
 const texStyle = (): TexStyle => (isPixel() ? 'pixel' : 'realistic');
 
@@ -87,6 +92,16 @@ const vcMat = (roughness = 0.7, metalness = 0.1, key = '') => std(0xffffff, roug
 
 /** Scales BoxGeometry UVs so one texture tile covers (tileW × tileH) world units on every face. */
 export function worldUVBox(w: number, h: number, d: number, tileW: number, tileH: number, roofTile = tileW): THREE.BoxGeometry {
+  return tiledBox(w, h, d, (v) => v / tileW, (v) => v / tileH, roofTile, 0);
+}
+
+/** Facade box whose walls always end on a whole window bay and floor (`step` of a tile), never through the middle of a window. */
+function facadeBox(w: number, h: number, d: number, tileW: number, tileH: number, step: number): THREE.BoxGeometry {
+  const snap = (v: number) => Math.max(step, Math.round(v / step) * step);
+  return tiledBox(w, h, d, (v) => snap(v / tileW), tileH === h ? () => 1 : (v) => Math.max(0.25, Math.round((v / tileH) * 4) / 4), tileW, step);
+}
+
+function tiledBox(w: number, h: number, d: number, tu: (v: number) => number, tv: (v: number) => number, roofTile: number, shift: number): THREE.BoxGeometry {
   const g = new THREE.BoxGeometry(w, h, d);
   const uv = g.attributes.uv as THREE.BufferAttribute;
   for (let face = 0; face < 6; face++) {
@@ -95,20 +110,58 @@ export function worldUVBox(w: number, h: number, d: number, tileW: number, tileH
       let su = 1;
       let sv = 1;
       if (face === 0 || face === 1) {
-        su = d / tileW;
-        sv = h / tileH;
+        su = tu(d);
+        sv = tv(h);
       } else if (face === 2 || face === 3) {
         su = w / roofTile;
         sv = d / roofTile;
       } else {
-        su = w / tileW;
-        sv = h / tileH;
+        su = tu(w);
+        sv = tv(h);
       }
-      uv.setXY(i, uv.getX(i) * su, uv.getY(i) * sv);
+      // Each side of a house starts at another bay, so no two sides show the same rooms
+      uv.setXY(i, uv.getX(i) * su + face * shift, uv.getY(i) * sv);
     }
   }
   uv.needsUpdate = true;
   return g;
+}
+
+/** A piece of a wrecked house: an open room for real buildings, with its facade and the broken concrete behind it. */
+export function roomShard(w: number, h: number, d: number, out: RoomSides, facade: THREE.Material): THREE.Mesh {
+  const m = new THREE.Mesh(roomGeometry(out, FACADE_TILE_W, FACADE_TILE_H), [facade, brokenMat()]);
+  m.scale.set(w / ROOM, h / ROOM, d / ROOM);
+  return m;
+}
+
+/** All room shapes at once: drawn in the hidden first frame, so nothing is left to do at the first impact. */
+export function roomShardsForWarmup(): THREE.Group {
+  const g = new THREE.Group();
+  for (const geo of allRooms(FACADE_TILE_W, FACADE_TILE_H)) {
+    const m = new THREE.Mesh(geo, [facadeMat('brick', 0), brokenMat()]);
+    m.castShadow = true;
+    g.add(m);
+  }
+  return g;
+}
+
+function brokenMat(): THREE.MeshStandardMaterial {
+  const kind = isPixel() ? undefined : realisticAssets.bundle.pbr.concrete;
+  const key = `${texStyle()}_broken`;
+  let broken = facadeMatCache.get(key);
+  if (!broken) {
+    broken = new THREE.MeshStandardMaterial({
+      // The photo of concrete is very dark; the vertex colours carry the tone
+      map: kind?.map ?? undefined,
+      normalMap: kind?.normal ?? undefined,
+      color: kind?.map ? new THREE.Color(4.6, 4.8, 5.2) : 0xffffff,
+      vertexColors: true,
+      roughness: 0.92,
+      side: THREE.DoubleSide,
+    });
+    facadeMatCache.set(key, broken);
+  }
+  return broken;
 }
 
 /** Unit-ish debris slab with facade UVs for its real size (cached per rounded size). */
@@ -155,6 +208,11 @@ function surfaceMat(kind: Surface): THREE.MeshStandardMaterial {
       metalness: kind === 'asphalt' ? 0.08 : 0.03,
     });
   }
+  // Roofs shed the rain and grass drinks it
+  const holds = kind === 'asphalt' ? 1 : kind === 'grass' || kind === 'roof' ? 0 : 0.7;
+  const slab = kind === 'sidewalk' ? 6 : kind === 'tiles' ? 4.2 : kind === 'industrial' ? 26 : 0;
+  // Cobbles are in the photo already; the noise alone would treat them as tar
+  if (holds > 0 && !isPixel()) wetGround(m, holds, kind === 'cobble' ? 3 : slab);
   surfaceCache.set(key, m);
   applyWetness(m, kind);
   return m;
@@ -199,6 +257,10 @@ function getMarkingMat() {
   markingMat = new THREE.MeshStandardMaterial({
     map: getRoadMarkingTexture(texStyle()),
     transparent: true,
+    // Paint lies on the wet road: how much the road mirrors (its alpha) stays as it is
+    blending: THREE.CustomBlending,
+    blendSrcAlpha: THREE.ZeroFactor,
+    blendDstAlpha: THREE.OneFactor,
     roughness: 0.6,
     metalness: 0,
     depthWrite: false,
@@ -206,6 +268,7 @@ function getMarkingMat() {
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
+  roadPaint(markingMat);
   return markingMat;
 }
 
@@ -340,8 +403,27 @@ function facadeMat(kind: FacadeKind, variant: number): THREE.MeshStandardMateria
   const key = `${texStyle()}_${kind}_${variant}`;
   const c = facadeMatCache.get(key);
   if (c) return c;
-  const set = getFacade(kind, texStyle(), variant);
   const isGlass = kind === 'glass' || kind === 'neon';
+  const real = bakedFacade(kind, variant);
+  if (real) {
+    const m = new THREE.MeshStandardMaterial({
+      map: real.map,
+      normalMap: real.normalMap,
+      aoMap: real.ormMap,
+      roughnessMap: real.ormMap,
+      metalnessMap: real.ormMap,
+      roughness: 1,
+      metalness: 1,
+      emissiveMap: real.emissiveMap,
+      emissive: 0xffffff,
+      color: new THREE.Color().setScalar(isGlass ? 1.5 : 1.15),
+      envMapIntensity: isGlass ? 2.2 : 1,
+    });
+    registerNightReactive(m, 'emissiveIntensity', kind === 'storefront' ? 0.9 : 0.35, kind === 'storefront' ? 1.9 : 1.6);
+    facadeMatCache.set(key, m);
+    return m;
+  }
+  const set = getFacade(kind, texStyle(), variant);
   const m = new THREE.MeshStandardMaterial({
     map: set.map,
     emissiveMap: set.emissiveMap,
@@ -402,7 +484,7 @@ export function buildBuildingMesh(b: BuildingRect): THREE.Group {
     const podiumH = hasPodium ? STOREFRONT_H : 0;
     if (hasPodium) {
       const podium = new THREE.Mesh(
-        cachedGeo(`podium_${w}_${d}`, () => worldUVBox(w + 1.2, STOREFRONT_H, d + 1.2, FACADE_TILE_W, STOREFRONT_H).translate(0, STOREFRONT_H / 2, 0)),
+        cachedGeo(`podium_${w}_${d}`, () => facadeBox(w + 1.2, STOREFRONT_H, d + 1.2, FACADE_TILE_W, STOREFRONT_H, 0.5).translate(0, STOREFRONT_H / 2, 0)),
         facadeMat('storefront', Math.floor(rnd() * 3))
       );
       g.add(podium);
@@ -411,7 +493,7 @@ export function buildBuildingMesh(b: BuildingRect): THREE.Group {
     const crown = h > 170 && (kind === 'glass' || kind === 'office' || kind === 'neon');
     const shaftH = crown ? h * 0.78 - podiumH : h - podiumH;
     const shaft = new THREE.Mesh(
-      cachedGeo(`shaft_${w}_${d}_${shaftH.toFixed(1)}`, () => worldUVBox(w, shaftH, d, FACADE_TILE_W, FACADE_TILE_H).translate(0, shaftH / 2, 0)),
+      cachedGeo(`shaft_${w}_${d}_${shaftH.toFixed(1)}`, () => facadeBox(w, shaftH, d, FACADE_TILE_W, FACADE_TILE_H, 0.25).translate(0, shaftH / 2, 0)),
       facadeMat(kind, fv)
     );
     shaft.position.y = podiumH;
@@ -426,7 +508,7 @@ export function buildBuildingMesh(b: BuildingRect): THREE.Group {
       const ledge = new THREE.Mesh(bx(w + 2, 2.6, d + 2, 0, topY - 1.3, 0), std(0x3a3f47, 0.7, 0.3));
       g.add(ledge);
       const crownMesh = new THREE.Mesh(
-        cachedGeo(`crown_${cw}_${cd}_${ch.toFixed(1)}`, () => worldUVBox(cw, ch, cd, FACADE_TILE_W, FACADE_TILE_H).translate(0, ch / 2, 0)),
+        cachedGeo(`crown_${cw}_${cd}_${ch.toFixed(1)}`, () => facadeBox(cw, ch, cd, FACADE_TILE_W, FACADE_TILE_H, 0.25).translate(0, ch / 2, 0)),
         facadeMat(kind, (fv + 1) % 3)
       );
       crownMesh.position.y = topY;
@@ -439,7 +521,7 @@ export function buildBuildingMesh(b: BuildingRect): THREE.Group {
     if (kind === 'brick' || kind === 'apartment') {
       const ledges: Part[] = [];
       for (let y = podiumH + FACADE_TILE_H / 4; y < topY - 4; y += FACADE_TILE_H / 4) {
-        ledges.push([bx(w + 1.0, 0.8, d + 1.0, 0, y, 0), kind === 'brick' ? 0xd8d0c2 : 0xeee6d8]);
+        ledges.push([bx(w + 1.0, 0.8, d + 1.0, 0, y, 0), kind === 'brick' ? 0x857b6e : 0xa8a196]);
       }
       if (ledges.length) g.add(new THREE.Mesh(merge(ledges), vcMat(0.8, 0, 'ledge')));
       // Balconies on apartments
@@ -496,16 +578,41 @@ export function buildBuildingMesh(b: BuildingRect): THREE.Group {
     }
     // Awnings (bazaar cafés)
     if (b.hasAwning) {
-      const col = rnd() < 0.5 ? 0xb8262c : 0x2f7a3a;
-      const aw = new THREE.Mesh(
-        cachedGeo(`awning_${w}`, () => {
-          const geo = new THREE.BoxGeometry(w * 0.86, 0.6, 9);
-          geo.rotateX(0.32);
-          return geo.translate(0, 15.5, d / 2 + 4.6);
-        }),
-        awningMat(col)
-      );
-      g.add(aw);
+      const aw = awningMesh(w * 0.86, rnd() < 0.5 ? '#a3262b' : '#2b6a37');
+      aw.position.z = d / 2 + 0.7;
+      const arms: Part[] = [[bx(w * 0.86, 0.35, 0.35, 0, 14.0, d / 2 + 10.05), 0x3a3d42]];
+      for (const s of [-1, 1]) arms.push([bx(0.35, 0.35, 9.4, s * w * 0.42, 14.0, d / 2 + 5.4), 0x3a3d42]);
+      g.add(aw, new THREE.Mesh(merge(arms), vcMat(0.5, 0.6, 'awning')));
+    }
+    // Own dice for the cloth, so the rest of the street stays as it is
+    const dice = Math.abs(Math.floor(b.x * 3 + b.y * 7));
+    if (hasPodium && kind !== 'brick' && h > 50 && dice % 2 === 0) {
+      // Shop banner on a bracket at the corner, clear of the sign in the middle, turned towards the traffic
+      const face = dice % 4 ? 1 : -1;
+      const side = dice % 8 > 3 ? 1 : -1;
+      const z = face * (d / 2 + 4.6);
+      const x = side * w * 0.44;
+      const cloth = bannerMesh(dice % 48);
+      cloth.rotation.y = Math.PI / 2;
+      cloth.position.set(x, STOREFRONT_H + 20, z);
+      const rods: Part[] = [];
+      for (const y of [20, 2.6]) rods.push([bx(0.35, 0.35, 8, x, STOREFRONT_H + y, z - face * 0.4), 0x26292e]);
+      g.add(cloth, new THREE.Mesh(merge(rods), vcMat(0.5, 0.6, 'awning')));
+    }
+    if (kind === 'brick' && d > 40) {
+      // Washing between the windows of the old houses, on the side walls where no sign hangs
+      for (let i = 0; i < 2; i++) {
+        const y = podiumH + (FACADE_TILE_H / 4) * (1 + ((dice >> i) % 3)) + 8.5;
+        if (y > h - 6 || (dice + i) % 5 === 0) continue;
+        const face = i ? -1 : 1;
+        const line = washingMesh();
+        const rope = new THREE.Mesh(cachedGeo('washing_line', () => mergeGeometries([bx(20.4, 0.12, 0.12, 0, -0.15, 0), bx(0.2, 0.2, 4, -10.2, -0.2, -2), bx(0.2, 0.2, 4, 10.2, -0.2, -2)])!), std(0x9a968c, 0.7, 0.2, {}, 'line'));
+        for (const m of [line, rope]) {
+          m.position.set(face * (w / 2 + 4.4), y, ((dice % 7) / 6 - 0.5) * Math.max(0, d - 26));
+          m.rotation.y = (face * Math.PI) / 2;
+        }
+        g.add(line, rope);
+      }
     }
     // Neon sign / billboard
     if (b.hasNeonSign) {
@@ -597,10 +704,6 @@ function buildOverpassPillar(g: THREE.Group, w: number, h: number, d: number) {
   g.add(sign);
 }
 
-function awningMat(col: number) {
-  return std(col, 0.85, 0, { side: THREE.DoubleSide }, 'awning');
-}
-
 function buildContainer(g: THREE.Group, w: number, h: number, d: number, color: number) {
   const pbr = realisticAssets.bundle.pbr.metal;
   const key = `cont_${color}`;
@@ -609,11 +712,12 @@ function buildContainer(g: THREE.Group, w: number, h: number, d: number, color: 
     mat = isPixel()
       ? new THREE.MeshStandardMaterial({ color, roughness: 0.8, flatShading: true })
       : new THREE.MeshStandardMaterial({
-          color,
+          // The photo of sheet metal is dark: lifted, so a red box is red and not brown
+          color: new THREE.Color(color).multiplyScalar(pbr.map ? 2.8 : 1),
           map: pbr.map ?? undefined,
           normalMap: pbr.normal ?? undefined,
-          roughness: 0.55,
-          metalness: 0.45,
+          roughness: 0.6,
+          metalness: 0.2,
         });
     facadeMatCache.set(`${texStyle()}_${key}`, mat);
   }
@@ -641,7 +745,7 @@ function buildContainer(g: THREE.Group, w: number, h: number, d: number, color: 
 
 function buildGasStation(g: THREE.Group, w: number, h: number, d: number) {
   const shop = new THREE.Mesh(
-    cachedGeo(`gasshop_${w}_${d}_${h}`, () => worldUVBox(w, h, d, FACADE_TILE_W, STOREFRONT_H).translate(0, h / 2, 0)),
+    cachedGeo(`gasshop_${w}_${d}_${h}`, () => facadeBox(w, h, d, FACADE_TILE_W, h, 0.5).translate(0, h / 2, 0)),
     facadeMat('storefront', 1)
   );
   g.add(shop);
@@ -685,6 +789,16 @@ function buildGasStation(g: THREE.Group, w: number, h: number, d: number) {
   sign.rotation.y = Math.PI / 2;
   const pylon = new THREE.Mesh(bx(1.6, 30, 1.6, -w / 2 - 6, 0, canopyZ + 26), std(0x30343a, 0.5, 0.5));
   g.add(pylon, sign);
+  // Three flags towards the road
+  const poles: Part[] = [];
+  ['#a3262b', '#24466e', '#a3262b'].forEach((col, i) => {
+    const x = w / 2 + 8 + i * 9;
+    poles.push([cyl(0.28, 0.4, 44, 8, x, 0, canopyZ + 26), 0xb4b8bd], [new THREE.SphereGeometry(0.7, 8, 6).translate(x, 44.4, canopyZ + 26), 0xc9a24a]);
+    const f = flagMesh(col);
+    f.position.set(x + 0.35, 43, canopyZ + 26);
+    g.add(f);
+  });
+  g.add(new THREE.Mesh(merge(poles), vcMat(0.35, 0.8, 'poles')));
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -785,12 +899,14 @@ function treeGeo(kind: 'oak' | 'pine', variant: number): THREE.BufferGeometry {
 export function buildTreeMesh(x: number, y: number, kind: 'oak' | 'pine', scale = 1, groundY = 0): THREE.Group {
   const g = new THREE.Group();
   const variant = Math.abs(Math.floor(x * 7 + y * 3)) % 3;
-  const m = new THREE.Mesh(treeGeo(kind, variant), vcMat(0.9, 0, 'tree'));
-  m.castShadow = false;
-  m.receiveShadow = true;
+  let m = cityTree(kind, variant);
+  if (!m) {
+    m = new THREE.Mesh(treeGeo(kind, variant), vcMat(0.9, 0, 'tree'));
+    m.receiveShadow = true;
+  }
   g.add(m);
   g.scale.setScalar(scale);
-  g.rotation.y = (variant * Math.PI) / 3;
+  g.rotation.y = x * 0.37 + y * 0.61;
   g.position.set(x, groundY, y);
   return g;
 }
@@ -1247,11 +1363,21 @@ export function buildMedkitMesh(x: number, y: number): THREE.Group {
 export function buildCoinMesh(x: number, y: number): THREE.Mesh {
   const mesh = new THREE.Mesh(
     cachedGeo('coin', () => {
-      const c = new THREE.CylinderGeometry(4, 4, 1.1, 24);
-      c.rotateX(Math.PI / 2);
-      return c;
+      // A struck coin: raised rim, sunken field and a skull standing proud on both sides
+      const rim = [[0, -0.34], [3.05, -0.34], [3.2, -0.62], [3.85, -0.62], [4.05, -0.42], [4.05, 0.42], [3.85, 0.62], [3.2, 0.62], [3.05, 0.34], [0, 0.34]];
+      const disc = new THREE.LatheGeometry(rim.map(([r, h]) => new THREE.Vector2(r, h)), 30).toNonIndexed();
+      disc.computeVertexNormals();
+      disc.rotateX(Math.PI / 2);
+      const skull = new THREE.Shape();
+      skull.moveTo(-0.95, -1.9).lineTo(0.95, -1.9).lineTo(1.0, -0.95).bezierCurveTo(2.5, -0.5, 2.3, 2.1, 0, 2.1).bezierCurveTo(-2.3, 2.1, -2.5, -0.5, -1.0, -0.95);
+      skull.closePath();
+      for (const sx of [-1, 1]) skull.holes.push(new THREE.Path().absellipse(sx * 0.82, 0.35, 0.5, 0.56, 0, Math.PI * 2, true));
+      skull.holes.push(new THREE.Path().moveTo(0, -0.25).lineTo(-0.28, -0.8).lineTo(0.28, -0.8));
+      const relief = new THREE.ExtrudeGeometry(skull, { depth: 1.1, bevelEnabled: false, curveSegments: 8 }).translate(0, 0, -0.55);
+      relief.clearGroups();
+      return mergeGeometries([disc, relief], false)!;
     }),
-    std(0xffc23a, 0.36, 0.55, { emissive: 0x8a5200, emissiveIntensity: 0.75, envMapIntensity: 0.6 }, 'coin')
+    std(0xffb52e, 0.28, 0.9, { emissive: 0x6b3a00, emissiveIntensity: 0.45, envMapIntensity: 1.6 }, 'coin')
   );
   mesh.position.set(x, 7.5, y);
   mesh.castShadow = true;
@@ -1325,7 +1451,7 @@ export function buildCheckpointGate(): CheckpointRig {
   g.add(floor);
   const beam = new THREE.Mesh(
     new THREE.CylinderGeometry(10, 22, 520, 24, 1, true),
-    new THREE.MeshBasicMaterial({ map: getBeamTexture(), color: 0x22d3ee, transparent: true, opacity: 0.3, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })
+    new THREE.MeshBasicMaterial({ map: getBeamTexture(), color: 0x22d3ee, transparent: true, opacity: 0.3, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true })
   );
   (beam.material as THREE.MeshBasicMaterial).map!.wrapT = THREE.ClampToEdgeWrapping;
   beam.rotation.x = Math.PI; // bright at the ground, fading up

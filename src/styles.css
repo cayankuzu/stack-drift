@@ -458,6 +458,10 @@ body,
   gap: 6px;
 }
 
+.segmented-3.is-four {
+  grid-template-columns: repeat(4, 1fr);
+}
+
 .segmented-4 {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -1387,6 +1391,15 @@ button {
 }
 .credits-link:hover {
   color: rgba(255, 255, 255, 0.7);
+}
+.credits-text {
+  max-height: 40vh;
+  margin: 8px 0 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: 11px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.62);
 }
 
 /* ═════════ MOBILE v2: immersive landscape, two-column menu, rotate hint ═════════ */

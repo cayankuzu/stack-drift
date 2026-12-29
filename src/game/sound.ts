@@ -235,6 +235,19 @@ class ArcadeSound {
     }
   }
 
+  /** Silent while the player is somewhere else: home screen, a phone call, a minimised window. */
+  public setAway(away: boolean) {
+    if (!this.ctx) return;
+    if (away && this.ctx.state === 'running') {
+      this.away = true;
+      this.ctx.suspend().catch(() => {});
+    } else if (!away && this.away) {
+      this.away = false;
+      this.ctx.resume().catch(() => {});
+    }
+  }
+  private away = false;
+
   private build() {
     if (typeof window === 'undefined') return;
     if (!this.ctx) {

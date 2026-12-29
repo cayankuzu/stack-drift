@@ -1,5 +1,5 @@
 import { ReactElement, useEffect, useMemo, useState } from 'react';
-import { CalendarDays, Check, CloudFog, CloudRain, Coins, Flame, Gauge, Lock, Maximize2, Minimize2, Moon, Play, Settings, Shield, Sunset, Swords, Volume2, VolumeX, Zap } from 'lucide-react';
+import { CalendarDays, Check, CloudFog, CloudRain, Coins, Flame, Gauge, Lock, Maximize2, Minimize2, Moon, Play, Power, Settings, Shield, Sunset, Swords, Volume2, VolumeX, Zap } from 'lucide-react';
 import { CARS, CarSpec } from '../game/cars';
 import { DAILY_SECONDS, Daily, modLabel, Rival } from '../game/challenge';
 import { pickDriverLine } from '../game/driverLines';
@@ -8,6 +8,7 @@ import { missionAt, missionText, rankFor, SaveData, UPGRADE_MAX, upgradeCost, Up
 import type { Atmosphere, ViolenceLevel } from '../game/settings';
 import { getLang, num, setLang, T } from '../i18n';
 import { atmosphereName, carName, driverName } from '../labels';
+import { IS_WINDOWS_APP } from '../platform';
 import { CarPreview } from './CarPreview';
 import { DriverFacePreview } from './DriverFace';
 
@@ -82,6 +83,11 @@ export function Menu(p: MenuProps) {
           <button type="button" className="icon-btn" onClick={p.onSettings} aria-label={T('Ayarlar', 'Settings')}>
             <Settings size={17} />
           </button>
+          {IS_WINDOWS_APP && (
+            <button type="button" className="icon-btn" onClick={() => window.close()} aria-label={T('Oyundan çık', 'Quit game')} title={T('Oyundan çık', 'Quit game')}>
+              <Power size={17} />
+            </button>
+          )}
         </div>
       </header>
 

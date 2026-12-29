@@ -50,7 +50,7 @@ export function buildPowerCrate(kind: PowerKind): THREE.Group {
     const color = powerColor(kind);
     mats = [
       new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.9, roughness: 0.15, metalness: 0.4, flatShading: true }),
-      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true }),
     ];
     crateMats.set(kind, mats);
   }
@@ -101,14 +101,14 @@ export function buildHelicopter(): HeliRig {
     add(new THREE.CylinderGeometry(0.45, 0.45, 26, 8).rotateZ(Math.PI / 2), steel, 0, -10, s * 6.4);
     for (const x of [-6, 6]) add(new THREE.CylinderGeometry(0.35, 0.35, 6, 6).rotateX(s * 0.45), steel, x, -7.4, s * 5.2);
   }
-  const bladeMat = new THREE.MeshBasicMaterial({ color: 0x0a0c10, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false });
+  const bladeMat = new THREE.MeshBasicMaterial({ color: 0x0a0c10, transparent: true, opacity: 0.55, side: THREE.DoubleSide, forceSinglePass: true, depthWrite: false });
   const rotor = new THREE.Group();
   for (let i = 0; i < 4; i++) {
     const b = new THREE.Mesh(new THREE.BoxGeometry(33, 0.3, 1.9).translate(16.5, 0, 0), bladeMat);
     b.rotation.y = (i * Math.PI) / 2;
     rotor.add(b);
   }
-  const disc = new THREE.Mesh(new THREE.CircleGeometry(33, 36).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x10141c, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false }));
+  const disc = new THREE.Mesh(new THREE.CircleGeometry(33, 36).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x10141c, transparent: true, opacity: 0.16, side: THREE.DoubleSide, forceSinglePass: true, depthWrite: false }));
   rotor.add(disc);
   rotor.position.set(-1, 12.8, 0);
   const tail = new THREE.Group();
@@ -122,7 +122,7 @@ export function buildHelicopter(): HeliRig {
   const strobe = new THREE.MeshBasicMaterial({ color: 0xff2030, toneMapped: false });
   add(new THREE.SphereGeometry(0.9, 8, 6), strobe, -2, -6.6, 0);
   // Unit cone pointing down -Y from the lamp; the engine stretches it to the ground
-  const beamMat = new THREE.MeshBasicMaterial({ color: 0xbfd8ff, transparent: true, opacity: 0.085, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false });
+  const beamMat = new THREE.MeshBasicMaterial({ color: 0xbfd8ff, transparent: true, opacity: 0.085, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, fog: false });
   const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 1, 1, 24, 1, true).translate(0, -0.5, 0), beamMat);
   beam.frustumCulled = false;
   const c = document.createElement('canvas');

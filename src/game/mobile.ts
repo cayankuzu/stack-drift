@@ -3,6 +3,8 @@
 // iOS Safari (iPhone) has no element fullscreen: there the PWA manifest (Add to Home Screen)
 // gives a fullscreen landscape app, and a rotate hint covers portrait.
 
+import { IS_APP } from '../platform';
+
 type FsDoc = Document & {
   webkitFullscreenElement?: Element | null;
   webkitExitFullscreen?: () => Promise<void> | void;
@@ -16,6 +18,7 @@ export function isFullscreen(): boolean {
 }
 
 export function canFullscreen(): boolean {
+  if (IS_APP) return false; // the app's own window already fills the screen
   const el = document.documentElement as FsEl;
   return typeof el.requestFullscreen === 'function' || typeof el.webkitRequestFullscreen === 'function';
 }
@@ -23,6 +26,7 @@ export function canFullscreen(): boolean {
 /** Running as an installed home-screen app (already fullscreen, no browser chrome). */
 export function isStandalone(): boolean {
   return (
+    IS_APP ||
     window.matchMedia?.('(display-mode: fullscreen)').matches ||
     window.matchMedia?.('(display-mode: standalone)').matches ||
     (navigator as Navigator & { standalone?: boolean }).standalone === true

@@ -100,7 +100,7 @@ export function DriverFace(props: DriverFaceProps) {
       role="img"
       aria-label={getDriverById(props.driverId).name}
     >
-      <canvas ref={canvasRef} width={FACE_W} height={FACE_H} />
+      <canvas ref={canvasRef} width={FACE_W} height={FACE_H} style={still(props.driverId, props.violence)} />
     </div>
   );
 }
