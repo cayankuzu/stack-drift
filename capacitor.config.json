@@ -1,0 +1,9 @@
+{
+  "appId": "com.memode.stackdrift",
+  "appName": "STACK DRIFT",
+  "webDir": "dist-app",
+  "backgroundColor": "#12060a",
+  "android": { "backgroundColor": "#12060a", "allowMixedContent": false, "captureInput": false, "webContentsDebuggingEnabled": false },
+  "server": { "androidScheme": "https" },
+  "plugins": { "SystemBars": { "hidden": true } }
+}

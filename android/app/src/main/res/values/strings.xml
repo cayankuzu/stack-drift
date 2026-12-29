@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">STACK DRIFT</string>
+    <string name="title_activity_main">STACK DRIFT</string>
+    <string name="package_name">com.memode.stackdrift</string>
+    <string name="custom_url_scheme">com.memode.stackdrift</string>
+</resources>
