@@ -13,5 +13,9 @@ module.exports = async ({ page, log, wait }) => {
     await page(`__free(); __put(${cx}*540, ${cy}*540, ${a})`); await wait(1500); await page('__hold()'); await wait(300); await page('__batch(6)');
     const all = []; for (let k = 0; k < 14; k++) { all.push(await page('__batch(10)')); await wait(20); }
     all.sort((x, y) => x - y); log(process.env.DIST || 'dist-qa', await page('__engine.settings.qualityPreset'), i, 'en hizli', all[0].toFixed(2), 'orta', all[7].toFixed(2), 'ms / 4K kare');
+    // The same picture as small as a stamp: what is left is the work of the processor (draw calls)
+    await page('(() => { __engine.composer.setSize(256, 144); })()'); await wait(100); await page('__batch(4)');
+    const cpu = []; for (let k = 0; k < 24; k++) { cpu.push(await page('__batch(6)')); await wait(10); }
+    cpu.sort((x, y) => x - y); log(process.env.DIST || 'dist-qa', 'islemci', i, 'en hizli', cpu[0].toFixed(2), 'orta', cpu[12].toFixed(2), 'cizim', await page('__engine.renderer.info.render.calls + " / " + __engine.renderer.info.render.triangles'));
   }
 };
