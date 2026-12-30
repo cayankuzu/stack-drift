@@ -26,11 +26,9 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
-        env:
-          PAGES_BASE: /stack-drift/
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: dist
+          path: site   # the download page; the game itself is on itch.io
 
   deploy:
     needs: build

@@ -1,21 +1,21 @@
 # STACK DRIFT
 
-[![STACK DRIFT](public/og.jpg)](https://cayankuzu.github.io/stack-drift/)
+[![STACK DRIFT](public/og.jpg)](https://memode.itch.io/stack-drift)
 
-Açık şehirde drift, yıkım ve polis kaçışı: tarayıcıda çalışan, korku tonunda 3B araba oyunu (Three.js + React + TypeScript). Masaüstü ve telefonda, Türkçe ve İngilizce oynanır.
+Açık şehirde drift, yıkım ve polis kaçışı: korku tonunda, Windows ve Android için indirilebilir 3B araba oyunu (Three.js + React + TypeScript). Türkçe ve İngilizce, internetsiz oynanır.
 
 **İndir (Windows ve Android):** [itch.io](https://memode.itch.io/stack-drift) (ücretsiz, bağış açık)
 
-**Tarayıcıda oyna:** https://cayankuzu.github.io/stack-drift/ · [Game Jolt](https://gamejolt.com/games/stack-drift/1128266) (kan seviyesi hafif)
+**Tanıtım sayfası:** https://cayankuzu.github.io/stack-drift/ · **Hafif kanlı sürüm:** [Game Jolt](https://gamejolt.com/games/stack-drift/1128266)
 
 > Yoğun kan ve şiddet içerir. Kan seviyesi ayarlardan kapatılabilir.
 
 | | |
 |---|---|
-| ![Gün batımında drift](docs/drift.jpg) | ![Neon gecede kalabalığa dalış](docs/rage.jpg) |
-| ![Yağmurda polis helikopteri](docs/helicopter.jpg) | ![Garaj ve sürücü seçimi](docs/menu.jpg) |
+| ![Islak asfaltta gece drifti](docs/drift.jpg) | ![Neon gecede yıkılan bina](docs/rage.jpg) |
+| ![Yağmurda helikopterin ışığı](docs/helicopter.jpg) | ![Garaj ve sürücü seçimi](docs/menu.jpg) |
 
-**In English:** a free open-city drift, destruction and police-chase game that runs in the browser. Pick one of six unhinged drivers, chain near misses and drifts, survive five stars and send your score to a friend as a challenge. Contains intense blood, which can be turned off in settings.
+**In English:** a free open-city drift, destruction and police-chase game for Windows and Android, [downloadable on itch.io](https://memode.itch.io/stack-drift). Pick one of six unhinged drivers, chain near misses and drifts, survive five stars and send your score to a friend as a challenge. Contains intense blood, which can be turned off in settings.
 
 ## Oynanış
 
@@ -62,8 +62,8 @@ npm run win      # release/ içine Windows kurulumu ve taşınabilir zip (Electr
 npm run android  # android/ projesini günceller (Capacitor); sonra: cd android && ./gradlew assembleRelease
 ```
 
-Bina cepheleri, ağaçlar ve bütün araçlar `tools/` içindeki Blender betikleriyle üretilir (`build_traffic.py`, `build_trees.py`, `bake_facades.py`).
+Bina cepheleri, ağaçlar ve bütün araçlar `tools/` içindeki Blender betikleriyle üretilir (`build_traffic.py`, `build_cabin.py`, `build_trees.py`, `bake_facades.py`, `make_signs.py`); motor ve çarpma sesleri gerçek kayıtlardan `make_sounds.py` ile kesilir.
 
 `VITE_QA=1` ile alınan derleme, otomatik testler için oyun motorunu `window.__engine` olarak açar; yayın derlemesinde kapalıdır.
 
-`main` dalına her push GitHub Actions ile GitHub Pages'e yayınlanır.
+`main` dalına her push testleri ve derlemeyi çalıştırır, `site/` klasöründeki tanıtım sayfasını GitHub Pages'e yayınlar.
