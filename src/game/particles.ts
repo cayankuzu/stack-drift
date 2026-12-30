@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { getScorchTexture, getSkidTexture, getSmokeTexture, getSoftParticleTexture, getSplatTexture } from './textures';
 import { getTerrainSlope, groundHeightAt } from './worldGen';
 
-export type SpriteKind = 'fire' | 'spark' | 'smoke' | 'dust' | 'blood' | 'water' | 'nitro' | 'glow' | 'leaf' | 'feather' | 'star';
+export type SpriteKind = 'fire' | 'spark' | 'smoke' | 'dust' | 'blood' | 'water' | 'nitro' | 'glow' | 'leaf' | 'feather' | 'star' | 'tyre';
 
 interface KindDef {
   additive: boolean;
@@ -14,6 +14,8 @@ interface KindDef {
   drag: number;
   /** Drawn out along its flight, as an eye or a camera sees a fast drop; a round dot looks like a snowball. */
   streak?: boolean;
+  /** How dense one puff is (1 = as thick as it gets). */
+  thick?: number;
   endColor?: THREE.Color;
 }
 
@@ -25,6 +27,8 @@ const KINDS: Record<SpriteKind, KindDef> = {
   star: { additive: true, smoke: false, grow: 0.6, drag: 1.5 },
   smoke: { additive: false, smoke: true, grow: 3.2, drag: 1.4 },
   dust: { additive: false, smoke: true, grow: 2.6, drag: 2.2 },
+  // Burnt rubber hangs low behind the car and rolls out over the road
+  tyre: { additive: false, smoke: true, grow: 5, drag: 2.1, thick: 0.8 },
   water: { additive: false, smoke: false, grow: 1.8, drag: 0.6, streak: true },
   blood: { additive: false, smoke: false, grow: 1.1, drag: 0.5, streak: true },
   leaf: { additive: false, smoke: false, grow: 1.0, drag: 1.8 },
@@ -44,9 +48,11 @@ varying vec3 vColor;
 varying float vAlpha;
 varying vec3 vStreak; // direction on the screen, length : width (0 = round)
 varying float vLow; // middle of the puff over the ground, in puffs
+varying float vAge; // 1 = new, 0 = gone
 #include <fog_pars_vertex>
 void main() {
   vColor = aColor;
+  vAge = min(1.0, aAlpha * 1.4);
   vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
   float dist = max(1.0, -mvPosition.z);
   float px = abs(aSize) * uScale / dist;
@@ -75,6 +81,8 @@ varying vec3 vColor;
 varying float vAlpha;
 varying vec3 vStreak;
 varying float vLow;
+varying float vAge;
+uniform float uTear;
 #include <fog_pars_fragment>
 void main() {
   vec2 at = gl_PointCoord;
@@ -85,6 +93,8 @@ void main() {
   }
   vec4 t = texture2D(uMap, at);
   float a = t.a * vAlpha;
+  // An old puff does not fade like a lamp, it tears: the thin parts go first
+  if (uTear > 0.0) a = smoothstep(uTear * (1.0 - vAge) , 1.0, t.a) * vAlpha;
   // Smoke thins out towards the road instead of ending there in a hard line
   if (vStreak.z == 0.0) a *= smoothstep(0.0, 0.34, vLow + 0.5 - gl_PointCoord.y);
   if (a < 0.004) discard;
@@ -114,7 +124,7 @@ class SpriteLayer {
   private readonly material: THREE.ShaderMaterial;
   private readonly kindList: SpriteKind[];
 
-  constructor(cap: number, additive: boolean, map: THREE.Texture, kindList: SpriteKind[], near: [number, number]) {
+  constructor(cap: number, additive: boolean, map: THREE.Texture, kindList: SpriteKind[], near: [number, number], tear = 0) {
     this.cap = cap;
     this.kindList = kindList;
     this.pos = new Float32Array(cap * 3);
@@ -140,7 +150,7 @@ class SpriteLayer {
     geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e7);
     this.material = new THREE.ShaderMaterial({
       // uStreak: a spark is a hot thread, a drop has a body
-      uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uScale: { value: 400 }, uMap: { value: map }, uNear: { value: new THREE.Vector2(near[0], near[1]) }, uStreak: { value: new THREE.Vector2(additive ? 0.13 : 0.55, additive ? 3.2 : 1) } }]),
+      uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uScale: { value: 400 }, uMap: { value: map }, uNear: { value: new THREE.Vector2(near[0], near[1]) }, uTear: { value: tear }, uStreak: { value: new THREE.Vector2(additive ? 0.13 : 0.55, additive ? 3.2 : 1) } }]),
       vertexShader: VERT,
       fragmentShader: FRAG,
       transparent: true,
@@ -220,7 +230,7 @@ class SpriteLayer {
       const t = 1 - this.life[i] / this.maxLife[i]; // 0 → 1
       // Below zero tells the shader to draw it out
       this.size[i] = this.baseSize[i] * (1 + (k.grow - 1) * t) * (k.streak ? -1 : 1);
-      if (k.smoke) this.alpha[i] = Math.min(1, t * 6) * (1 - t) * 0.9;
+      if (k.smoke) this.alpha[i] = Math.min(1, t * 6) * (1 - t) * 0.9 * (k.thick ?? 1);
       else this.alpha[i] = t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3;
       if (k.endColor) {
         this.col[i3] = this.startCol[i3] + (k.endColor.r - this.startCol[i3]) * t;
@@ -457,6 +467,8 @@ export class FxSystem {
   private add: SpriteLayer;
   private soft: SpriteLayer;
   private smoke: SpriteLayer;
+  /** Tyre smoke: always right in front of the chase camera, so it may come closer to the lens than a burning wreck. */
+  private tyre: SpriteLayer;
   private debris: DebrisLayer;
   private decals: Record<DecalKind, DecalLayer>;
   /** 1.0 = baseline (preset "high"). Scales spawn counts. */
@@ -467,14 +479,15 @@ export class FxSystem {
     const softTex = getSoftParticleTexture();
     this.add = new SpriteLayer(1600, true, softTex, ['fire', 'spark', 'nitro', 'glow', 'star'], [10, 52]);
     this.soft = new SpriteLayer(2400, false, softTex, ['water', 'blood', 'leaf', 'feather'], [3, 16]);
-    this.smoke = new SpriteLayer(900, false, getSmokeTexture(), ['smoke', 'dust'], [26, 96]);
+    this.smoke = new SpriteLayer(900, false, getSmokeTexture(), ['smoke', 'dust'], [26, 96], 0.42);
+    this.tyre = new SpriteLayer(420, false, getSmokeTexture(), ['tyre'], [9, 34], 0.42);
     this.debris = new DebrisLayer(560);
     this.decals = {
       skid: new DecalLayer(1100, getSkidTexture(), 0.72, 0.28),
       splat: new DecalLayer(950, getSplatTexture(), 0.94, 0.31),
       scorch: new DecalLayer(100, getScorchTexture(), 0.84, 0.3),
     };
-    this.group.add(this.smoke.points, this.soft.points, this.add.points, this.debris.mesh);
+    this.group.add(this.smoke.points, this.tyre.points, this.soft.points, this.add.points, this.debris.mesh);
     this.group.add(this.decals.skid.mesh, this.decals.splat.mesh, this.decals.scorch.mesh);
   }
 
@@ -488,12 +501,14 @@ export class FxSystem {
     this.add.setScale(s);
     this.soft.setScale(s);
     this.smoke.setScale(s);
+    this.tyre.setScale(s);
   }
 
   clear() {
     this.add.clear();
     this.soft.clear();
     this.smoke.clear();
+    this.tyre.clear();
     this.debris.clear();
     for (const d of Object.values(this.decals)) d.clear();
   }
@@ -507,7 +522,7 @@ export class FxSystem {
   sprite(kind: SpriteKind, x: number, y: number, h: number, vx: number, vy: number, vh: number, size: number, life: number, color: number | THREE.Color, gravity = 0) {
     const col = typeof color === 'number' ? this.tmpColor.set(color) : color;
     const k = KINDS[kind];
-    const layer = k.smoke ? this.smoke : k.additive ? this.add : this.soft;
+    const layer = kind === 'tyre' ? this.tyre : k.smoke ? this.smoke : k.additive ? this.add : this.soft;
     layer.emit(kind, x, h, y, vx, vh, vy, size, life, col, gravity);
   }
 
@@ -523,6 +538,7 @@ export class FxSystem {
     this.add.update(dt);
     this.soft.update(dt);
     this.smoke.update(dt);
+    this.tyre.update(dt);
     this.debris.update(dt);
   }
 

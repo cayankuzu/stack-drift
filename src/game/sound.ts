@@ -1,4 +1,5 @@
 import { music } from './music';
+import { EngineSound, loopSource, type LoopFile, type LoopInfo, type Voice } from './engineSound';
 // Hybrid Web Audio engine: procedural engine/drift/crashes + real recorded human screams & flesh — zero audio file cutouts, zero loop seams, instant zero-latency response.
 // Layers: meaty multi-oscillator V8 engine with 5-gear RPM + turbo whine, dual-bandpass tire drift screech,
 // road wind roar, wailing police siren, rain ambience, formant-synthesized horror/arcade screams & panic shouts,
@@ -12,7 +13,7 @@ const SCREAM_COOLDOWN_SEC = 0.09;
 const PANIC_COOLDOWN_SEC = 0.9;
 
 /** Real recorded human voice / flesh samples (CC0 + CC-BY, see public/assets/sfx/CREDITS.txt). */
-type SampleKind = 'screamF' | 'screamM' | 'death' | 'pain' | 'gore' | 'splat';
+type SampleKind = 'screamF' | 'screamM' | 'death' | 'pain' | 'gore' | 'splat' | 'crash' | 'bang' | 'glass';
 type SampleManifest = Partial<Record<SampleKind, string[]>>;
 const SFX_BASE = `${(import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? '/'}assets/sfx/`;
 
@@ -48,6 +49,13 @@ class ArcadeSound {
   private rainGain: GainNode | null = null;
   private ambienceGain: GainNode | null = null;
   private gearPhase = 0;
+  private engineOut: GainNode | null = null;
+  private recorded: EngineSound | null = null;
+  private voice: [Voice, number] = ['sport', 1];
+  private loopsRaw: { info: LoopFile; data: Map<string, ArrayBuffer> } | null = null;
+  private skidLoop: AudioBufferSourceNode | null = null;
+  private skidSynth: AudioNode[] = [];
+  private lastHitAt = 0;
 
   private engineTargetGain = 0;
   private engineTargetFreq = 52;
@@ -72,7 +80,7 @@ class ArcadeSound {
         const res = await fetch(`${SFX_BASE}manifest.json`);
         if (!res.ok) return;
         const man = (await res.json()) as SampleManifest;
-        const jobs: Promise<void>[] = [];
+        const jobs: Promise<void>[] = [this.fetchLoops()];
         for (const [kind, files] of Object.entries(man) as [SampleKind, string[]][]) {
           this.rawSamples[kind] = [];
           for (const f of files) {
@@ -87,12 +95,68 @@ class ArcadeSound {
           }
         }
         await Promise.all(jobs);
-        if (this.ctx) this.decodeSamples();
+        if (this.ctx) {
+          this.decodeSamples();
+          void this.startLoops();
+        }
       } catch {
         /* procedural fallback stays active */
       }
     })();
     return this.preloadPromise;
+  }
+
+  private async fetchLoops() {
+    try {
+      const info = (await (await fetch(`${SFX_BASE}loops.json`)).json()) as LoopFile;
+      const data = new Map<string, ArrayBuffer>();
+      await Promise.all(
+        [...Object.values(info.voices).flat(), info.skid, info.siren].map(async (l) => {
+          const r = await fetch(`${SFX_BASE}${l.file}`);
+          if (r.ok) data.set(l.file, await r.arrayBuffer());
+        }),
+      );
+      this.loopsRaw = { info, data };
+    } catch {
+      /* the synthesized engine stays */
+    }
+  }
+
+  /** Real recordings take over from the synthesized engine, tyres and siren as soon as all of them are there. */
+  private async startLoops() {
+    const ctx = this.ctx;
+    const raw = this.loopsRaw;
+    if (!ctx || !raw || this.recorded || !this.engineOut || !this.screechGain) return;
+    this.loopsRaw = null;
+    try {
+      const get = async (l: LoopInfo) => ({ ...l, buffer: await ctx.decodeAudioData(raw.data.get(l.file)!) });
+      const { sport, v8, truck } = raw.info.voices;
+      const banks = { sport: await Promise.all(sport.map(get)), v8: await Promise.all(v8.map(get)), truck: await Promise.all(truck.map(get)) };
+      const [skid, siren] = await Promise.all([get(raw.info.skid), get(raw.info.siren)]);
+      this.recorded = new EngineSound(ctx, this.engineOut, banks);
+      this.recorded.setVoice(...this.voice);
+      for (const o of [...this.engineOscs, this.whineOsc]) o?.stop();
+      this.engineGain?.disconnect();
+      this.whineGain?.disconnect();
+      for (const n of this.skidSynth) n.disconnect();
+      this.skidLoop = loopSource(ctx, skid.buffer, skid.len);
+      this.skidLoop.connect(this.screechGain);
+      this.skidLoop.start();
+      if (this.sirenOsc && this.sirenGain) {
+        this.sirenOsc.disconnect();
+        const s = loopSource(ctx, siren.buffer, siren.len);
+        s.connect(this.sirenGain);
+        s.start();
+      }
+    } catch {
+      /* a recording could not be read: keep what plays */
+    }
+  }
+
+  /** Which motor the chosen car has, and how deep it sounds. */
+  public setEngine(voice: Voice, pitch: number) {
+    this.voice = [voice, pitch];
+    this.recorded?.setVoice(voice, pitch);
   }
 
   private decodeSamples() {
@@ -319,7 +383,8 @@ class ArcadeSound {
         lfo.start();
         this.crowdBed = bedG;
       }
-      if (this.preloadPromise) this.preloadPromise.then(() => this.decodeSamples());
+      this.engineOut = engineBus;
+      if (this.preloadPromise) this.preloadPromise.then(() => (this.decodeSamples(), this.startLoops()));
 
       // ── Meaty V8 Engine: fundamental saw + deep sub-square + detuned saw + muscular fifth harmonic ──
       const ef = ctx.createBiquadFilter();
@@ -373,6 +438,7 @@ class ArcadeSound {
         bp.Q.value = 6;
         n.connect(bp);
         bp.connect(sg);
+        this.skidSynth.push(bp);
         n.start();
       }
       sg.connect(engineBus);
@@ -496,6 +562,7 @@ class ArcadeSound {
     if (!active) {
       this.engineTargetGain = 0;
       this.screechTargetGain = 0;
+      this.recorded?.silence();
       this.engineGain.gain.setTargetAtTime(0, now, 0.08);
       this.screechGain.gain.setTargetAtTime(0, now, 0.06);
       this.windGain.gain.setTargetAtTime(0, now, 0.1);
@@ -555,13 +622,19 @@ class ArcadeSound {
     this.screechGain.gain.setTargetAtTime(this.screechTargetGain, now, 0.04);
     this.windFilter?.frequency.setTargetAtTime(300 + speed01 * 1500, now, 0.1);
     this.windGain.gain.setTargetAtTime(speed01 * 0.065, now, 0.15);
+    this.recorded?.update(r, load, nitroActive, shifting, 1 / 60);
+    if (this.skidLoop) {
+      // Rubber sings higher the harder it is dragged
+      this.skidLoop.playbackRate.setTargetAtTime(0.82 + 0.34 * Math.min(1, screech), now, 0.08);
+      this.screechGain.gain.setTargetAtTime(this.screechTargetGain * 2.1, now, screech > 0 ? 0.05 : 0.12);
+    }
     this.exposeDebug();
   }
 
   /** proximity 0..1 (1 = cop right behind you). */
   public updateSiren(proximity: number) {
     if (!this.ctx || !this.sirenGain) return;
-    this.sirenGain.gain.setTargetAtTime(Math.max(0, Math.min(1, proximity)) * 0.052, this.ctx.currentTime, 0.2);
+    this.sirenGain.gain.setTargetAtTime(Math.max(0, Math.min(1, proximity)) * (this.recorded ? 0.2 : 0.052), this.ctx.currentTime, 0.2);
   }
 
   public setRain(level: number) {
@@ -629,6 +702,12 @@ class ArcadeSound {
     this.playedCounts[tag] = (this.playedCounts[tag] ?? 0) + 1;
   }
 
+  /** Buttons are metal too: 'tap' a switch, 'go' a heavy door. */
+  public playUi(kind: 'over' | 'tap' | 'go') {
+    if (kind === 'go') this.playSample('bang', 0.42, { rate: 0.55, lowpass: 2600 });
+    else this.playSample('bang', kind === 'tap' ? 0.085 : 0.018, { rate: kind === 'tap' ? 2.7 : 3.6, lowpass: 6500 });
+  }
+
   public playCoin(combo = 1) {
     this.bumpCount('coin');
     const p = 880 + Math.min(700, combo * 60);
@@ -650,14 +729,29 @@ class ArcadeSound {
 
   public playCrash(heavy = false) {
     this.bumpCount('crash');
+    // Scraping along a wall reports a hit every few frames: one crash at a time
+    const now = this.ctx?.currentTime ?? 0;
+    if (this.hasSamples('crash')) {
+      if (now - this.lastHitAt < (heavy ? 0.07 : 0.13)) return;
+      this.lastHitAt = now;
+      this.playSample('bang', heavy ? 0.95 : 0.5, { rate: (heavy ? 0.62 : 0.95) + Math.random() * 0.2 });
+      this.playSample('crash', heavy ? 0.85 : 0.34, { rate: (heavy ? 0.78 : 1.05) + Math.random() * 0.24, lowpass: heavy ? 9000 : 5200 });
+      return;
+    }
     this.noise(heavy ? 0.5 : 0.25, heavy ? 0.34 : 0.2, 'lowpass', heavy ? 2200 : 3200, 180, 0.8);
     this.tone('square', heavy ? 180 : 260, heavy ? 60 : 110, heavy ? 0.35 : 0.18, heavy ? 0.068 : 0.045);
     this.tone('triangle', 1170, 1100, 0.3, heavy ? 0.04 : 0.022);
     this.tone('triangle', 1730, 1650, 0.22, heavy ? 0.028 : 0.016);
   }
 
+  /** Crack in the exhaust: a short knock of sheet metal, played high. */
+  public playPop(hot: number) {
+    this.playSample('bang', 0.1 + 0.14 * hot, { rate: 2 + Math.random() * 0.9, bus: 'engine' });
+  }
+
   public playGlass() {
     this.bumpCount('glass');
+    if (this.playSample('glass', 0.42, { rate: 0.88 + Math.random() * 0.3 })) return;
     for (let i = 0; i < 5; i++) this.tone('sine', 2400 + Math.random() * 2600, 2000, 0.18 + Math.random() * 0.2, 0.028, i * 0.025);
     this.noise(0.25, 0.09, 'highpass', 4000, 6000, 0.7);
   }

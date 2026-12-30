@@ -7,7 +7,9 @@ import * as THREE from 'three';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 
-export type CrowdClipName = 'idle' | 'walk' | 'run' | 'panic' | 'dead' | 'flail';
+export type CrowdClipName = 'idle' | 'walk' | 'run' | 'panic' | 'dead' | 'flail' | 'talk' | 'phone' | 'film' | 'shock' | 'cower' | 'dive';
+/** Hides the phone every body carries in its right hand; only 'phone' and 'film' show it. */
+export const NO_PHONE = 512;
 
 export interface CrowdClip {
   start: number;
@@ -19,6 +21,8 @@ export interface SkinnedArchetype {
   gender: 'female' | 'male';
   geometry: THREE.BufferGeometry;
   animTex: THREE.DataTexture;
+  /** game units per unit of its bind space */
+  unit: number;
   clips: Record<CrowdClipName, CrowdClip>;
 }
 
@@ -128,6 +132,10 @@ export function bakeSkinnedArchetype(
     if ((o as THREE.Bone).isBone) boneByName.set(o.name.replace(/\./g, ''), o as THREE.Bone);
   });
 
+  // Game units per unit of the bind space
+  const some = meshes[0].skeleton;
+  const meshScale = new THREE.Vector3().setFromMatrixScale(new THREE.Matrix4().multiplyMatrices(some.bones[0].matrixWorld, some.boneInverses[0])).x || 1;
+
   // ── Merge geometry (bind space) ──
   const pos: number[] = [];
   const nor: number[] = [];
@@ -232,6 +240,37 @@ export function bakeSkinnedArchetype(
     }
   }
 
+  // The phone: bound to the right hand, and folded away into it as long as the NO_PHONE bit is set
+  {
+    const [hand, hi] = restPos('HandR');
+    const [elbow] = restPos('LowerArmR');
+    const along = hand.clone().sub(elbow).normalize();
+    const side = new THREE.Vector3(0, 1, 0).addScaledVector(along, -along.y).normalize();
+    const box = new THREE.BoxGeometry(1, 1, 1).applyMatrix4(
+      new THREE.Matrix4()
+        .makeBasis(side, along, new THREE.Vector3().crossVectors(side, along))
+        .multiply(new THREE.Matrix4().makeScale(0.92 / meshScale, 0.09 / meshScale, 0.46 / meshScale))
+        .setPosition(hand.clone().addScaledVector(along, 0.62 / meshScale))
+    );
+    const base = pos.length / 3;
+    const P = box.attributes.position;
+    const N = box.attributes.normal;
+    for (let i = 0; i < P.count; i++) {
+      pos.push(P.getX(i), P.getY(i), P.getZ(i));
+      nor.push(N.getX(i), N.getY(i), N.getZ(i));
+      // The face towards its owner is the lit screen (brighter than white: the shader lets it glow)
+      const lit = N.getX(i) * along.x + N.getY(i) * along.y + N.getZ(i) * along.z < -0.9;
+      if (lit) col.push(1.5, 1.9, 2.4);
+      else col.push(0.02, 0.02, 0.024);
+      bIdx.push(hi, hi, hi, hi);
+      bW.push(1, 0, 0, NO_PHONE | SEG_MASK.lowerArmR);
+      anc1.push(hand.x, hand.y, hand.z, hi);
+      anc2.push(hand.x, hand.y, hand.z, hi);
+    }
+    for (let k = 0; k < box.index!.count; k++) indices.push(base + box.index!.getX(k));
+    box.dispose();
+  }
+
   // ── Bake frames ──
   const rest = new Map<THREE.Bone, { q: THREE.Quaternion; p: THREE.Vector3 }>();
   for (const b of boneByName.values()) rest.set(b, { q: b.quaternion.clone(), p: b.position.clone() });
@@ -288,6 +327,41 @@ export function bakeSkinnedArchetype(
     b.quaternion.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(x, y, z, 'XYZ')));
   };
 
+  // Turns a limb so that it points somewhere in the body's own space: X ahead, Y up, Z to the right
+  const pA = new THREE.Vector3();
+  const pB = new THREE.Vector3();
+  const want = new THREE.Vector3();
+  const qW = new THREE.Quaternion();
+  const qP = new THREE.Quaternion();
+  const aim = (bone: string, child: string, x: number, y: number, z: number) => {
+    const b = boneByName.get(bone);
+    const e = boneByName.get(child);
+    if (!b || !e) return;
+    e.updateWorldMatrix(true, false);
+    pA.setFromMatrixPosition(b.matrixWorld);
+    pB.setFromMatrixPosition(e.matrixWorld).sub(pA).normalize();
+    b.getWorldQuaternion(qW).premultiply(new THREE.Quaternion().setFromUnitVectors(pB, want.set(x, y, z).normalize()));
+    b.quaternion.copy(b.parent!.getWorldQuaternion(qP).invert().multiply(qW));
+  };
+  const arm = (s: 'L' | 'R', u: [number, number, number], l: [number, number, number]) => {
+    aim(`UpperArm${s}`, `LowerArm${s}`, ...u);
+    aim(`LowerArm${s}`, `Hand${s}`, ...l);
+  };
+  const leg = (s: 'L' | 'R', u: [number, number, number], l: [number, number, number]) => {
+    aim(`UpperLeg${s}`, `LowerLeg${s}`, ...u);
+    aim(`LowerLeg${s}`, `Foot${s}`, ...l);
+  };
+  const reach = (a: string, b: string) => {
+    const p = new THREE.Vector3();
+    const q = new THREE.Vector3();
+    boneByName.get(a)?.getWorldPosition(p);
+    boneByName.get(b)?.getWorldPosition(q);
+    return p.distanceTo(q);
+  };
+  holder.updateMatrixWorld(true);
+  const thigh = reach('UpperLegL', 'LowerLegL');
+  const shin = reach('LowerLegL', 'FootL');
+
   const loopT = (count: number) => (f: number, dur: number) => (f / count) * dur;
   bakeClip('idle', idle, 24, loopT(24));
   bakeClip('walk', walk, Math.max(12, Math.round((walk?.duration ?? 1) * FRAME_RATE)), loopT(Math.max(12, Math.round((walk?.duration ?? 1) * FRAME_RATE))));
@@ -303,6 +377,67 @@ export function bakeSkinnedArchetype(
     rot('LowerArmR', 0, 0, -0.9 + s * 0.4);
     rot('Head', 0.35 * s, 0, 0.25);
   });
+  const wave = (f: number, n: number, k = 1) => Math.sin((f / n) * Math.PI * 2 * k);
+  // Two people who know each other: one hand always explains something
+  bakeClip('talk', idle, 24, loopT(24), (f) => {
+    arm('R', [0.35, -0.85, 0.3], [0.8, 0.25 + wave(f, 24, 2) * 0.35, -0.15 + wave(f, 24) * 0.45]);
+    arm('L', [0.1, -0.95, -0.22], [0.75, -0.25 + wave(f, 24) * 0.12, 0.3]);
+    rot('Head', 0, wave(f, 24) * 0.14, wave(f, 24, 3) * 0.05);
+  });
+  // Lost in the phone
+  bakeClip('phone', idle, 24, loopT(24), (f) => {
+    arm('R', [0.3, -0.92, 0.12], [0.86, 0.36 + wave(f, 24) * 0.03, -0.28]);
+    arm('L', [0.02, -1, -0.16], [0.18, -0.95, 0.02]);
+    aim('Neck', 'Head', 0.55, 0.85, 0.06);
+  });
+  // Has to have this on video
+  bakeClip('film', idle, 24, loopT(24), (f) => {
+    arm('R', [0.62, -0.3, 0.3], [0.8, 0.6 + wave(f, 24) * 0.05, -0.3 + wave(f, 24, 3) * 0.03]);
+    arm('L', [0.3, -0.75, -0.35], [0.75, 0.5, 0.42]);
+  });
+  // Rooted to the spot, hands up as if they could stop a car
+  bakeClip('shock', idle, 16, loopT(16), (f) => {
+    const t = wave(f, 16, 4) * 0.05;
+    aim('Hips', 'Neck', -0.2, 1, t * 0.3);
+    arm('R', [0.7, -0.12, 0.4], [0.62, 0.8 + t, -0.1]);
+    arm('L', [0.7, -0.2, -0.42], [0.6, 0.78 - t, 0.12]);
+    leg('R', [0.3, -1, 0.14], [-0.28, -1, 0]);
+    leg('L', [-0.1, -1, -0.16], [-0.42, -1, 0]);
+    aim('Neck', 'Head', -0.05, 1, 0);
+  });
+  // Down on the heels, arms over the head
+  bakeClip('cower', idle, 16, loopT(16), (f) => {
+    const t = wave(f, 16, 5) * 0.045;
+    raw.position.y = -((thigh + shin) - thigh * 0.12 - shin * 0.86);
+    aim('Hips', 'Neck', 0.75, 0.75, t);
+    leg('R', [0.97, -0.12, 0.3], [-0.5, -0.86, 0]);
+    leg('L', [0.97, -0.12, -0.3], [-0.5, -0.86, 0]);
+    aim('Neck', 'Head', 0.95, 0.12, 0);
+    arm('R', [0.72, 0.42 + t, 0.5], [-0.2, 0.62, -0.75]);
+    arm('L', [0.72, 0.36 - t, -0.5], [-0.2, 0.66, 0.75]);
+  });
+  raw.position.y = 0;
+  // Throws itself out of the way: off the ground, flat, and down on its hands. The clip runs once
+  bakeClip('dive', run, 18, (_f, dur) => dur * 0.3, (f) => {
+    const t = f / 17;
+    const flat = THREE.MathUtils.smoothstep(t, 0, 0.45);
+    arm('R', [0.35 + flat * 0.1, 0.9 * flat - 0.3 * (1 - flat), 0.3], [0.5, 0.9 * flat, 0.1]);
+    arm('L', [0.4 + flat * 0.1, 0.9 * flat - 0.3 * (1 - flat), -0.34], [0.55, 0.85 * flat, -0.1]);
+    leg('R', [0.35 * (1 - flat) - 0.12, -1, 0.1], [-0.55, -0.8, 0.05]);
+    leg('L', [-0.35, -1, -0.12], [-0.3, -1, -0.05]);
+    aim('Neck', 'Head', -0.3 * flat, 1, 0);
+    const tilt = 0.25 + flat * 1.22;
+    const hip = thigh + shin;
+    raw.rotation.set(0, 0, 0);
+    raw.rotation.order = 'ZYX';
+    raw.rotation.z = -tilt;
+    raw.rotation.y = Math.PI / 2;
+    // The hips fly a low arc and end a hand above the road
+    const high = hip * (Math.cos(tilt) * 0.9 + 0.55 * Math.sin(Math.PI * Math.min(1, t * 1.35))) + 0.8 * flat;
+    raw.position.set(-Math.sin(tilt) * hip, high - Math.cos(tilt) * hip, 0);
+  });
+  raw.position.set(0, 0, 0);
+  raw.rotation.set(0, Math.PI / 2, 0, 'XYZ');
   // Ragdoll in the air: limbs whipping around.
   bakeClip('flail', run, 16, (f, dur) => ((f * 0.37) % 1) * dur, (f) => {
     const a = Math.sin(f * 1.7);
@@ -390,11 +525,11 @@ export function bakeSkinnedArchetype(
   geometry.setIndex(indices);
   geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 5, 0), 12);
 
-  return { key, gender, geometry, animTex, clips: out as Record<CrowdClipName, CrowdClip> };
+  return { key, gender, geometry, animTex, unit: meshScale, clips: out as Record<CrowdClipName, CrowdClip> };
 }
 
 /** Standard PBR material with GPU bone-texture skinning, limb severing and blood soaking. */
-export function createCrowdMaterial(animTex: THREE.Texture): THREE.MeshStandardMaterial {
+export function createCrowdMaterial(animTex: THREE.Texture, unit = 1): THREE.MeshStandardMaterial {
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
     roughness: 0.74,
@@ -403,6 +538,7 @@ export function createCrowdMaterial(animTex: THREE.Texture): THREE.MeshStandardM
   });
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uAnimTex = { value: animTex };
+    shader.uniforms.uUnit = { value: unit };
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -451,11 +587,27 @@ vBlood = aCrowd.z;`
         '#include <common>',
         `#include <common>
 varying vec3 vCPos;
-varying float vBlood;`
+varying float vBlood;
+uniform float uUnit;
+float cHash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float cNoise(vec3 x) {
+  vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(cHash(i), cHash(i + vec3(1,0,0)), f.x), mix(cHash(i + vec3(0,1,0)), cHash(i + vec3(1,1,0)), f.x), f.y),
+    mix(mix(cHash(i + vec3(0,0,1)), cHash(i + vec3(1,0,1)), f.x), mix(cHash(i + vec3(0,1,1)), cHash(i + vec3(1,1,1)), f.x), f.y), f.z);
+}`
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
+vec3 cq = vCPos * uUnit;
+float cFold = cNoise(cq * vec3(1.7, 0.8, 1.7) + 3.0) * 0.62 + cNoise(cq * vec3(4.6, 2.4, 4.6)) * 0.38;
+float cNear = clamp(1.6 - fwidth(cq.y) * 9.0, 0.0, 1.0);
+// Skin stays smooth: a face with folds and stains reads as noise from the driver's seat
+float cWarm = (diffuseColor.r - diffuseColor.b) / max(diffuseColor.r, 0.01);
+float cBare = smoothstep(0.2, 0.36, diffuseColor.r) * smoothstep(0.25, 0.45, cWarm) * (1.0 - smoothstep(0.86, 0.95, cWarm));
+// Worn cloth: weave, faded and dirty patches, street mud up to the knees
+diffuseColor.rgb *= mix((0.74 + cFold * 0.46) * mix(1.0, 0.86 + 0.28 * cNoise(cq * 34.0), cNear), 0.86 + cFold * 0.16, cBare);
+diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.030, 0.024, 0.018), smoothstep(2.9, 0.1, cq.y) * (0.28 + 0.5 * cNoise(cq * 2.1 + 8.0)));
 float cbn = fract(sin(dot(floor(vCPos * 0.9), vec3(12.9898, 78.233, 37.719))) * 43758.5453);
 float cbn2 = fract(sin(dot(floor(vCPos * 2.7), vec3(39.346, 11.135, 83.155))) * 24634.6345);
 float crowdBlood = clamp(smoothstep(1.0 - vBlood, 1.15 - vBlood, cbn * 0.7 + cbn2 * 0.3), 0.0, 1.0);
@@ -464,9 +616,22 @@ diffuseColor.rgb = mix(diffuseColor.rgb, mix(vec3(0.09, 0.003, 0.004), vec3(0.24
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-roughnessFactor = mix(roughnessFactor, 0.32, crowdBlood);`
-      );
+roughnessFactor = mix(roughnessFactor + (cFold - 0.5) * 0.3, 0.32, crowdBlood);`
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+{
+  // Folds in the clothes
+  float h = cFold * 0.34 * cNear * (1.0 - 0.9 * cBare);
+  vec3 sx = dFdx(-vViewPosition), sy = dFdy(-vViewPosition);
+  vec3 r1 = cross(sy, normal), r2 = cross(normal, sx);
+  float det = dot(sx, r1);
+  normal = normalize(abs(det) * normal - sign(det) * (dFdx(h) * r1 + dFdy(h) * r2));
+}`
+      )
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += max(vColor.rgb - 1.0, 0.0) * 1.3;');
   };
-  mat.customProgramCacheKey = () => 'skinned-crowd-v1';
+  mat.customProgramCacheKey = () => 'skinned-crowd-v3';
   return mat;
 }

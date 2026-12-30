@@ -3,7 +3,8 @@
 import type { FaceKind } from '../face/faceAnim';
 import { num, T } from '../i18n';
 import type { DailyMod } from './challenge';
-import { buildHelicopter, buildPowerCrate, HeliRig, POWER_KINDS, POWER_SECONDS, powerColor, PowerKind, powerName } from './extras';
+import { buildCheckpointGate, buildCoinMesh, buildMedkitMesh, buildPowerCrate, buildRampMesh, CheckpointRig } from './streetItems';
+import { buildHelicopter, HeliRig, POWER_KINDS, POWER_SECONDS, powerColor, PowerKind, powerName } from './extras';
 import { ComboMeter, drivePoints, freshStats, nearMissPoints, RageMeter, RunStats, selfWreckPoints, stepBust } from './rules';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -20,30 +21,30 @@ import { setGroundDetail, setGroundWater, tickGroundWater } from './wetGround';
 import { awningMesh, bannerMesh, flagMesh, stepCloth, washingMesh } from './cloth';
 import { setCityMirror } from './cityMirror';
 import { ClearView } from './clearView';
-import { CameraShake, ease, PadInput, Spring, sway, thump } from './driveFeel';
-import { CarState, createCarState, stepCar, UNITS_PER_M } from './carPhysics';
+import { CameraShake, ease, PadInput, Spring, sway, hum, thump, turnWheel } from './driveFeel';
+import { CarState, createCarState, PLAIN, stepCar, UNITS_PER_M } from './carPhysics';
 import { InstancedCrowd } from './crowd';
+import type { CrowdClipName } from './skinnedCrowd';
 import { DriverLineCategory, pickDriverLine } from './driverLines';
 import type { DriverId } from './drivers';
 import {
   buildBarrelMesh,
   buildBuildingMesh,
-  buildCheckpointGate,
-  buildCoinMesh,
+  trimMat,
+  isTrim,
+  trimBatch,
   buildDistrictGroundBlock,
   buildFountainMesh,
   buildHydrantMesh,
-  buildMedkitMesh,
-  buildRampMesh,
   buildRubbleMesh,
   roomShard,
   roomShardsForWarmup,
   shardGeometry,
   buildSmashPropMesh,
-  buildStreetLampMesh,
+  buildFallenLamp,
+  buildStreetLamps,
   buildTrafficLightRig,
   buildTreeMesh,
-  CheckpointRig,
   setWetness,
   signalMats,
   TrafficLightRig,
@@ -62,13 +63,19 @@ import {
   QualityPreset,
   ViolenceLevel,
 } from './settings';
+import { Cabin } from './cabin';
+import { dent, mend } from './dents';
+import { Flyers } from './flyers';
+import { Litter } from './litter';
 import { music } from './music';
+import { FrameGuard } from '../trouble';
 import { arcadeSound } from './sound';
 import { getHeadlightTexture, setFacadeBaseImages, setMaxAnisotropy, SKY_HAZE, SkyKind } from './textures';
 import { buildPlayerCar, buildPoliceCar, buildTrafficCar, CarRig, sirenMats, VehicleKind, vehicleRadius } from './vehicles';
 import {
   BLOCK_SIZE,
   BuildingRect,
+  cellHash,
   CityCell,
   DISTRICT_LABELS,
   generateCityCell,
@@ -391,6 +398,10 @@ interface ActiveLiving {
   corpseAge?: number;
   severed?: Set<string>;
   crushCd?: number;
+  /** What kind of person this is, 0..1: some freeze, some film, some run with their arms up. */
+  mood: number;
+  pose?: CrowdClipName;
+  poseT: number;
   lieZ?: number;
   /** Seconds left of dragging its broken body across the asphalt (survived a slow hit). */
   crawl?: number;
@@ -438,6 +449,8 @@ interface CellRuntime {
   buildingMeshes: Map<string, THREE.Group>;
   /** All intact buildings of the block merged per material (a handful of draw calls per block). */
   bldBatch: THREE.Group | null;
+  /** The street stands, these houses are still to be put up. */
+  houses?: BuildingRect[];
   treeMeshes: Map<string, THREE.Group>;
   lampMeshes: Map<string, THREE.Group>;
   coinMeshes: Map<string, THREE.Mesh>;
@@ -480,6 +493,8 @@ interface Collapse {
 interface AtmosDef {
   sky: SkyKind;
   night: number;
+  /** Street lamps: how bright they burn, how much of their light hangs in the air. */
+  lamps: [number, number];
   fog: number;
   fogNear: number;
   fogFar: number;
@@ -509,25 +524,25 @@ interface AtmosDef {
 const hazeOf = (k: SkyKind) => parseInt(SKY_HAZE[k].slice(1), 16);
 const ATMOS: Record<Atmosphere, AtmosDef> = {
   sunset: {
-    sky: 'sunset', night: 0.6, fog: hazeOf('sunset'), fogNear: 420, fogFar: 1480,
+    sky: 'sunset', night: 0.6, lamps: [0.3, 0.02], fog: hazeOf('sunset'), fogNear: 420, fogFar: 1480,
     hemiSky: 0xd59a9c, hemiGround: 0x5a3c3a, hemi: 1.25, sun: 0xffb27a, sunI: 4.2, sunDir: [-0.72, 0.42, 0.56],
     env: 0.2, exposure: 1.12, bloom: 0.26, bloomThreshold: 1.15, wet: 0.14, rain: 0, headlight: 0.6,
     water: [0x84443a, 0x55241e], shaft: 0.5, mist: [0xb06a5a, 0.0007, 24, 0.24], grade: { shade: [0.93, 0.98, 1.1], light: [1.05, 1.0, 0.93], contrast: 1.07, sat: 1.05 },
   },
   neon: {
-    sky: 'night', night: 1, fog: hazeOf('night'), fogNear: 380, fogFar: 1360,
-    hemiSky: 0x7f86d8, hemiGround: 0x2a2140, hemi: 0.85, sun: 0x9fb0ff, sunI: 1.05, sunDir: [0.45, 0.8, -0.38],
-    env: 0.11, exposure: 1.18, bloom: 0.7, bloomThreshold: 0.92, wet: 0.86, rain: 0, headlight: 1,
-    water: [0x2b1c49, 0x351a63], shaft: 0, mist: [0x3a3270, 0.0009, 22, 0.34], grade: { shade: [0.94, 0.95, 1.12], light: [1.03, 0.98, 1.02], contrast: 1.08, sat: 1.08 },
+    sky: 'night', night: 1, lamps: [1, 0.05], fog: hazeOf('night'), fogNear: 300, fogFar: 1360,
+    hemiSky: 0x7c8fae, hemiGround: 0x2c2524, hemi: 0.62, sun: 0x9db4d6, sunI: 0.5, sunDir: [0.45, 0.8, -0.38],
+    env: 0.09, exposure: 1.2, bloom: 0.6, bloomThreshold: 0.95, wet: 0.86, rain: 0, headlight: 1,
+    water: [0x55423c, 0x262b38], shaft: 0, mist: [0x2e2a30, 0.0009, 22, 0.34], grade: { shade: [0.92, 1.01, 1.07], light: [1.04, 1.0, 0.95], contrast: 1.1, sat: 1.0 },
   },
   rain: {
-    sky: 'rain', night: 0.9, fog: hazeOf('rain'), fogNear: 300, fogFar: 1220,
+    sky: 'rain', night: 0.9, lamps: [0.85, 0.09], fog: hazeOf('rain'), fogNear: 300, fogFar: 1220,
     hemiSky: 0x9db2cc, hemiGround: 0x38424e, hemi: 0.98, sun: 0xb4c6e0, sunI: 1.1, sunDir: [0.3, 0.85, 0.42],
     env: 0.17, exposure: 1.12, bloom: 0.7, bloomThreshold: 0.9, wet: 1, rain: 1, headlight: 0.9,
     water: [0x3f4e60, 0x2a3746], shaft: 0, mist: [0x55687c, 0.0012, 24, 0.42], grade: { shade: [0.92, 1.0, 1.08], light: [1.0, 1.01, 0.98], contrast: 1.08, sat: 0.94 },
   },
   fog: {
-    sky: 'fog', night: 0.7, fog: hazeOf('fog'), fogNear: 70, fogFar: 780,
+    sky: 'fog', night: 0.7, lamps: [0.6, 0.2], fog: hazeOf('fog'), fogNear: 70, fogFar: 780,
     hemiSky: 0xc9cfca, hemiGround: 0x5c5f5a, hemi: 1.22, sun: 0xd8dcd2, sunI: 1.1, sunDir: [0.2, 0.9, 0.3],
     env: 0.22, exposure: 1.02, bloom: 0.6, bloomThreshold: 0.95, wet: 0.45, rain: 0, headlight: 0.9,
     water: [0x949a96, 0x868b87], shaft: 0.14, mist: [0x9ea39a, 0.0011, 20, 0.4], grade: { shade: [0.95, 1.01, 1.02], light: [1.02, 1.01, 0.96], contrast: 1.05, sat: 0.9 },
@@ -761,6 +776,10 @@ export class StackDriftEngine {
 
   // World groups
   private worldGroup = new THREE.Group();
+  private readonly lamps = buildStreetLamps();
+  private readonly litter = new Litter();
+  private readonly flyers = new Flyers();
+  private steamClock = 0;
   private entityGroup = new THREE.Group();
   private crowd = new InstancedCrowd();
   private fx = new FxSystem();
@@ -792,6 +811,11 @@ export class StackDriftEngine {
   private braking = false;
   private wheelSpin = 0;
   // The body leans, dives and squats on springs: it overshoots and settles like a real car
+  private mist = new THREE.Color();
+  private pops = 0;
+  private popIn = 0;
+  private lastGas = 0;
+  private wasShift = false;
   private bodyRoll = new Spring(1.75, 0.42);
   private bodyPitch = new Spring(1.95, 0.44);
   private camRoll = new Spring(1.3, 0.8);
@@ -828,7 +852,6 @@ export class StackDriftEngine {
   private lastSeenY = 0;
   private seenAgo = 99;
   private maxStarsRun = 0;
-  private steerBase = new THREE.Euler();
 
   // Live cross-device Web Auto-FPS Optimizer
   private fpsEma = 60;
@@ -904,6 +927,9 @@ export class StackDriftEngine {
   private streamInit = false;
   private collectedIds = new Set<string>();
   private livingCells = new Set<string>();
+  /** The place around which every street is finished: until the car leaves it there is nothing to do. */
+  private streamDone = '';
+  private streamAt = 0;
   private police: ActivePolice[] = [];
   private traffic: ActiveTrafficCar[] = [];
   private carParts: FlyingCarPart[] = [];
@@ -999,7 +1025,7 @@ export class StackDriftEngine {
     this.cpLight = new THREE.PointLight(0xdc2626, 0, 220, 1.4);
     this.scene.add(this.hemi, this.sun, this.sun.target, this.headlight, this.headlight.target, this.copRed, this.copBlue, this.flashLight, this.cpLight);
 
-    this.scene.add(this.worldGroup, this.entityGroup, this.crowd.group, this.fx.group, this.gore.group);
+    this.scene.add(this.worldGroup, this.lamps.group, this.litter.mesh, this.flyers.mesh, this.entityGroup, this.crowd.group, this.fx.group, this.gore.group);
 
     this.buildComposer();
     this.applyQuality();
@@ -1043,13 +1069,18 @@ export class StackDriftEngine {
     for (const [kind] of TRAFFIC_KINDS) extras.add(buildTrafficCar(kind, TRAFFIC_COLORS[0]).root);
     extras.add(this.view.glazed(buildPoliceCar('swat')), this.view.glazed(buildPoliceCar('police')), this.view.glazed(buildTrafficCar('taxi', TRAFFIC_COLORS[0])));
     for (const kind of POWER_KINDS) extras.add(buildPowerCrate(kind));
-    extras.add(buildHelicopter().root);
+    const heli = buildHelicopter();
+    extras.add(heli.root, heli.beam, heli.pool);
     // Torn limbs and the drops on the lens: without these the very first hit froze for half a second
     extras.add(realisticAssets.prepareGore(), createBloodGlobuleMesh());
     // The rooms a house falls into
     extras.add(roomShardsForWarmup());
     // Cloth hangs still and settled before the first house with an awning comes up
-    extras.add(awningMesh(40, '#a3262b'), flagMesh('#a3262b'), bannerMesh(0), washingMesh());
+    for (const c of [awningMesh(40, '#6e2024'), flagMesh('#a3262b'), bannerMesh(0), washingMesh()]) {
+      const drawn = new THREE.InstancedMesh(c.geometry, c.material, 1);
+      drawn.setMatrixAt(0, c.matrix);
+      extras.add(drawn);
+    }
     extras.position.set(x + 60, h, y);
     this.scene.add(extras);
     this.fx.explosion(x + 40, y, h + 4, true);
@@ -1068,6 +1099,9 @@ export class StackDriftEngine {
         culled.push(o);
       }
     });
+    // The inside of the car is drawn once too, or the first look through the windscreen stutters
+    const inside = (this.playerRig?.showInCockpit ?? []).filter((o) => !o.visible);
+    for (const o of inside) o.visible = true;
     // Same target as a real frame: a program made for the screen would be compiled a second time in the run
     const composed = this.settings.bloom;
     if (composed) this.renderer.setRenderTarget(this.composer.renderTarget2);
@@ -1078,6 +1112,7 @@ export class StackDriftEngine {
       this.composer.render(0.016);
     }
     for (const o of culled) o.frustumCulled = true;
+    for (const o of inside) o.visible = false;
     this.scene.remove(extras);
     for (const cp of this.carParts) this.entityGroup.remove(cp.mesh);
     this.carParts = [];
@@ -1262,6 +1297,7 @@ export class StackDriftEngine {
     const a = ATMOS[this.settings.atmosphere];
     const p = this.profile;
     setNightFactor(a.night);
+    this.lamps.setLook(a.lamps[0], this.settings.qualityPreset === 'low' ? 0 : a.lamps[1], this.settings.qualityPreset !== 'low');
     setWetness(a.wet);
     setGroundWater(a.wet, a.rain, new THREE.Color(a.water[0]), new THREE.Color(a.water[1]));
     void this.loadSky();
@@ -1275,7 +1311,8 @@ export class StackDriftEngine {
     this.hemi.color.setHex(a.hemiSky);
     this.hemi.groundColor.setHex(a.hemiGround);
     // Without the composer there is no grading pass to lift the shaded sides
-    this.hemi.userData.base = a.hemi * (hasEnv ? 1 : 1.9) * (this.settings.bloom ? 1 : 1.4);
+    // (at night less of it, or the street lamps have nothing left to do)
+    this.hemi.userData.base = a.hemi * (hasEnv ? 1 : 1.9 - 0.45 * a.night) * (this.settings.bloom ? 1 : 1.4 - 0.15 * a.night);
     this.hemi.intensity = this.hemi.userData.base;
     this.sun.color.setHex(a.sun);
     this.sun.intensity = a.sunI;
@@ -1349,6 +1386,7 @@ export class StackDriftEngine {
     const cockpit = this.settings.cameraMode === 'cockpit';
     for (const o of rig.hideInCockpit) o.visible = !cockpit;
     for (const o of rig.showInCockpit) o.visible = cockpit;
+    rig.fromInside?.(cockpit);
     // Volumetric beam cones read as fog from inside the cabin; the real spotlight still lights the road.
     rig.headlights.visible = !cockpit;
     // 0.5 still clears the cabin; a larger near plane keeps depth precision on 16-bit mobile depth buffers.
@@ -1368,6 +1406,7 @@ export class StackDriftEngine {
   public setCar(spec: CarSpec) {
     const prevRatio = this.maxHp > 0 ? this.hp / this.maxHp : 1;
     this.selectedCar = spec;
+    arcadeSound.setEngine(...spec.motor);
     this.maxHp = spec.maxHp;
     this.hp = this.phase === 'playing' ? Math.max(1, Math.round(spec.maxHp * prevRatio)) : spec.maxHp;
     if (this.worldReady) this.rebuildPlayerCar();
@@ -1405,30 +1444,19 @@ export class StackDriftEngine {
     return Math.max(-0.85, Math.min(0.85, (dx * rightX + dy * rightY) / d));
   }
 
-  private shadowProxyGeos: THREE.BoxGeometry[] | null = null;
+  private cabin: Cabin | null = null;
 
   private rebuildPlayerCar() {
     if (this.playerRig) this.entityGroup.remove(this.playerRig.root);
     const rig = buildPlayerCar(this.selectedCar);
     setShadows(rig.root, true, false);
-    if (rig.realInterior) {
-      // Models with a full interior are heavy: cast the shadow from a low-poly body proxy instead
-      rig.body.traverse((o) => {
-        if ((o as THREE.Mesh).isMesh) o.castShadow = false;
-      });
-      const proxy = new THREE.Group();
-      const mat = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
-      for (const g of (this.shadowProxyGeos ??= [new THREE.BoxGeometry(26, 3.6, 11.2).translate(0, 2.4, 0), new THREE.BoxGeometry(11, 2.6, 8.6).translate(-1.5, 5.4, 0)])) {
-        const m = new THREE.Mesh(g, mat);
-        m.castShadow = true;
-        m.receiveShadow = false;
-        m.renderOrder = -1;
-        proxy.add(m);
-      }
-      rig.body.add(proxy);
+    if ((this.cabin ??= Cabin.create())) {
+      this.cabin.fit(rig.eye, rig.width, this.selectedCar.style === 'buggy', rig.glass);
+      rig.body.add(this.cabin.root);
+      rig.showInCockpit.push(this.cabin.root);
+      rig.realInterior = true;
     }
     this.playerRig = rig;
-    if (rig.steeringWheel) this.steerBase.copy(rig.steeringWheel.rotation);
     this.syncCockpitMeshVisibility();
     this.entityGroup.add(rig.root);
     this.syncPlayerMesh(0);
@@ -1456,6 +1484,7 @@ export class StackDriftEngine {
     }
     this.cells.clear();
     this.cellCache.clear();
+    this.lamps.clear();
     this.streamInit = false;
     this.livingCells.clear();
     for (const p of this.police) this.entityGroup.remove(p.rig.root);
@@ -1495,6 +1524,7 @@ export class StackDriftEngine {
   public startRun(spec: CarSpec, opts: RunOptions = {}) {
     arcadeSound.unlock();
     this.selectedCar = spec;
+    arcadeSound.setEngine(...spec.motor);
     this.phase = 'playing';
     this.paused = false;
 
@@ -1508,6 +1538,7 @@ export class StackDriftEngine {
     this.nitroBurst = 0;
     this.input = { ...EMPTY_INPUT };
     this.shake.stop();
+    mend(this.playerRig);
     this.heat = 0;
     this.crimeQuiet = 0;
     this.evade = 0;
@@ -1590,6 +1621,7 @@ export class StackDriftEngine {
     this.pvz = 0;
     this.pGround = groundHeightAt(this.px, this.py);
     this.hp = this.maxHp;
+    mend(this.playerRig);
     this.nitroActive = false;
     this.splatterAlpha = 0;
     this.screenSplatters = [];
@@ -1613,7 +1645,11 @@ export class StackDriftEngine {
 
   public startLoop() {
     this.lastTime = performance.now();
+    const guard = new FrameGuard();
     const tick = (now: number) => {
+      if (guard.run(() => frame(now))) this.rafId = requestAnimationFrame(tick);
+    };
+    const frame = (now: number) => {
       const rawDt = Math.max(0.001, (now - this.lastTime) / 1000);
       let dt = Math.min(0.05, rawDt);
       if (this.slowT > 0 && !this.paused) {
@@ -1649,6 +1685,11 @@ export class StackDriftEngine {
       this.pad.buttons(this.phase === 'playing');
       this.update(dt);
       tickGroundWater(dt);
+      if (this.cabin && this.settings.cameraMode === 'cockpit' && this.playerRig?.realInterior) {
+        // Slow machines keep a dark mirror: it draws the street a second time
+        if (this.settings.qualityPreset === 'low' || this.dynScale < 0.9) this.cabin.darkMirror();
+        else if (!this.paused) this.cabin.drawMirror(this.renderer, this.scene, this.playerRig.root, this.px, this.pz + getTerrainHeight(this.px, this.py) + 9.5, this.py, this.pAngle);
+      }
       if (!this.paused) stepCloth(dt, this.settings.atmosphere === 'rain' ? 15 : this.settings.atmosphere === 'fog' ? 4 : 8, Math.min(1, Math.max(0, Math.hypot(this.pvx, this.pvy) - 90) / 420), this.settings.qualityPreset === 'low');
       if (this.settings.bloom) {
         this.aimSpeedBlur(rawDt);
@@ -1660,7 +1701,6 @@ export class StackDriftEngine {
       }
       // The drawing buffer is only valid until the end of this task: recorder and highlight copy it here
       this.onFrame?.(this.renderer.domElement);
-      this.rafId = requestAnimationFrame(tick);
     };
     this.rafId = requestAnimationFrame(tick);
   }
@@ -1970,7 +2010,7 @@ export class StackDriftEngine {
 
       if (collide && dist < 80) this.checkNearMiss(car, car.kind);
       if (collide && this.pz < 6 && dist < 60) {
-        const hit = this.collidePlayerWithVehicle(car, car.kind, car.spin);
+        const hit = this.collidePlayerWithVehicle(car, car.kind, car.spin, car.rig);
         if (hit) car.touchedAt = this.elapsed;
         if (hit && hit.closing > 8) {
           // The AI driver loses it for a moment instead of bulldozing through the player.
@@ -2044,6 +2084,19 @@ export class StackDriftEngine {
     }
     const pcx = this.streamCx;
     const pcy = this.streamCy;
+    if (!immediate && this.streamDone === `${pcx},${pcy}` && this.cells.size === 49) return;
+    // New streets come up more than two blocks away, so they can be put up over several frames: seven at once were a jerk
+    // at every crossing. One piece of work per frame, and more only while a fifth of the frame is not used up.
+    const began = performance.now();
+    const budget = THREE.MathUtils.clamp((began - this.streamAt) * 0.2, 3, 12);
+    this.streamAt = began;
+    let jobs = 0;
+    let done = true;
+    const room = () => {
+      if (!immediate && jobs > 0 && performance.now() - began > budget) return (done = false);
+      jobs++;
+      return true;
+    };
     const fullR = 2; // 5x5 = 25 full-detail city blocks around the player
     const horizonR = 3; // 7x7 = 49 continuous blocks (roads + skyline buildings reach 1,890+ units past fogFar!)
 
@@ -2056,7 +2109,6 @@ export class StackDriftEngine {
     // Mount closest cells first so immediate streets & horizon always populate instantaneously
     orderedOffsets.sort((a, b) => a[0] * a[0] + a[1] * a[1] - (b[0] * b[0] + b[1] * b[1]));
 
-    let upgradeBudget = immediate ? 99 : 3;
     for (const [dx, dy] of orderedOffsets) {
       const cx = pcx + dx;
       const cy = pcy + dy;
@@ -2074,24 +2126,25 @@ export class StackDriftEngine {
           rt.group.visible = true;
           this.cells.set(key, rt);
         } else {
-          // Mount lightweight horizon shell (road + buildings + ramps) immediately; full detail if within budget!
-          const buildFullNow = wantFull && upgradeBudget > 0;
-          if (buildFullNow) upgradeBudget--;
-          rt = this.mountCell(cx, cy, key, buildFullNow);
+          if (!room() && !wantFull) continue;
+          rt = this.mountCell(cx, cy, key, immediate && wantFull, immediate || wantFull);
           this.cellCache.set(key, rt);
         }
       }
       rt.lastUsedFrame = this.frameNo;
-      if (wantFull && rt.detailLevel !== 'full' && upgradeBudget > 0) {
-        this.upgradeCellToFull(rt);
-        upgradeBudget--;
+      if (rt.houses) {
+        // A street that has come close is finished whatever it costs
+        while (rt.houses.length && (wantFull || room())) this.buildHouse(rt, rt.houses.pop()!);
+        if (!rt.houses.length && (wantFull || room())) this.rebuildBuildingBatch(rt);
       }
+      if (wantFull && rt.detailLevel !== 'full' && room()) this.upgradeCellToFull(rt);
     }
 
     // Move out-of-range cells to warm LRU cache (hidden, NOT immediately destroyed -> zero boundary GC freeze!)
     for (const [key, rt] of this.cells.entries()) {
       if (!needed.has(key)) {
         rt.group.visible = false;
+        rt.lastUsedFrame = this.frameNo;
         this.cells.delete(key);
         this.collapses = this.collapses.filter((c) => c.rt !== rt);
       }
@@ -2106,6 +2159,7 @@ export class StackDriftEngine {
         this.worldGroup.remove(evictRt.group);
         disposeUncached(evictRt.group);
         this.cellCache.delete(evictKey);
+        this.lamps.remove(evictKey);
       }
     }
 
@@ -2120,27 +2174,22 @@ export class StackDriftEngine {
     for (const key of livingNeeded) {
       if (!this.livingCells.has(key)) {
         const rt = this.cells.get(key);
-        if (rt) this.spawnLivingForCell(rt);
+        if (!rt || !room()) {
+          done = false;
+          continue;
+        }
+        this.spawnLivingForCell(rt);
         this.livingCells.add(key);
       }
     }
+    this.streamDone = done ? `${pcx},${pcy}` : '';
   }
 
-  private mountCell(cx: number, cy: number, key: string, full: boolean): CellRuntime {
+  private mountCell(cx: number, cy: number, key: string, full: boolean, houses: boolean): CellRuntime {
     const cell = generateCityCell(cx, cy);
     const group = new StaticCellGroup();
     group.add(buildDistrictGroundBlock(cell.district, cx, cy));
 
-    const buildingMeshes = new Map<string, THREE.Group>();
-    for (const b of cell.buildings) {
-      if (this.collectedIds.has(b.id)) {
-        b.destroyed = true;
-        group.add(buildRubbleMesh(b));
-        continue;
-      }
-      const m = buildBuildingMesh(b);
-      buildingMeshes.set(b.id, m);
-    }
     const rampMeshes = cell.ramps.map((r) => buildRampMesh(r.x, r.y, r.angle));
     if (rampMeshes.length) group.add(...rampMeshes);
 
@@ -2157,7 +2206,8 @@ export class StackDriftEngine {
       detailLevel: 'horizon',
       lastUsedFrame: this.frameNo,
       fountainMesh: null,
-      buildingMeshes,
+      buildingMeshes: new Map(),
+      houses: [...cell.buildings],
       bldBatch: null,
       treeMeshes: new Map(),
       lampMeshes: new Map(),
@@ -2170,30 +2220,51 @@ export class StackDriftEngine {
       medkitMeshes: new Map(),
       trafficLights: [],
     };
-    this.rebuildBuildingBatch(rt);
+    if (houses) {
+      while (rt.houses!.length) this.buildHouse(rt, rt.houses!.pop()!);
+      this.rebuildBuildingBatch(rt);
+    }
     if (full) this.upgradeCellToFull(rt);
     this.worldGroup.add(group);
     this.cells.set(key, rt);
+    this.lamps.add(key, cell, this.collectedIds);
     return rt;
+  }
+
+  private buildHouse(rt: CellRuntime, b: BuildingRect) {
+    if (this.collectedIds.has(b.id)) {
+      b.destroyed = true;
+      rt.group.add(buildRubbleMesh(b));
+    } else rt.buildingMeshes.set(b.id, buildBuildingMesh(b));
   }
 
   /** Merges every intact building of a block into one mesh per material; rebuilt when one is demolished. */
   private rebuildBuildingBatch(rt: CellRuntime) {
+    rt.houses = undefined;
     if (rt.bldBatch) {
       rt.group.remove(rt.bldBatch);
       // Cloth is one moving sheet shared by the whole city
-      rt.bldBatch.traverse((o) => !o.userData.cloth && (o as THREE.Mesh).geometry?.dispose());
+      rt.bldBatch.traverse((o) => (o.userData.cloth ? (o as THREE.InstancedMesh).dispose() : (o as THREE.Mesh).geometry?.dispose()));
       rt.bldBatch = null;
     }
     const buckets = new Map<string, { mat: THREE.Material; geos: THREE.BufferGeometry[]; cast: boolean; receive: boolean; order: number }>();
     const loose: THREE.Object3D[] = [];
+    const cloths = new Map<string, THREE.Mesh[]>();
+    const trims: THREE.Mesh[] = [];
     for (const grp of rt.buildingMeshes.values()) {
       grp.updateMatrixWorld(true);
       grp.traverse((o) => {
         const m = o as THREE.Mesh;
         if (!m.isMesh) return;
-        // Cloth moves, so it cannot be baked into the block
-        if (Array.isArray(m.material) || (m as unknown as THREE.InstancedMesh).isInstancedMesh || m.userData.cloth) {
+        // Cloth moves, so it cannot be baked into the block; equal pieces are drawn together
+        if (m.userData.cloth && !Array.isArray(m.material)) {
+          const k = `${m.geometry.uuid}|${m.material.uuid}`;
+          const same = cloths.get(k);
+          if (same) same.push(m);
+          else cloths.set(k, [m]);
+          return;
+        }
+        if (Array.isArray(m.material) || (m as unknown as THREE.InstancedMesh).isInstancedMesh) {
           const c = m.clone();
           c.onBeforeRender = m.onBeforeRender;
           c.matrixAutoUpdate = false;
@@ -2201,14 +2272,19 @@ export class StackDriftEngine {
           loose.push(c);
           return;
         }
+        if (isTrim(m)) {
+          trims.push(m);
+          return;
+        }
         const g = m.geometry;
+        const mat = m.material;
         const sig = Object.keys(g.attributes)
           .sort()
           .map((k) => `${k}${g.attributes[k].itemSize}`)
           .join(',');
-        const key = `${m.material.uuid}|${sig}|${g.index ? 'i' : 'n'}|${m.renderOrder}`;
+        const key = `${mat.uuid}|${sig}|${g.index ? 'i' : 'n'}|${m.renderOrder}`;
         let b = buckets.get(key);
-        if (!b) buckets.set(key, (b = { mat: m.material, geos: [], cast: false, receive: false, order: m.renderOrder }));
+        if (!b) buckets.set(key, (b = { mat, geos: [], cast: false, receive: false, order: m.renderOrder }));
         const cg = g.clone();
         cg.applyMatrix4(m.matrixWorld);
         cg.morphAttributes = {};
@@ -2232,6 +2308,24 @@ export class StackDriftEngine {
       mesh.renderOrder = b.order;
       mesh.matrixAutoUpdate = false;
       batch.add(mesh);
+    }
+    if (trims.length) {
+      const mesh = new THREE.Mesh(trimBatch(trims), trimMat());
+      mesh.geometry.computeBoundingSphere();
+      mesh.castShadow = mesh.receiveShadow = true;
+      mesh.matrixAutoUpdate = false;
+      batch.add(mesh);
+    }
+    for (const same of cloths.values()) {
+      const [m] = same;
+      const all = new THREE.InstancedMesh(m.geometry, m.material as THREE.Material, same.length);
+      same.forEach((c, i) => all.setMatrixAt(i, c.matrixWorld));
+      all.userData.cloth = m.userData.cloth;
+      all.onBeforeRender = m.onBeforeRender;
+      all.castShadow = m.castShadow;
+      all.receiveShadow = m.receiveShadow;
+      all.matrixAutoUpdate = false;
+      batch.add(all);
     }
     for (const l of loose) batch.add(l);
     batch.matrixAutoUpdate = false;
@@ -2265,9 +2359,6 @@ export class StackDriftEngine {
         l.hit = true;
         continue;
       }
-      const m = buildStreetLampMesh(l.x, l.y, l.rot, groundHeightAt(l.x, l.y));
-      midGroup.add(m);
-      rt.lampMeshes.set(l.id, m);
     }
 
     for (const tl of cell.trafficLights) {
@@ -2397,6 +2488,8 @@ export class StackDriftEngine {
         scale: 0.92 + ((h >> 4) % 9) * 0.022,
         tint,
         gender: this.crowd.getGender(archetypeIdx),
+        mood: Math.random(),
+        poseT: 0,
       });
       spawned++;
     }
@@ -3310,6 +3403,7 @@ export class StackDriftEngine {
     this.updateWorldAnimations(dt);
     this.updateCollapses(dt);
     this.updateShards(dt);
+    this.flyers.update(dt);
 
     if (this.phase === 'menu') {
       // Attract mode: cruise the centre line smoothly over the rolling hills while the camera orbits.
@@ -3388,16 +3482,8 @@ export class StackDriftEngine {
       wantNitro ||
       this.nitroBurst > 0;
     {
-      // Keyboard → analogue steering: quick at parking speeds, calmer on the highway,
-      // fast return to centre and fast direction changes for corrections.
       const kmhNow = (Math.hypot(this.pvx, this.pvy) / UNITS_PER_M) * 3.6;
-      const s01 = Math.min(1, kmhNow / 160);
-      let rate: number;
-      if (Math.abs(steerDir) < 0.02) rate = 8;
-      else if (this.steerIn !== 0 && Math.sign(steerDir) !== Math.sign(this.steerIn)) rate = 11;
-      else rate = 8.5 - 4.5 * s01;
-      const ds = steerDir - this.steerIn;
-      this.steerIn += Math.sign(ds) * Math.min(Math.abs(ds), rate * dt);
+      this.steerIn = turnWheel(this.steerIn, steerDir, kmhNow, this.feel.answer, dt);
       const wantT = effectiveThrottle ? 1 : 0;
       this.throttleIn += THREE.MathUtils.clamp(wantT - this.throttleIn, -14 * dt, 10 * dt);
       const wantB = this.input.brake ? 1 : 0;
@@ -3539,11 +3625,19 @@ export class StackDriftEngine {
         last.y = y;
         last.on = true;
       }
-      // Tyre smoke scales with how hard the rubber is sliding; a TC-limited launch only puffs
-      const slideK = Math.min(1, Math.abs(report.lateralMs) / 8 + (report.wheelspin ? 0.45 : 0));
-      if ((drifting || report.wheelspin) && Math.random() < (0.35 + 0.65 * slideK) * dt * 60) {
-        const at = side * (Math.random() < 0.5 ? -1 : 1);
-        this.fx.sprite('smoke', this.px - fx * back + rx * at, this.py - fy * back + ry * at, this.pGround + 1.5, -this.pvx * 0.12 + (Math.random() - 0.5) * 24, -this.pvy * 0.12 + (Math.random() - 0.5) * 24, 6 + Math.random() * 10, 6 + 8 * slideK + Math.random() * 5, 1.2 + 0.4 * slideK, bloody ? 0x6e2a2a : 0xcfd2d8, -3);
+      // Tyre smoke: thick when the rubber really slides, only a puff on a clean launch. Laid along the way, so it is one cloud at any frame rate
+      const slideK = Math.min(1, Math.abs(report.lateralMs) / 9 + (report.wheelspin ? 0.4 : 0)) * (wet < 0.9 ? 0.35 : 1);
+      if (drifting || report.wheelspin) {
+        const night = this.settings.atmosphere === 'neon' ? 0.42 : this.settings.atmosphere === 'rain' ? 0.62 : 0.86;
+        const mist = this.mist.set(bloody ? 0x7a3a3a : 0xc9ccd2).multiplyScalar(night);
+        if (this.scene.fog) mist.lerp(this.scene.fog.color, 0.22);
+        // The tail lamps shine into it
+        if (this.braking) mist.r += 0.16;
+        for (let k = this.fx.n((14 + 62 * slideK) * dt); k > 0; k--) {
+          const at = side * (Math.random() < 0.5 ? -1 : 1) + (Math.random() - 0.5) * 2;
+          const ago = Math.random() * dt;
+          this.fx.sprite('tyre', this.px - fx * back + rx * at - this.pvx * ago, this.py - fy * back + ry * at - this.pvy * ago, this.pGround + 1.2 + Math.random(), this.pvx * 0.16 + (Math.random() - 0.5) * 20, this.pvy * 0.16 + (Math.random() - 0.5) * 20, 5 + Math.random() * 9, 3.6 + 3.4 * slideK + Math.random() * 2.4, 1.1 + slideK * (0.9 + Math.random() * 0.8), mist, -2);
+        }
       }
       if (bloody && speed > 30 && Math.random() < 0.3) {
         this.fx.sprite('blood', this.px - fx * back + rx * side, this.py - fy * back + ry * side, this.pGround + 1, -this.pvx * 0.2, -this.pvy * 0.2, 25, 1.8, 0.5, 0x6a0505, 300);
@@ -3569,6 +3663,9 @@ export class StackDriftEngine {
         this.fx.sprite('nitro', this.px - fx * back + rx * s, this.py - fy * back + ry * s, this.pGround + this.pz + 3, this.pvx * 0.82 - fx * 40 + (Math.random() - 0.5) * 12, this.pvy * 0.82 - fy * 40 + (Math.random() - 0.5) * 12, 2, 2 + Math.random() * 1.3, 0.1, Math.random() > 0.4 ? 0x1f7fd0 : 0x7fb4d8);
       }
     }
+
+    this.backfire(dt, cs, fx, fy, rx, ry);
+    if (!airborne) hum(Math.min(1, Math.abs(report.lateralMs) / 9 + (offRoad < 1 ? 0.25 : 0)) * Math.min(1, report.speedMs / 14), this.settings.haptics);
 
     // Engine damage: smoke below 60 %, fire below 30 %
     this.smokeTimer += dt;
@@ -3702,6 +3799,9 @@ export class StackDriftEngine {
       this.carLod(p.rig, Math.hypot(p.x - camX, p.y - camZ), carCull + 200);
       if (guard) this.view.look(p.rig);
     }
+    this.lamps.update(dt, camX, camZ, guard);
+    this.litter.update(dt, this.cells, this.px, this.py, Math.hypot(this.pvx, this.pvy));
+    this.drainSteam(dt);
     const pcxNow = Math.floor(this.px / BLOCK_SIZE);
     const pcyNow = Math.floor(this.py / BLOCK_SIZE);
     for (const rt of this.cells.values()) {
@@ -3760,10 +3860,11 @@ export class StackDriftEngine {
         const m = rt.medkitMeshes.get(mk.id);
         if (m) {
           m.visible = !this.blocksGarageView(m);
+          const close = Math.hypot(mk.x - camX, mk.y - camZ) < 760;
+          for (const part of m.userData.near as THREE.Object3D[]) part.visible = close;
           const spin = m.getObjectByName('spin');
           if (spin) {
             spin.rotation.y += dt * 2.4;
-            spin.position.y = 1.6 + Math.sin(this.elapsed * 4.5) * 1.6;
           }
         }
       }
@@ -3798,8 +3899,6 @@ export class StackDriftEngine {
     this.view.step(dt);
     if (this.checkpoint) {
       const cp = this.checkpoint;
-      cp.ring.rotation.x += dt * 1.4;
-      cp.ring.scale.setScalar(1 + Math.sin(this.elapsed * 5) * 0.04);
       cp.arrow.rotation.y += dt * 2.2;
       cp.arrow.position.y = 72 + Math.sin(this.elapsed * 3) * 4;
       (cp.beam.material as THREE.MeshBasicMaterial).opacity = 0.24 + Math.sin(this.elapsed * 4) * 0.06;
@@ -3821,6 +3920,31 @@ export class StackDriftEngine {
       }
     }
   }
+
+  /** Warm air from the drains stands over the cold street; a passing car drags it along. */
+  private drainSteam(dt: number) {
+    const night = ATMOS[this.settings.atmosphere].night;
+    if (night < 0.7 || this.settings.qualityPreset === 'low') return;
+    this.steamClock -= dt;
+    if (this.steamClock > 0) return;
+    this.steamClock = 0.16;
+    const cx = Math.round(this.px / BLOCK_SIZE);
+    const cy = Math.round(this.py / BLOCK_SIZE);
+    for (let i = -1; i <= 1; i++)
+      for (let j = -1; j <= 1; j++) {
+        if (cellHash(cx + i, cy + j, 88) < 0.45) continue;
+        const along = cellHash(cx + i, cy + j, 89) > 0.5;
+        const far = 130 + cellHash(cx + i, cy + j, 90) * 260;
+        const side = cellHash(cx + i, cy + j, 91) > 0.5 ? 92 : -92;
+        const x = (cx + i) * BLOCK_SIZE + (along ? far : side);
+        const y = (cy + j) * BLOCK_SIZE + (along ? side : far);
+        const d = Math.hypot(x - this.px, y - this.py);
+        if (d > 520) continue;
+        const pull = Math.max(0, 1 - d / 70);
+        this.fx.sprite('smoke', x + (Math.random() - 0.5) * 3, y + (Math.random() - 0.5) * 3, getTerrainHeight(x, y) + 1.5, 5 + Math.random() * 5 + this.pvx * 0.25 * pull, (Math.random() - 0.5) * 6 + this.pvy * 0.25 * pull, 13 + Math.random() * 7, 7 + Math.random() * 5, 2.6 + Math.random(), this.steamTint, -2);
+      }
+  }
+  private readonly steamTint = new THREE.Color(0x4a4744);
 
   private updateLights(dt: number) {
     // Keep continuous distant ground skirt centered under the player so there is NEVER a world-edge void cliff.
@@ -3926,7 +4050,39 @@ export class StackDriftEngine {
   }
 
   /** Player ↔ vehicle contact. Returns the impulse result or null when not touching. */
-  private collidePlayerWithVehicle(o: { x: number; y: number; vx: number; vy: number; angle: number }, kind: VehicleKind, spin: number) {
+  /** Bends the bodywork where it was hit. nx, ny: the way the metal gives; closing: how fast they met (units/s). */
+  private crumple(rig: CarRig | null, x: number, y: number, angle: number, cx: number, cy: number, nx: number, ny: number, closing: number) {
+    const power = Math.min(1, (closing - 38) / 190);
+    if (!rig || power <= 0) return;
+    if (rig === this.playerRig) {
+      // The seat belt: the view jumps forward and is caught again
+      this.fovKick.v -= 34 * power;
+      this.camDip.v -= 9 * power;
+      if (power > 0.45) this.addHitStop(0.03 + power * 0.025);
+    }
+    if (power > 0.24) this.flyers.glass(cx, cy, nx, ny, this.pvx, this.pvy, this.fx.n(5 + power * 22));
+    const c = Math.cos(angle);
+    const s = Math.sin(angle);
+    dent(rig, (cx - x) * c + (cy - y) * s, -(cx - x) * s + (cy - y) * c, nx * c + ny * s, -nx * s + ny * c, power, this.elapsed);
+  }
+
+  /** Metal along a wall: a tail of sparks for as long as they touch. nx, ny point from the car to the wall. */
+  private scrape(cx: number, cy: number, nx: number, ny: number) {
+    const along = this.pvx * -ny + this.pvy * nx;
+    const speed = Math.abs(along);
+    if (speed < 55 || this.phase !== 'playing') return;
+    const tx = -ny * Math.sign(along);
+    const ty = nx * Math.sign(along);
+    const h = groundHeightAt(cx, cy) + 3 + Math.random() * 3;
+    for (let k = 0; k < this.fx.n(Math.min(4, speed / 60)); k++) {
+      const back = -speed * (0.05 + Math.random() * 0.4);
+      const off = -(12 + Math.random() * 46);
+      this.fx.sprite('spark', cx, cy, h, tx * back + nx * off, ty * back + ny * off, 10 + Math.random() * 70, 1.3 + Math.random() * 1.2, 0.3 + Math.random() * 0.45, 0xffb060, 300);
+    }
+    this.flash(cx, cy, h + 3, 0.16 + Math.random() * 0.14);
+  }
+
+  private collidePlayerWithVehicle(o: { x: number; y: number; vx: number; vy: number; angle: number }, kind: VehicleKind, spin: number, rig: CarRig) {
     const [hl, hw, mass] = VEHICLE_BODY[kind];
     const c = obbContact(this.playerObb(), { x: o.x, y: o.y, angle: o.angle, hl, hw });
     if (!c) return null;
@@ -3937,6 +4093,10 @@ export class StackDriftEngine {
     const theirs = Math.max(0, -(B.vx * c.nx + B.vy * c.ny));
     const fault = mine + theirs > 1e-3 ? mine / (mine + theirs) : 0;
     const r = resolveContact(A, B, c, 0.18, 0.28);
+    // The lighter one folds more
+    const share = mass / (mass + A.mass);
+    this.crumple(this.playerRig, this.px, this.py, this.pAngle, c.cx, c.cy, -c.nx, -c.ny, r.closing * (0.5 + share * 0.7));
+    this.crumple(rig, o.x, o.y, o.angle, c.cx, c.cy, c.nx, c.ny, r.closing * (1.7 - share * 0.7));
     this.applyPlayerBody(A);
     o.x = B.x;
     o.y = B.y;
@@ -3989,6 +4149,7 @@ export class StackDriftEngine {
       const res = resolveContact(A, { x, y, vx: 0, vy: 0, w: 0, mass: Infinity, inertia: Infinity }, c, 0.15, 0.35);
       this.applyPlayerBody(A);
       if (res.closing > 25) {
+        this.crumple(this.playerRig, this.px, this.py, this.pAngle, c.cx, c.cy, -c.nx, -c.ny, res.closing);
         this.fx.sparks(c.cx, c.cy, 4, Math.min(16, res.closing * 0.1));
         arcadeSound.playWallHit();
         this.addShake(Math.min(0.2, 0.05 + res.dvA * 0.0012), Math.min(4.5, 1.2 + res.dvA * 0.02));
@@ -4215,7 +4376,9 @@ export class StackDriftEngine {
           }
         }
 
+        this.scrape(c.cx, c.cy, c.nx, c.ny);
         if (res.closingMs > 3.2) {
+          this.crumple(this.playerRig, this.px, this.py, this.pAngle, c.cx, c.cy, -c.nx, -c.ny, res.closingMs * UNITS_PER_M);
           this.fx.sparks(c.cx, c.cy, 4, Math.min(30, res.closingMs * 0.9));
           arcadeSound.playWallHit();
           this.kerbJolt = Math.min(1, this.kerbJolt + Math.min(0.9, res.dvA * 0.006));
@@ -4281,8 +4444,8 @@ export class StackDriftEngine {
         }
       }
       for (const l of cell.lamps) {
-        const lm = rt.lampMeshes.get(l.id);
-        if (!lm) continue;
+        let lm = rt.lampMeshes.get(l.id);
+        if (l.hit && !lm) continue;
         // Breakaway lamp post: snaps at ~20 km/h, costs the car a little speed
         const lc = !l.hit && !airborne && Math.abs(this.px - l.x) < 30 && Math.abs(this.py - l.y) < 30 ? this.hitPost(l.x, l.y, 1.2, 5.5, 0.14) : -1;
         if (lc > 0) {
@@ -4297,14 +4460,14 @@ export class StackDriftEngine {
           this.addScore(85 * this.combo);
           arcadeSound.playCrash(false);
           arcadeSound.playGlass();
-          this.fx.sparks(l.x, l.y, 30, 22, 0xfff0b0);
-          // Lamp goes dark
-          lm.traverse((o) => {
-            const mm = o as THREE.Mesh;
-            if (mm.isMesh && (mm.material as THREE.Material).blending === THREE.AdditiveBlending) mm.visible = false;
-          });
+          this.fx.sparks(l.x, l.y, 44, 22, 0xfff0b0);
+          // It goes dark, and from here on it is a loose piece of steel
+          this.lamps.knock(rt.key, l.id);
+          lm = buildFallenLamp(l.x, l.y, l.rot, l.z);
+          rt.midGroup.add(lm);
+          rt.lampMeshes.set(l.id, lm);
         }
-        if (l.hit) {
+        if (l.hit && lm) {
           rt.group.moving.add(lm);
           this.flyProp(l, lm, dt, 9.81 * UNITS_PER_M * 1.4, l.spin);
         }
@@ -4352,8 +4515,7 @@ export class StackDriftEngine {
           this.addScore(60 * this.combo);
           this.nitro = Math.min(100, this.nitro + 6);
           arcadeSound.playCoin(this.combo);
-          for (let k = 0; k < this.fx.n(8); k++)
-            this.fx.sprite('star', c.x, c.y, 8, (Math.random() - 0.5) * 60, (Math.random() - 0.5) * 60, 40 + Math.random() * 40, 3, 0.6, 0xffd34a, 80);
+          this.flyers.notes(c.x, c.y, this.pvx, this.pvy, this.fx.n(26));
         }
       }
 
@@ -4369,6 +4531,7 @@ export class StackDriftEngine {
             rt.medkitMeshes.delete(mk.id);
           }
           this.hp = Math.min(this.maxHp, this.hp + 35);
+          mend(this.playerRig);
           this.addScore(200);
           arcadeSound.playHeal();
           this.pushEvent(T('TAMİR KİTİ! +35 HP', 'REPAIR KIT! +35 HP'), 'green');
@@ -4523,7 +4686,7 @@ export class StackDriftEngine {
         if (!rig) continue;
         const dist = Math.hypot(this.px - pc.x, this.py - pc.y);
         if (!airborne && dist < 60) {
-          const hit = this.collidePlayerWithVehicle(pc, pc.kind, pc.spin ?? 0);
+          const hit = this.collidePlayerWithVehicle(pc, pc.kind, pc.spin ?? 0, rig);
           if (hit && hit.closing > 0) {
             pc.spin = hit.spin;
             const c = hit.contact;
@@ -4613,6 +4776,64 @@ export class StackDriftEngine {
   }
 
   // ───────────────────────────── GPU-Instanced Human-Only Crowds (300+ packed people, 30 draw calls!) ─────────────────────────────
+  /** The car is close. Everyone is afraid in their own way. */
+  private panic(lv: ActiveLiving, dx: number, dy: number, dist: number, dt: number) {
+    const speed = Math.hypot(this.pvx, this.pvy);
+    if (lv.pose === 'dive') {
+      // In the air, then flat on the ground for a moment
+      lv.poseT += dt;
+      const slow = Math.exp(-dt * (lv.poseT > 0.42 ? 9 : 0.6));
+      lv.vx *= slow;
+      lv.vy *= slow;
+      if (lv.poseT < 1.1) return;
+      lv.pose = 'cower';
+      lv.poseT = 0.9;
+    }
+    const look = Math.atan2(-dy, -dx);
+    if (lv.pose === 'cower' && lv.poseT > 0) {
+      lv.poseT -= dt;
+      lv.vx = lv.vy = 0;
+      return;
+    }
+    // Rooted to the spot until it is almost too late
+    if (lv.mood < 0.12 && dist > 48 && lv.poseT < 2.6) {
+      lv.pose = 'shock';
+      lv.poseT += dt;
+      lv.vx = lv.vy = 0;
+      lv.angle += wrapAngle(look - lv.angle) * Math.min(1, dt * 7);
+      return;
+    }
+    if (lv.mood > 0.12 && lv.mood < 0.24 && dist > 88 && speed < 170) {
+      lv.pose = 'film';
+      lv.vx = lv.vy = 0;
+      lv.angle += wrapAngle(look - lv.angle) * Math.min(1, dt * 6);
+      return;
+    }
+    lv.pose = lv.mood > 0.62 ? 'run' : undefined; // undefined: arms up, screaming
+    const rx = -Math.sin(this.pAngle);
+    const ry = Math.cos(this.pAngle);
+    const off = dx * rx + dy * ry;
+    const side = Math.sign(off) || 1;
+    const ahead = (dx * this.pvx + dy * this.pvy) / (speed || 1);
+    if (speed > 95 && ahead > 14 && ahead < 44 && Math.abs(off) < 11 && Math.random() < dt * 1.5) {
+      lv.pose = 'dive';
+      lv.poseT = 0;
+      lv.vx = rx * side * 74;
+      lv.vy = ry * side * 74;
+      lv.angle = Math.atan2(lv.vy, lv.vx);
+      return;
+    }
+    const fleeSpd = 36 + lv.mood * 16;
+    const ax = dx / dist + rx * side * 0.8;
+    const ay = dy / dist + ry * side * 0.8;
+    const al = Math.hypot(ax, ay) || 1;
+    // Nobody turns on the spot at full speed
+    const k = Math.min(1, dt * 7);
+    lv.vx += ((ax / al) * fleeSpd - lv.vx) * k;
+    lv.vy += ((ay / al) * fleeSpd - lv.vy) * k;
+    lv.angle += wrapAngle(Math.atan2(lv.vy, lv.vx) - lv.angle) * Math.min(1, dt * 11);
+  }
+
   private updateLiving(dt: number, collide: boolean) {
     const animDist = this.profile.animDistance;
     const airborne = this.pz > 1.5;
@@ -4659,34 +4880,40 @@ export class StackDriftEngine {
       const dist = Math.hypot(dx, dy);
       const wasFleeing = lv.fleeing;
 
-      if (dist < 135 && dist > 0.1 && this.phase !== 'menu') {
+      const awake = this.phase !== 'menu' && dist > 0.1;
+      if (awake && dist < 135) {
         fleeNear++;
-        if (!wasFleeing && Math.random() < 0.22) {
-          arcadeSound.playPanicShout(lv.gender, this.panFor(lv.x, lv.y));
-        }
+        if (!wasFleeing && Math.random() < 0.22) arcadeSound.playPanicShout(lv.gender, this.panFor(lv.x, lv.y));
         lv.fleeing = true;
         lv.idle = false;
-        const fleeSpd = 44;
-        const side = Math.sign(dx * -Math.sin(this.pAngle) + dy * Math.cos(this.pAngle)) || 1;
-        const ax = dx / dist + -Math.sin(this.pAngle) * side * 0.8;
-        const ay = dy / dist + Math.cos(this.pAngle) * side * 0.8;
-        const al = Math.hypot(ax, ay) || 1;
-        lv.vx = (ax / al) * fleeSpd;
-        lv.vy = (ay / al) * fleeSpd;
-        lv.angle = Math.atan2(lv.vy, lv.vx);
+        this.panic(lv, dx, dy, dist, dt);
+      } else if (awake && dist < 240 && lv.mood > 0.12 && lv.mood < 0.3 && (this.heat > 0 || this.splats > 0)) {
+        // Too far away to be afraid: this has to be on video
+        lv.fleeing = false;
+        lv.pose = 'film';
+        lv.vx = lv.vy = 0;
+        lv.angle += wrapAngle(Math.atan2(-dy, -dx) - lv.angle) * Math.min(1, dt * 5);
       } else {
         if (wasFleeing) {
           lv.ox = lv.x;
           lv.oy = lv.y;
+          // The danger is past, but the legs do not hold everyone
+          lv.pose = lv.mood < 0.45 ? 'cower' : undefined;
+          lv.poseT = lv.pose ? 2 + lv.mood * 6 : 0;
         }
         lv.fleeing = false;
-        if (lv.idle) {
+        if (lv.pose === 'cower' && lv.poseT > 0) {
+          lv.poseT -= dt;
+          lv.vx = lv.vy = 0;
+        } else if (lv.idle) {
           // Dense crowd / topluluk member: stays put in cluster, chatting & glancing around
+          lv.pose = lv.mood > 0.68 ? 'talk' : lv.mood > 0.46 ? 'phone' : undefined;
           lv.vx = 0;
           lv.vy = 0;
-          const ta = lv.face + Math.sin(this.elapsed * 0.45 + lv.animPhase) * 0.45;
+          const ta = lv.face + Math.sin(this.elapsed * 0.45 + lv.mood * 40) * (lv.pose === 'phone' ? 0.1 : 0.45);
           lv.angle += wrapAngle(ta - lv.angle) * Math.min(1, dt * 2.2);
         } else {
+          lv.pose = undefined;
           const walkSpd = 9.0;
           const off = lv.patrolAxis === 'x' ? lv.x - lv.ox : lv.y - lv.oy;
           if (off * lv.dir > 60) lv.dir = -lv.dir;
@@ -4711,7 +4938,7 @@ export class StackDriftEngine {
             }
           }
       }
-      lv.animPhase += dt * (lv.fleeing ? 9.6 : lv.idle ? 3.2 : 6.1);
+      lv.animPhase += dt * (lv.pose ? (lv.fleeing || lv.pose === 'cower' ? 4.6 : 1.7) : lv.fleeing ? 9.6 : lv.idle ? 3.2 : 6.1);
 
       const dxCam = lv.x - camX;
       const dzCam = lv.y - camZ;
@@ -5132,7 +5359,7 @@ export class StackDriftEngine {
       this.checkNearMiss(cop, cop.kind);
       if (!airborne && dist < 70) {
         const copSpin = cop.stun > 0 ? cop.spin : 0;
-        const hit = this.collidePlayerWithVehicle(cop, cop.kind, copSpin);
+        const hit = this.collidePlayerWithVehicle(cop, cop.kind, copSpin, cop.rig);
         if (hit && hit.closing > 20) {
           cop.spin = hit.spin;
           cop.stun = Math.max(cop.stun, 0.35 + Math.min(1.6, hit.dvB / 120));
@@ -5495,6 +5722,36 @@ export class StackDriftEngine {
   }
 
   // ───────────────────────────── Player visual sync ─────────────────────────────
+  /** Unburnt fuel goes off in the pipes: a lick of flame on a hard shift, a few cracks when the foot comes off at high revs. */
+  private backfire(dt: number, cs: CarState, fx: number, fy: number, rx: number, ry: number) {
+    const ph = this.selectedCar.physics;
+    const hot = (cs.rpm - ph.idleRpm) / (ph.redline - ph.idleRpm);
+    const shift = cs.shiftTimer > 0.05;
+    if (this.selectedCar.motor[0] !== 'truck') {
+      if (shift && !this.wasShift && hot > 0.6 && cs.gear > 1) this.pops = Math.max(this.pops, 1);
+      if (this.lastGas > 0.8 && this.throttleIn < 0.5 && hot > 0.72 && !this.input.throttle) this.pops = 2 + Math.floor(Math.random() * 3);
+    }
+    this.wasShift = shift;
+    this.lastGas = this.throttleIn;
+    this.popIn -= dt;
+    if (this.pops <= 0 || this.popIn > 0) return;
+    this.pops--;
+    this.popIn = 0.06 + Math.random() * 0.13;
+    const back = (this.playerRig?.length ?? 26) * 0.5;
+    for (const s of [-2.6, 2.6]) {
+      const x = this.px - fx * back + rx * s;
+      const y = this.py - fy * back + ry * s;
+      const h = this.pGround + this.pz + 2.6;
+      for (let i = 0; i < 3; i++) this.fx.sprite('fire', x, y, h, this.pvx - fx * (20 + i * 26), this.pvy - fy * (20 + i * 26), 2, 2.4 + Math.random() * 1.8 - i * 0.5, 0.09 + Math.random() * 0.05, i ? 0xff7a22 : 0x9fc4ff);
+      this.fx.sprite('glow', x, y, h, this.pvx, this.pvy, 0, 9, 0.09, 0x7a3410);
+    }
+    arcadeSound.playPop(hot);
+  }
+
+  private get feel() {
+    return this.selectedCar.physics.feel ?? PLAIN;
+  }
+
   private syncPlayerMesh(dt: number, drifting = false) {
     const rig = this.playerRig;
     if (!rig) return;
@@ -5514,16 +5771,16 @@ export class StackDriftEngine {
     void drifting;
     const cs = this.carState;
     const playing = this.phase === 'playing';
-    const soft = this.selectedCar.heavy ? 1.35 : 1;
-    const targetRoll = playing && !airborne ? THREE.MathUtils.clamp((-cs.accelLat / 9.81) * 0.056 * soft, -0.095, 0.095) : 0;
+    const targetRoll = playing && !airborne ? THREE.MathUtils.clamp((-cs.accelLat / 9.81) * 0.056 * this.feel.lean, -0.13, 0.13) : 0;
     const flying = airborne || this.rampOn;
     // In the air the whole car tilts with its path, wheels included; on the road only the body moves on its springs
     const airPitch = flying ? THREE.MathUtils.clamp(Math.atan2(this.pvz, Math.max(40, Math.hypot(this.pvx, this.pvy))), -0.4, 0.34) : 0;
     this.airPitch += (airPitch - this.airPitch) * (dt > 0 ? ease(dt, flying ? 12 : 20) : 1);
     rig.root.rotation.z = this.rootSlope + this.airPitch;
     const targetPitch = playing && !flying
-      ? THREE.MathUtils.clamp((cs.accelLong / 9.81) * 0.05 * soft, -0.07, 0.06) + (this.nitroActive ? 0.012 : 0)
+      ? THREE.MathUtils.clamp((cs.accelLong / 9.81) * 0.05 * this.feel.lean, -0.09, 0.075) + (this.nitroActive ? 0.012 : 0)
       : 0;
+    this.bodyRoll.hz = this.bodyPitch.hz = this.feel.spring;
     if (dt > 0) {
       this.bodyRoll.step(dt, targetRoll);
       this.bodyPitch.step(dt, targetPitch);
@@ -5573,10 +5830,28 @@ export class StackDriftEngine {
       const base = (w.pivot.userData.baseY ??= w.pivot.position.y) as number;
       w.pivot.position.y = base - Math.max(-0.2, this.wheelDroop.x);
     }
-    if (rig.steeringWheel) {
-      rig.steeringWheel.rotation.copy(this.steerBase);
-      // The column axis of a modelled wheel is its local Y (thin axis of the rim), so spin about it.
-      rig.steeringWheel.rotateY(this.steerVisual * 1.15);
+    if (rig.realInterior && this.settings.cameraMode === 'cockpit') {
+      const ph = this.selectedCar.physics;
+      const night = ATMOS[this.settings.atmosphere].night;
+      this.cabin?.update(
+        dt,
+        {
+          steer: this.steerVisual,
+          kmh: (Math.hypot(this.pvx, this.pvy) / UNITS_PER_M) * 3.6,
+          rpm: playing ? cs.rpm : ph.redline * 0.12,
+          redline: ph.redline,
+          gear: playing ? cs.gear : 0,
+          hp: this.hp / this.maxHp,
+          nitro: this.nitro,
+          nitroOn: this.nitroActive,
+          gLong: playing ? cs.accelLong / 9.81 : 0,
+          gLat: playing ? cs.accelLat / 9.81 : 0,
+          bump: Math.min(1, Math.abs(this.shake.roll) * 40),
+          rain: this.settings.atmosphere === 'rain',
+          night,
+        },
+        320
+      );
     }
     if (rig.brakeMat) {
       const on = this.braking && this.phase === 'playing';
@@ -5671,7 +5946,8 @@ export class StackDriftEngine {
       if (!snap) {
         const fwdV = this.pvx * Math.cos(this.pAngle) + this.pvy * Math.sin(this.pAngle);
         const travel = curSpeed > 45 && fwdV > 10 ? Math.atan2(this.pvy, this.pvx) : this.pAngle;
-        const camAim = this.pAngle + wrapAngle(travel - this.pAngle) * 0.26;
+        // In a slide the lens looks where the car is going, so its flank comes into view
+        const camAim = this.pAngle + wrapAngle(travel - this.pAngle) * (0.26 + 0.3 * cs.drift);
         this.chaseYaw += wrapAngle(camAim - this.chaseYaw) * ease(dt, 7.2 + Math.min(3.6, kmh / 45));
         this.camLong += (THREE.MathUtils.clamp(cs.accelLong, -12, 12) - this.camLong) * ease(dt, 5);
         this.camLat += (THREE.MathUtils.clamp(cs.accelLat, -12, 12) - this.camLat) * ease(dt, 5);

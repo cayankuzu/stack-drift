@@ -147,6 +147,87 @@ function facesOf(g: THREE.BufferGeometry, cell: number): THREE.BufferGeometry {
   return new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(out, 3));
 }
 
+/** The driver's eye, and the edge of the glass in front of it. */
+function seat(t: Template, raise: number): { eye: THREE.Vector3; glass: THREE.Vector3[] } {
+  const glass = glassEdge(t);
+  const eye = new THREE.Vector3(driverX(t), t.height * 0.84, -t.width * 0.18);
+  // Low cars: high enough to look over the bonnet, nine degrees down
+  for (const g of glass) if (Math.abs(g.z - eye.z) < 3) eye.y = Math.max(eye.y, g.y + (g.x - eye.x) * 0.16);
+  // The open car: between its two pillars, not behind one of them
+  if (!glass.length) eye.z = -0.2 * UNITS;
+  eye.y += raise;
+  for (const g of glass) g.y += raise;
+  return { eye, glass };
+}
+
+/** Where the driver sits: a good forearm behind the front edge of the roof. */
+function driverX(t: Template): number {
+  const p = t.body.attributes.position;
+  let edge = -99;
+  for (let i = 0; i < p.count; i++) if (p.getY(i) > t.height * 0.93 && Math.abs(p.getZ(i)) < t.width * 0.25) edge = Math.max(edge, p.getX(i));
+  return Math.max(t.length * 0.02 - 3, edge - 0.45 * UNITS);
+}
+
+/** The lower edge of the windscreen from the left pillar to the right one; an open car has none. */
+function glassEdge(t: Template): THREE.Vector3[] {
+  const p = t.body.attributes.position;
+  const uv = t.body.attributes.uv;
+  const N = 16;
+  const out: (THREE.Vector3 | undefined)[] = new Array(N + 1).fill(undefined);
+  const half = t.width * 0.4;
+  for (let i = 0; i < p.count; i++) {
+    if (Math.floor(uv.getX(i) * CELLS.length) !== 2 || p.getX(i) < 0) continue;
+    const k = Math.round(((p.getZ(i) + half) / (half * 2)) * N);
+    if (k < 0 || k > N) continue;
+    const at = out[k];
+    if (!at || p.getX(i) > at.x) out[k] = new THREE.Vector3(p.getX(i), p.getY(i), 0);
+  }
+  if (out.filter(Boolean).length < 3) return [];
+  for (let k = 0; k <= N; k++) {
+    if (!out[k]) {
+      // Between two known points, or as far as the last one
+      let a = k;
+      let b = k;
+      while (a >= 0 && !out[a]?.x) a--;
+      while (b <= N && !out[b]?.x) b++;
+      out[k] = a < 0 ? out[b]!.clone() : b > N ? out[a]!.clone() : out[a]!.clone().lerp(out[b]!, (k - a) / (b - a));
+    }
+    out[k]!.z = (k / N) * half * 2 - half;
+  }
+  return out as THREE.Vector3[];
+}
+
+/**
+ * The player's own copy of a shell, sorted so that the part ahead of the windscreen comes first: from inside, only the bonnet
+ * and the front wings are drawn. The roof and the pillars around the driver belong to the cabin model.
+ */
+function bonnetFirst(t: Template): { geo: THREE.BufferGeometry; count: number } {
+  const geo = t.body.clone();
+  const p = geo.attributes.position;
+  const edge = glassEdge(t);
+  const idx = geo.index ? Array.from(geo.index.array) : Array.from({ length: p.count }, (_, i) => i);
+  if (!edge.length) {
+    // The open car keeps its cage, nose and pods; its seats, dashboard and wheel make room for the cabin model
+    const inside = (i: number) => Math.abs(p.getZ(i)) < 0.425 * UNITS && p.getX(i) > -0.7 * UNITS && p.getX(i) < 0.455 * UNITS && p.getY(i) < 1.06 * UNITS;
+    const seen: number[] = [];
+    const gone: number[] = [];
+    for (let i = 0; i < idx.length; i += 3) (inside(idx[i]) && inside(idx[i + 1]) && inside(idx[i + 2]) ? gone : seen).push(idx[i], idx[i + 1], idx[i + 2]);
+    geo.setIndex([...seen, ...gone]);
+    return { geo, count: seen.length };
+  }
+  const half = edge[edge.length - 1].z;
+  const N = edge.length - 1;
+  const ahead = (i: number) => {
+    const g = edge[Math.max(0, Math.min(N, Math.round(((p.getZ(i) + half) / (half * 2)) * N)))];
+    return p.getX(i) > g.x - 0.5 && p.getY(i) < g.y + 1.2;
+  };
+  const front: number[] = [];
+  const rest: number[] = [];
+  for (let i = 0; i < idx.length; i += 3) (ahead(idx[i]) && ahead(idx[i + 1]) && ahead(idx[i + 2]) ? front : rest).push(idx[i], idx[i + 1], idx[i + 2]);
+  geo.setIndex([...front, ...rest]);
+  return { geo, count: front.length };
+}
+
 /** A drivable rig in the game's frame: +X forward, +Y up, +Z right; wheels spin and steer. */
 export function createCityCar(key: CityCar, paint: number, o: CityCarOptions = {}): CarRig | null {
   const t = templates.get(key);
@@ -157,9 +238,11 @@ export function createCityCar(key: CityCar, paint: number, o: CityCarOptions = {
   const cabinGroup = new THREE.Group();
   root.add(body);
   body.add(cabinGroup);
-  const shell = new THREE.Mesh(t.body, mat);
+  const own = o.player ? bonnetFirst(t) : null;
+  const shell = new THREE.Mesh(own?.geo ?? t.body, mat);
   shell.castShadow = true;
   body.add(shell);
+  if (own) root.addEventListener('removed', () => own.geo.dispose());
   const k = 1 + (o.lift ?? 0);
   const raise = (k - 1) * t.r * 1.9;
   shell.position.y = raise;
@@ -203,10 +286,11 @@ export function createCityCar(key: CityCar, paint: number, o: CityCarOptions = {
   }
   return {
     root, body, cabinGroup, wheels, brakeMat,
-    hideInCockpit: o.player ? [cabinGroup, shell] : [cabinGroup],
+    hideInCockpit: o.player && key !== 'buggy' ? [cabinGroup, ...wheels.map((w) => w.pivot)] : [cabinGroup],
     showInCockpit: [],
+    fromInside: own ? (inside) => shell.geometry.setDrawRange(0, inside ? own.count : Infinity) : undefined,
     realInterior: false,
-    eye: new THREE.Vector3(t.length * 0.02, height * 0.84, -t.width * 0.18),
+    ...(o.player ? seat(t, raise) : { eye: new THREE.Vector3(0, height * 0.84, 0) }),
     lookHeight: Math.max(6.4, height * 0.78),
     length: t.length,
     width: t.width,

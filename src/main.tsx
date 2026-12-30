@@ -17,9 +17,28 @@ import '@fontsource/plus-jakarta-sans/latin-ext-700.css';
 import '@fontsource/plus-jakarta-sans/latin-ext-800.css';
 import './styles.css';
 import './ui.css';
+import { noteError, showTrouble } from './trouble';
+
+window.addEventListener('error', (e) => noteError(e.error ?? e.message));
+window.addEventListener('unhandledrejection', (e) => noteError(e.reason));
+
+class Guard extends React.Component<{ children: React.ReactNode }, { broken: boolean }> {
+  state = { broken: false };
+  static getDerivedStateFromError() {
+    return { broken: true };
+  }
+  componentDidCatch(e: Error) {
+    showTrouble('crash', e);
+  }
+  render() {
+    return this.state.broken ? null : this.props.children;
+  }
+}
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <App />
+    <Guard>
+      <App />
+    </Guard>
   </React.StrictMode>
 );

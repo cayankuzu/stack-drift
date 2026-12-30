@@ -3,6 +3,10 @@
 export const BLOCK_SIZE = 540;
 export const ROAD_WIDTH = 200;
 export const HALF_ROAD = ROAD_WIDTH / 2;
+/** Street lamps: how far the pole stands from the middle of the road, how high the bulb hangs and how far it reaches out. */
+export const LAMP_IN = HALF_ROAD + 12;
+export const LAMP_HEIGHT = 44;
+export const LAMP_ARM = 15;
 /** Height of the raised sidewalk slab above the road terrain. */
 export const KERB_H = 1.4;
 
@@ -78,6 +82,10 @@ export interface BuildingRect {
   isSilo?: boolean;
   isOverpassPillar?: boolean;
   containerColor?: number;
+  /** House front of the terraces between the big buildings; the others take it from their district. */
+  facade?: 'office' | 'brick' | 'apartment' | 'warehouse' | 'neon';
+  /** Which side looks at the street: 0 north, 1 south, 2 west, 3 east. */
+  front?: 0 | 1 | 2 | 3;
 }
 
 export interface TreeProp {
@@ -96,6 +104,10 @@ export interface TreeProp {
 
 export interface LampProp {
   id: string;
+  kind: 'sodium' | 'led' | 'mercury';
+  state: 'on' | 'failing' | 'dead';
+  /** What hangs from this pole over the road: bare wires, or a string of bulbs as well. */
+  span?: 'wire' | 'warm' | 'red';
   x: number;
   y: number;
   rot: number;
@@ -338,9 +350,31 @@ export function generateCityCell(cx: number, cy: number): CityCell {
   const fountainX = midX + jx * 0.4;
   const fountainY = midY + jy * 0.4;
 
-  // Street lamps around corners (fewer in rural farm hills for authentic countryside feel)
+  // Street lamps on the corners and halfway along every side: old sodium light, white LED on the boulevard, greenish
+  // mercury lamps by the warehouses. Nobody repairs them: some stutter, some are dead.
   const makeLamp = (idx: number, x: number, y: number, rot: number): LampProp => ({
     id: `lp_${cx}_${cy}_${idx}`,
+    kind:
+      district === 'neonstrip' && cellHash(cx, cy, 940) < 0.6
+        ? 'led'
+        : district === 'industrial' && cellHash(cx, cy, 940) < 0.5
+          ? 'mercury'
+          : 'sodium',
+    state:
+      !isSpawnZone && cellHash(cx, cy, 950 + idx) < (idx > 3 && district === 'farm' ? 0.55 : 0.09)
+        ? 'dead'
+        : !isSpawnZone && cellHash(cx, cy, 960 + idx) < 0.1
+          ? 'failing'
+          : 'on',
+    // Only the west and north poles carry a span, so every road crossing gets one; ramps keep the air above them free
+    span:
+      district !== 'farm' && (idx === 4 || idx === 6) && cellHash(cx, cy, 970 + idx) < 0.7
+        ? cellHash(cx, cy, 980 + idx) < 0.35
+          ? 'warm'
+          : cellHash(cx, cy, 980 + idx) < 0.5
+            ? 'red'
+            : 'wire'
+        : undefined,
     x,
     y,
     rot,
@@ -355,7 +389,11 @@ export function generateCityCell(cx: number, cy: number): CityCell {
     makeLamp(0, sidewalkMinX + 4, sidewalkMinY + 4, Math.PI * 0.75),
     makeLamp(1, sidewalkMaxX - 4, sidewalkMinY + 4, Math.PI * 0.25),
     makeLamp(2, sidewalkMinX + 4, sidewalkMaxY - 4, -Math.PI * 0.75),
-    makeLamp(3, sidewalkMaxX - 4, sidewalkMaxY - 4, -Math.PI * 0.25)
+    makeLamp(3, sidewalkMaxX - 4, sidewalkMaxY - 4, -Math.PI * 0.25),
+    makeLamp(4, sidewalkMinX + 4, midY, Math.PI),
+    makeLamp(5, sidewalkMaxX - 4, midY, 0),
+    makeLamp(6, midX, sidewalkMinY + 4, Math.PI * 0.5),
+    makeLamp(7, midX, sidewalkMaxY - 4, -Math.PI * 0.5)
   );
 
   // Intersection traffic lights
@@ -806,6 +844,9 @@ export function generateCityCell(cx: number, cy: number): CityCell {
     }
   }
 
+  // A car in the air must not fly through the wires
+  for (const r of ramps) for (const l of lamps) if (l.span && Math.abs(r.x - l.x) < 300 && Math.abs(r.y - l.y) < 300 && (Math.abs(r.x - originX) < 40 || Math.abs(r.y - originY) < 40)) l.span = undefined;
+
   // Coin drift arcs
   if (cellHash(cx, cy, 11) < 0.8) {
     const horizontalArc = cellHash(cx, cy, 12) > 0.5;
@@ -909,6 +950,68 @@ export function generateCityCell(cx: number, cy: number): CityCell {
         collected: false,
       });
     }
+  }
+
+  // ── THE STREET WALL: free ground along the pavement is built up with narrow old houses, alleys stay open between them ──
+  if (district !== 'farm') {
+    const share = district === 'overpass' ? 0.5 : district === 'industrial' ? 0.62 : isSpawnZone ? 0.7 : district === 'plaza' ? 0.76 : 0.9;
+    const [low, span] = district === 'downtown' ? [64, 84] : district === 'neonstrip' ? [52, 58] : district === 'industrial' ? [30, 22] : [38, 36];
+    const blocked = (x: number, y: number, hw: number, hh: number) =>
+      buildings.some((b) => Math.abs(b.x - x) < b.halfW + hw + 0.4 && Math.abs(b.y - y) < b.halfH + hh + 0.4) ||
+      // A jump inside the block needs its run-up free
+      ramps.some((r) =>
+        Math.abs(r.x - midX) < 150 && Math.abs(r.y - midY) < 150 && (Math.abs(r.angle) < 0.1 ? Math.abs(r.y - y) < hh + 32 : Math.abs(r.x - x) < hw + 32)
+      ) ||
+      barrels.some((b) => Math.abs(b.x - x) < hw + 20 && Math.abs(b.y - y) < hh + 20) ||
+      (hasFountain && Math.abs(fountainX - x) < hw + 44 && Math.abs(fountainY - y) < hh + 44);
+    let n = 0;
+    for (let side = 0; side < 4; side++) {
+      const across = side < 2;
+      // The first two sides take the corners, the others start behind them
+      let t = across ? 0 : 38;
+      const end = innerMaxX - innerMinX - (across ? 0 : 38);
+      for (let k = 0; t < end - 28 && k < 12; k++) {
+        const roll = (salt: number) => cellHash(cx, cy, 1000 + side * 60 + k * 5 + salt);
+        const width = Math.min(end - t, 32 + Math.floor(roll(0) * 4) * 6);
+        const depth = 32 + Math.floor(roll(1) * 3) * 5;
+        const gap = roll(2) < 0.3 ? 13 : 0.5;
+        if (roll(3) < share) {
+          const along = t + width / 2;
+          const x = across ? innerMinX + along : side === 2 ? innerMinX + depth / 2 : innerMaxX - depth / 2;
+          const y = across ? (side === 0 ? innerMinY + depth / 2 : innerMaxY - depth / 2) : innerMinY + along;
+          const hw = (across ? width : depth) / 2;
+          const hh = (across ? depth : width) / 2;
+          if (!blocked(x, y, hw, hh)) {
+            const f = roll(4);
+            pushBuilding({
+              id: `b_${cx}_${cy}_t${n++}`,
+              x,
+              y,
+              halfW: hw,
+              halfH: hh,
+              height: low + Math.floor(cellHash(cx, cy, 1300 + n) * 5) * (span / 4),
+              variant: Math.floor(cellHash(cx, cy, 1290) * 3),
+              district,
+              front: side as 0 | 1 | 2 | 3,
+              facade: district === 'industrial' ? (f < 0.6 ? 'warehouse' : 'brick') : f < 0.42 ? 'brick' : f < 0.78 ? 'apartment' : 'office',
+              hasNeonSign: cellHash(cx, cy, 1340 + n) < (district === 'neonstrip' ? 0.8 : district === 'industrial' ? 0.2 : 0.5),
+              hasAwning: district !== 'industrial' && cellHash(cx, cy, 1380 + n) < 0.22,
+            });
+          }
+        }
+        t += width + gap;
+      }
+    }
+    // What stood on that ground makes room, and a pole does not grow through a bus stop
+    const inside = (p: { x: number; y: number }, r: number) => buildings.some((b) => Math.abs(b.x - p.x) < b.halfW + r && Math.abs(b.y - p.y) < b.halfH + r);
+    for (let i = trees.length - 1; i >= 0; i--) if (inside(trees[i], 7)) trees.splice(i, 1);
+    for (let i = smashProps.length - 1; i >= 0; i--) if (inside(smashProps[i], 1)) smashProps.splice(i, 1);
+  }
+  for (const p of smashProps) {
+    const l = lamps.find((o) => Math.abs(o.x - p.x) < 15 && Math.abs(o.y - p.y) < 15);
+    if (!l) continue;
+    if (Math.abs(l.x - midX) < 1) p.x += p.x < l.x ? -18 : 18;
+    else if (Math.abs(l.y - midY) < 1) p.y += p.y < l.y ? -18 : 18;
   }
 
   // ── MASSIVELY PACKED HUMAN-ONLY CROWDS & GROUPS (TOPLULUKLAR) — ZERO ANIMALS! ──

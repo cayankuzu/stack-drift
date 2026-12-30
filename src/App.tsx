@@ -1,7 +1,6 @@
 import { CSSProperties, useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Lock, Maximize2, OctagonAlert, RotateCw, Zap } from 'lucide-react';
 import { CarPreview } from './components/CarPreview';
-import { CockpitOverlay } from './components/CockpitOverlay';
 import { DriverFace, DriverFacePreview, goreFor } from './components/DriverFace';
 import { GameOver, Outcome } from './components/GameOver';
 import { Hud, Target } from './components/Hud';
@@ -17,7 +16,9 @@ import { canFullscreen, enterImmersive, exitImmersive, isFullscreen, isStandalon
 import { applyUpgrades, buyUpgrade, completeMissions, missionAt, missionProgress, missionText, OLD_SAVE_KEY, parseSave, rankFor, SAVE_KEY, SaveData, scoreCoins, upgradesOf } from './game/progress';
 import { freshStats } from './game/rules';
 import { GameSettings, isTouchDevice, loadSettings, nextCameraMode, saveSettings } from './game/settings';
+import { thumbSteer } from './game/driveFeel';
 import { arcadeSound } from './game/sound';
+import { showTrouble, watchCard } from './trouble';
 import { T } from './i18n';
 import { IS_ANDROID_APP, publicUrl } from './platform';
 import { carName, driverName } from './labels';
@@ -284,7 +285,14 @@ export function App() {
     if (!canvas) return;
     recorder.current ??= new ClipRecorder();
     highlight.current ??= new Highlight();
-    const engine = new StackDriftEngine(canvas, (snap) => setHud(snap), (final) => settleRef.current(final), settingsRef.current, (p, done) => setLoading({ p, done }));
+    let engine: StackDriftEngine;
+    try {
+      engine = new StackDriftEngine(canvas, (snap) => setHud(snap), (final) => settleRef.current(final), settingsRef.current, (p, done) => setLoading({ p, done }));
+    } catch (e) {
+      showTrouble('card', e);
+      return;
+    }
+    watchCard(canvas);
     engine.setCar(CARS.find((c) => c.id === saveRef.current.selectedCarId) ?? CARS[0]);
     engine.setDriver(saveRef.current.selectedDriverId);
     engine.onFrame = (c) => {
@@ -314,12 +322,37 @@ export function App() {
     if (slowFrames.current > 80) recorder.current.cancel();
   }, [hud]);
 
+  // Between the garage and the street: the picture is cut dark and torn away, which also hides the moment the city is set up
+  const [cut, setCut] = useState(0);
+
+  // One listener for every button there is
+  useEffect(() => {
+    let last: Element | null = null;
+    const button = (e: Event) => (e.target instanceof Element ? e.target.closest('button:not(:disabled)') : null);
+    const over = (e: PointerEvent) => {
+      const b = e.pointerType === 'mouse' && !e.buttons ? button(e) : null;
+      if (b && b !== last) arcadeSound.playUi('over');
+      last = b;
+    };
+    const click = (e: MouseEvent) => {
+      const b = button(e);
+      if (b) arcadeSound.playUi(b.classList.contains('play') ? 'go' : 'tap');
+    };
+    document.addEventListener('pointerover', over);
+    document.addEventListener('click', click, true);
+    return () => {
+      document.removeEventListener('pointerover', over);
+      document.removeEventListener('click', click, true);
+    };
+  }, []);
+
   const start = (next: Mode) => {
     const engine = engineRef.current;
     if (!loading.done || !engine) return;
     const s = settingsRef.current;
     if (showTouch && s.autoFullscreen) void enterImmersive();
     arcadeSound.unlock();
+    setCut((n) => n + 1);
     runId.current++;
     toasted.current.clear();
     slowFrames.current = 0;
@@ -356,6 +389,7 @@ export function App() {
   const retry = () => start(modeRef.current);
 
   const toMenu = () => {
+    setCut((n) => n + 1);
     runId.current++;
     recorder.current?.cancel();
     setModal(null);
@@ -465,15 +499,17 @@ export function App() {
     if (!el || !eng) return;
     const rect = el.getBoundingClientRect();
     const norm = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
-    const clamped = Math.max(-1, Math.min(1, norm));
-    const dead = 0.1;
-    const analog = Math.abs(clamped) < dead ? 0 : Math.sign(clamped) * ((Math.abs(clamped) - dead) / (1 - dead));
+    const analog = thumbSteer(norm);
+    // The knob is the wheel in the player's hand: it goes where the thumb goes
+    el.style.setProperty('--thumb', String(Math.max(-1, Math.min(1, norm))));
     eng.input.steerAnalog = analog;
     eng.input.left = analog < -0.05;
     eng.input.right = analog > 0.05;
   };
   const clearClusterSteer = () => {
     clusterPointerId.current = null;
+    steerClusterRef.current?.style.setProperty('--thumb', '0');
+    steerClusterRef.current?.classList.remove('is-held');
     if (engineRef.current) {
       engineRef.current.input.steerAnalog = 0;
       engineRef.current.input.left = false;
@@ -488,7 +524,6 @@ export function App() {
     window.setTimeout(() => setNote((n) => (n === label ? '' : n)), 3200);
   };
 
-  const hpPct = Math.max(0, Math.min(100, (hud.hp / Math.max(1, hud.maxHp)) * 100));
   const nitroReady = hud.nitro >= 24 && !hud.nitroActive;
   const rage = hud.frenzy > 0 ? hud.frenzy / 8 : hud.rage;
   const stage = inGame ? 'is-hud' : panel ? 'is-result' : 'is-death';
@@ -499,6 +534,10 @@ export function App() {
     '--btn-opacity': settings.buttonOpacity,
   } as CSSProperties;
 
+  /** A pedal under glass still clicks. */
+  const tick = () => {
+    if (settings.haptics) navigator.vibrate?.(6);
+  };
   const holdInput = (key: 'throttle' | 'brake' | 'handbrake' | 'nitro', v: boolean) => {
     if (engineRef.current) engineRef.current.input[key] = v;
   };
@@ -506,6 +545,7 @@ export function App() {
     onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
       e.stopPropagation();
       e.currentTarget.setPointerCapture(e.pointerId);
+      tick();
       holdInput(key, true);
     },
     onPointerUp: (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -525,6 +565,8 @@ export function App() {
         e.stopPropagation();
         e.currentTarget.setPointerCapture(e.pointerId);
         clusterPointerId.current = e.pointerId;
+        e.currentTarget.classList.add('is-held');
+        tick();
         updateClusterSteer(e.clientX);
       }}
       onPointerMove={(e) => {
@@ -539,6 +581,7 @@ export function App() {
         <ChevronLeft size={28} />
       </div>
       <div className="cluster-divider" />
+      <div className="cluster-knob" />
       <div className={`cluster-half ${hud.steerVisual > 0.2 ? 'is-pressed' : ''}`}>
         <ChevronRight size={28} />
       </div>
@@ -602,6 +645,13 @@ export function App() {
     <div className={`game-viewport ${showTouch ? 'has-touch' : ''}`}>
       <canvas ref={canvasRef} className="game-canvas is-realistic" />
 
+      {cut > 0 && (
+        <div key={cut} className="cut" aria-hidden="true">
+          <i />
+          <b />
+        </div>
+      )}
+
       {!loading.done && (
         <div className="loading">
           <h1 className="logo">
@@ -616,20 +666,6 @@ export function App() {
 
       {inGame && hud.hitFlash > 0.02 && <div className="hit-flash-overlay" style={{ opacity: Math.min(0.75, hud.hitFlash * 0.72) }} aria-hidden="true" />}
       {inGame && <ScreenGoreOverlay splatterAlpha={hud.splatterAlpha} items={hud.screenSplatters} violence={hud.violence} />}
-      {inGame && isCockpit && (
-        <CockpitOverlay
-          steerVisual={hud.steerVisual}
-          speedKmh={hud.speedKmh}
-          rpm={hud.rpm}
-          gear={hud.gear}
-          hpPct={hpPct}
-          nitro={hud.nitro}
-          nitroActive={hud.nitroActive}
-          splatterAlpha={hud.splatterAlpha}
-          accentColor={activeCar.bodyColor}
-          realInterior={hud.realInterior}
-        />
-      )}
 
       {inGame && (
         <>

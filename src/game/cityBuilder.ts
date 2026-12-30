@@ -19,36 +19,33 @@ import { PropModel, realisticAssets } from './realisticAssets';
 import { allRooms, ROOM, roomGeometry, RoomSides } from './rubble';
 import {
   bakedFacade,
+  getSignAtlas,
+  SHOP_VARIANTS,
+  SIGN_COUNT,
   FACADE_TILE_H,
   FACADE_TILE_W,
   FacadeKind,
-  getBeamTexture,
   getFacade,
   getLightPoolTexture,
   getPixelSurfaceTexture,
   getRoadMarkingTexture,
   getSignTexture,
   mulberry32,
-  SIGN_COLORS,
-  SIGN_WORDS,
   STOREFRONT_H,
   TexStyle,
 } from './textures';
 import {
   BLOCK_SIZE,
   BuildingRect,
+  cellHash,
   DistrictType,
   getTerrainHeight,
-  getTerrainSlope,
   groundHeightAt,
   HALF_ROAD,
   KERB_H,
-  RAMP_CREST,
-  RAMP_H,
-  RAMP_HL,
-  RAMP_HW,
   SmashPropKind,
 } from './worldGen';
+import { lampPole, StreetLamps } from './streetLight';
 import { roadPaint, wetGround } from './wetGround';
 
 const texStyle = (): TexStyle => (isPixel() ? 'pixel' : 'realistic');
@@ -63,32 +60,150 @@ function nonIndexed(g: THREE.BufferGeometry) {
   return n;
 }
 
-function colored(g: THREE.BufferGeometry, color: number): THREE.BufferGeometry {
-  const n = nonIndexed(g);
-  const c = new THREE.Color(color);
-  const arr = new Float32Array(n.attributes.position.count * 3);
-  for (let i = 0; i < arr.length; i += 3) {
-    arr[i] = c.r;
-    arr[i + 1] = c.g;
-    arr[i + 2] = c.b;
+export type Part = [THREE.BufferGeometry, number];
+/**
+ * One shape out of many coloured ones. A new street needs thousands of them, so the numbers go straight into the final
+ * arrays instead of through four copies.
+ */
+export function merge(parts: Part[]): THREE.BufferGeometry {
+  let total = 0;
+  for (const [g] of parts) total += g.index ? g.index.count : g.attributes.position.count;
+  const pos = new Float32Array(total * 3);
+  const nor = new Float32Array(total * 3);
+  const uv = new Float32Array(total * 2);
+  const col = new Float32Array(total * 3);
+  let at = 0;
+  for (const [g, color] of parts) {
+    const p = g.attributes.position.array;
+    const n = g.attributes.normal.array;
+    const u = g.attributes.uv?.array;
+    const idx = g.index?.array;
+    const count = idx ? idx.length : g.attributes.position.count;
+    paintOf.set(color);
+    for (let k = 0; k < count; k++, at++) {
+      const v = idx ? idx[k] : k;
+      const a = at * 3;
+      const b = v * 3;
+      pos[a] = p[b];
+      pos[a + 1] = p[b + 1];
+      pos[a + 2] = p[b + 2];
+      nor[a] = n[b];
+      nor[a + 1] = n[b + 1];
+      nor[a + 2] = n[b + 2];
+      col[a] = paintOf.r;
+      col[a + 1] = paintOf.g;
+      col[a + 2] = paintOf.b;
+      if (u) {
+        uv[at * 2] = u[v * 2];
+        uv[at * 2 + 1] = u[v * 2 + 1];
+      }
+    }
   }
-  n.setAttribute('color', new THREE.BufferAttribute(arr, 3));
-  return n;
+  return new THREE.BufferGeometry()
+    .setAttribute('position', new THREE.BufferAttribute(pos, 3))
+    .setAttribute('normal', new THREE.BufferAttribute(nor, 3))
+    .setAttribute('uv', new THREE.BufferAttribute(uv, 2))
+    .setAttribute('color', new THREE.BufferAttribute(col, 3));
 }
+const paintOf = new THREE.Color();
 
-type Part = [THREE.BufferGeometry, number];
-function merge(parts: Part[]): THREE.BufferGeometry {
-  return mergeGeometries(parts.map(([g, c]) => colored(g, c)), false)!;
+/** The box every box is stretched from. */
+const BOX = (() => {
+  const g = new THREE.BoxGeometry(1, 1, 1);
+  return { p: g.attributes.position.array as Float32Array, n: g.attributes.normal.array as Float32Array, u: g.attributes.uv.array as Float32Array, i: new Uint16Array(g.index!.array) };
+})();
+export function bx(w: number, h: number, d: number, x = 0, y = 0, z = 0): THREE.BufferGeometry {
+  const p = new Float32Array(BOX.p.length);
+  for (let k = 0; k < p.length; k += 3) {
+    p[k] = BOX.p[k] * w + x;
+    p[k + 1] = (BOX.p[k + 1] + 0.5) * h + y;
+    p[k + 2] = BOX.p[k + 2] * d + z;
+  }
+  return new THREE.BufferGeometry()
+    .setAttribute('position', new THREE.BufferAttribute(p, 3))
+    .setAttribute('normal', new THREE.BufferAttribute(BOX.n.slice(), 3))
+    .setAttribute('uv', new THREE.BufferAttribute(BOX.u.slice(), 2))
+    .setIndex(new THREE.BufferAttribute(BOX.i.slice(), 1));
 }
-
-function bx(w: number, h: number, d: number, x = 0, y = 0, z = 0): THREE.BufferGeometry {
-  return new THREE.BoxGeometry(w, h, d).translate(x, y + h / 2, z);
-}
-function cyl(rt: number, rb: number, h: number, seg: number, x = 0, y = 0, z = 0): THREE.BufferGeometry {
+export function cyl(rt: number, rb: number, h: number, seg: number, x = 0, y = 0, z = 0): THREE.BufferGeometry {
   return new THREE.CylinderGeometry(rt, rb, h, isPixel() ? Math.min(seg, 8) : seg).translate(x, y + h / 2, z);
 }
 
-const vcMat = (roughness = 0.7, metalness = 0.1, key = '') => std(0xffffff, roughness, metalness, { vertexColors: true }, `vc_${key}`);
+export const vcMat = (roughness = 0.7, metalness = 0.1, key = '') => std(0xffffff, roughness, metalness, { vertexColors: true }, `vc_${key}`);
+
+/**
+ * Ledges, roofs, stairs and frames differ only in colour and shine. Both travel with the vertices, so one material
+ * draws all of them and a block needs a single draw call instead of six.
+ */
+let trim: THREE.MeshStandardMaterial | null = null;
+export function trimMat(): THREE.MeshStandardMaterial {
+  if (trim) return trim;
+  trim = new THREE.MeshStandardMaterial({ vertexColors: true });
+  trim.onBeforeCompile = (s) => {
+    s.vertexShader = s.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute vec2 surf;\nvarying vec2 vSurf;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSurf = surf;');
+    s.fragmentShader = s.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vSurf;')
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vSurf.x;')
+      .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vSurf.y;');
+  };
+  trim.customProgramCacheKey = () => 'trim';
+  return trim;
+}
+
+/** Can `trimMat` draw this part? Not when its material carries a picture, light or glass. */
+export function isTrim(o: THREE.Mesh): boolean {
+  const m = o.material as THREE.MeshStandardMaterial;
+  if (!m.isMeshStandardMaterial || (m as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial) return false;
+  if (m.map || m.normalMap || m.emissiveMap || m.transparent || m.flatShading || m.side !== THREE.FrontSide) return false;
+  if (m.emissive.getHex() !== 0 || m.envMapIntensity !== 1 || Object.hasOwn(m, 'onBeforeCompile')) return false;
+  return !m.vertexColors || (!!o.geometry.attributes.color && m.color.getHex() === 0xffffff);
+}
+
+/** All these parts, each where it stands in the world, as one shape for `trimMat`. */
+export function trimBatch(parts: THREE.Mesh[]): THREE.BufferGeometry {
+  let total = 0;
+  for (const { geometry: g } of parts) total += g.index ? g.index.count : g.attributes.position.count;
+  const pos = new Float32Array(total * 3);
+  const nor = new Float32Array(total * 3);
+  const col = new Float32Array(total * 3);
+  const surf = new Uint8Array(total * 2);
+  let at = 0;
+  for (const o of parts) {
+    const g = o.geometry;
+    const m = o.material as THREE.MeshStandardMaterial;
+    const e = o.matrixWorld.elements;
+    const p = g.attributes.position.array;
+    const n = g.attributes.normal.array;
+    const c = m.vertexColors ? g.attributes.color.array : null;
+    const idx = g.index?.array;
+    const count = idx ? idx.length : g.attributes.position.count;
+    const rough = Math.round(m.roughness * 255);
+    const metal = Math.round(m.metalness * 255);
+    for (let k = 0; k < count; k++, at++) {
+      const b = (idx ? idx[k] : k) * 3;
+      const a = at * 3;
+      pos[a] = e[0] * p[b] + e[4] * p[b + 1] + e[8] * p[b + 2] + e[12];
+      pos[a + 1] = e[1] * p[b] + e[5] * p[b + 1] + e[9] * p[b + 2] + e[13];
+      pos[a + 2] = e[2] * p[b] + e[6] * p[b + 1] + e[10] * p[b + 2] + e[14];
+      // Houses are turned and moved, never stretched; the shader brings the length back to one
+      nor[a] = e[0] * n[b] + e[4] * n[b + 1] + e[8] * n[b + 2];
+      nor[a + 1] = e[1] * n[b] + e[5] * n[b + 1] + e[9] * n[b + 2];
+      nor[a + 2] = e[2] * n[b] + e[6] * n[b + 1] + e[10] * n[b + 2];
+      col[a] = c ? c[b] : m.color.r;
+      col[a + 1] = c ? c[b + 1] : m.color.g;
+      col[a + 2] = c ? c[b + 2] : m.color.b;
+      surf[at * 2] = rough;
+      surf[at * 2 + 1] = metal;
+    }
+  }
+  return new THREE.BufferGeometry()
+    .setAttribute('position', new THREE.BufferAttribute(pos, 3))
+    .setAttribute('normal', new THREE.BufferAttribute(nor, 3))
+    .setAttribute('color', new THREE.BufferAttribute(col, 3))
+    .setAttribute('surf', new THREE.BufferAttribute(surf, 2, true));
+}
 
 /** Scales BoxGeometry UVs so one texture tile covers (tileW × tileH) world units on every face. */
 export function worldUVBox(w: number, h: number, d: number, tileW: number, tileH: number, roofTile = tileW): THREE.BoxGeometry {
@@ -172,7 +287,7 @@ export function shardGeometry(w: number, h: number, d: number): THREE.BufferGeom
   return cachedGeo(`shard_${rw}_${rh}_${rd}`, () => worldUVBox(rw, rh, rd, FACADE_TILE_W, FACADE_TILE_H));
 }
 
-const UNIT_PLANE = () => cachedGeo('unit_plane_flat', () => new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2));
+export const UNIT_PLANE = () => cachedGeo('unit_plane_flat', () => new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2));
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Surfaces
@@ -399,6 +514,16 @@ function signMat(word: string, color: string, day: number, night: number): THREE
   return m;
 }
 
+/** Big white shop windows stop short of glaring, so the goods and the name stay readable; thin coloured tubes keep their glow. */
+function softenWhites(shader: { fragmentShader: string }) {
+  shader.fragmentShader = shader.fragmentShader.replace(
+    '#include <emissivemap_fragment>',
+    `#include <emissivemap_fragment>
+    float lit = dot(totalEmissiveRadiance, vec3(0.2126, 0.7152, 0.0722));
+    if (lit > 0.6) totalEmissiveRadiance *= (0.6 + 0.42 * (1.0 - exp((0.6 - lit) / 0.42))) / lit;`
+  );
+}
+
 function facadeMat(kind: FacadeKind, variant: number): THREE.MeshStandardMaterial {
   const key = `${texStyle()}_${kind}_${variant}`;
   const c = facadeMatCache.get(key);
@@ -419,6 +544,7 @@ function facadeMat(kind: FacadeKind, variant: number): THREE.MeshStandardMateria
       color: new THREE.Color().setScalar(isGlass ? 1.5 : 1.15),
       envMapIntensity: isGlass ? 2.2 : 1,
     });
+    if (kind === 'storefront') m.onBeforeCompile = softenWhites;
     registerNightReactive(m, 'emissiveIntensity', kind === 'storefront' ? 0.9 : 0.35, kind === 'storefront' ? 1.9 : 1.6);
     facadeMatCache.set(key, m);
     return m;
@@ -443,6 +569,7 @@ function facadeMat(kind: FacadeKind, variant: number): THREE.MeshStandardMateria
 }
 
 function facadeFor(b: BuildingRect): FacadeKind {
+  if (b.facade) return b.facade;
   if (b.district === 'industrial' || b.district === 'overpass') return 'warehouse';
   if (b.district === 'plaza') return b.variant % 2 === 0 ? 'brick' : 'apartment';
   if (b.district === 'neonstrip') return b.variant % 2 === 1 ? 'neon' : 'glass';
@@ -479,13 +606,16 @@ export function buildBuildingMesh(b: BuildingRect): THREE.Group {
     buildGasStation(g, w, h, d);
   } else {
     const kind = facadeFor(b);
-    const fv = Math.floor(rnd() * 3);
+    const roll = rnd();
+    // The terraces of one block were built together, and its shops keep to two kinds of front: fewer materials to draw
+    const fv = b.facade ? b.variant % 3 : Math.floor(roll * 3);
+    const home = cellHash(Math.floor(b.x / BLOCK_SIZE), Math.floor(b.y / BLOCK_SIZE), 1291);
     const hasPodium = kind !== 'warehouse';
     const podiumH = hasPodium ? STOREFRONT_H : 0;
     if (hasPodium) {
       const podium = new THREE.Mesh(
         cachedGeo(`podium_${w}_${d}`, () => facadeBox(w + 1.2, STOREFRONT_H, d + 1.2, FACADE_TILE_W, STOREFRONT_H, 0.5).translate(0, STOREFRONT_H / 2, 0)),
-        facadeMat('storefront', Math.floor(rnd() * 3))
+        facadeMat('storefront', Math.floor(home * SHOP_VARIANTS) + (rnd() < 0.5 ? 0 : 1))
       );
       g.add(podium);
     }
@@ -562,6 +692,7 @@ export function buildBuildingMesh(b: BuildingRect): THREE.Group {
       beacon.name = 'beacon';
       g.add(beacon);
     }
+    if (b.front !== undefined && kind !== 'warehouse') dressFront(g, b, kind, podiumH, topY);
     if (kind === 'warehouse') {
       // Saw-tooth skylights + roll-up doors
       const st: Part[] = [];
@@ -577,8 +708,8 @@ export function buildBuildingMesh(b: BuildingRect): THREE.Group {
       g.add(new THREE.Mesh(merge([...st, ...doors]), vcMat(0.6, 0.4, 'wh')));
     }
     // Awnings (bazaar cafés)
-    if (b.hasAwning) {
-      const aw = awningMesh(w * 0.86, rnd() < 0.5 ? '#a3262b' : '#2b6a37');
+    if (b.hasAwning && b.front === undefined) {
+      const aw = awningMesh(w * 0.86, rnd() < 2 && home < 0.5 ? '#6e2024' : '#28452f');
       aw.position.z = d / 2 + 0.7;
       const arms: Part[] = [[bx(w * 0.86, 0.35, 0.35, 0, 14.0, d / 2 + 10.05), 0x3a3d42]];
       for (const s of [-1, 1]) arms.push([bx(0.35, 0.35, 9.4, s * w * 0.42, 14.0, d / 2 + 5.4), 0x3a3d42]);
@@ -592,7 +723,8 @@ export function buildBuildingMesh(b: BuildingRect): THREE.Group {
       const side = dice % 8 > 3 ? 1 : -1;
       const z = face * (d / 2 + 4.6);
       const x = side * w * 0.44;
-      const cloth = bannerMesh(dice % 48);
+      // One street hangs out one series, which also is a single thing to draw
+      const cloth = bannerMesh(Math.floor(home * 48));
       cloth.rotation.y = Math.PI / 2;
       cloth.position.set(x, STOREFRONT_H + 20, z);
       const rods: Part[] = [];
@@ -615,15 +747,12 @@ export function buildBuildingMesh(b: BuildingRect): THREE.Group {
       }
     }
     // Neon sign / billboard
-    if (b.hasNeonSign) {
-      const word = SIGN_WORDS[Math.floor(rnd() * SIGN_WORDS.length)];
-      const col = SIGN_COLORS[Math.floor(rnd() * SIGN_COLORS.length)];
+    if (b.hasNeonSign && b.front === undefined) {
       const signW = Math.min(w * 0.7, 44);
       const signH = signW / 4;
-      const mat = signMat(word, col, 1.1, 3.0);
       const sy = Math.min(h - signH - 6, podiumH + 6 + rnd() * Math.max(4, h * 0.25));
       const face = rnd() < 0.5 ? 1 : -1;
-      const sign = new THREE.Mesh(cachedGeo(`sign_${signW}`, () => new THREE.PlaneGeometry(signW, signH)), mat);
+      const sign = signMesh(Math.floor(rnd() * SIGN_COUNT), signW, signH);
       sign.position.set(0, sy + signH / 2, face * (d / 2 + 1.4));
       if (face < 0) sign.rotation.y = Math.PI;
       const back = new THREE.Mesh(bx(signW + 1.6, signH + 1.6, 1.2, 0, sy - 0.8, face * (d / 2 + 0.6)), std(0x14161a, 0.6, 0.4));
@@ -632,9 +761,7 @@ export function buildBuildingMesh(b: BuildingRect): THREE.Group {
       if (b.district === 'neonstrip' || (h > 140 && rnd() < 0.5)) {
         const bw2 = Math.min(topW * 0.9, 56);
         const bh2 = bw2 / 4;
-        const word2 = SIGN_WORDS[Math.floor(rnd() * SIGN_WORDS.length)];
-        const mat2 = signMat(word2, SIGN_COLORS[Math.floor(rnd() * SIGN_COLORS.length)], 1.0, 2.6);
-        const bb = new THREE.Mesh(cachedGeo(`bb_${bw2}`, () => new THREE.PlaneGeometry(bw2, bh2)), mat2);
+        const bb = signMesh(Math.floor(rnd() * SIGN_COUNT), bw2, bh2);
         bb.position.set(0, topY + 8 + bh2 / 2, topD * 0.3);
         const frame = new THREE.Mesh(
           merge([
@@ -652,6 +779,112 @@ export function buildBuildingMesh(b: BuildingRect): THREE.Group {
   setShadows(g, true, true);
   g.position.set(b.x, groundHeightAt(b.x, b.y), b.y);
   return g;
+}
+
+/** One of the painted neon signs. They all share a single picture, so a block draws its signs in one go. */
+function signMesh(pick: number, w: number, h: number): THREE.Mesh {
+  const i = pick % SIGN_COUNT;
+  const geo = cachedGeo(`sign_${i}_${w.toFixed(1)}_${h.toFixed(1)}`, () => {
+    const p = new THREE.PlaneGeometry(w, h);
+    const uv = p.attributes.uv as THREE.BufferAttribute;
+    for (let k = 0; k < uv.count; k++) uv.setXY(k, ((i % 4) + uv.getX(k)) / 4, 1 - (Math.floor(i / 4) + 1 - uv.getY(k)) / (SIGN_COUNT / 4));
+    return p;
+  });
+  const key = 'sign_atlas';
+  let m = signMatCache.get(key);
+  if (!m) {
+    m = new THREE.MeshBasicMaterial({ map: getSignAtlas() });
+    registerNightReactive(m, 'colorScale', 1.1, 2.9);
+    signMatCache.set(key, m);
+  }
+  return new THREE.Mesh(geo, m);
+}
+
+/** Steel stairs down the front of an old house: a landing on every floor and a ladder that ends above the shop. */
+function fireEscape(floors: number): THREE.BufferGeometry {
+  return cachedGeo(`escape_${floors}`, () => {
+    const p: Part[] = [];
+    const F = FACADE_TILE_H / 4;
+    const iron = 0x15171a;
+    for (let k = 0; k < floors; k++) {
+      const y = k * F + 1.5;
+      p.push([bx(14, 0.35, 4.4, 0, y, 2.3), 0x202327], [bx(14, 0.22, 0.22, 0, y + 5.4, 4.4), iron], [bx(14, 0.18, 0.18, 0, y + 2.8, 4.4), iron]);
+      for (const x of [-7, -3.5, 0, 3.5, 7]) p.push([bx(0.2, 5.4, 0.2, x, y, 4.4), iron]);
+      for (const x of [-7, 7]) p.push([bx(0.2, 0.22, 4.2, x, y + 5.4, 2.3), iron]);
+      if (k + 1 < floors) {
+        const s = k % 2 ? 1 : -1;
+        const len = Math.hypot(9, F);
+        for (const z of [1.5, 3]) p.push([new THREE.BoxGeometry(len, 0.55, 0.16).rotateZ(s * Math.atan2(F, 9)).translate(0, y + F / 2, z), iron]);
+        for (let q = 1; q < 9; q++) p.push([bx(1.1, 0.14, 1.5, s * (q - 4.5), y + (q / 9) * F, 2.25), 0x24272b]);
+      }
+    }
+    for (const x of [-6.4, -5]) p.push([bx(0.2, 9, 0.2, x, -6.5, 4.2), iron]);
+    for (let q = 0; q < 6; q++) p.push([bx(1.4, 0.16, 0.16, -5.7, -6 + q * 1.4, 4.2), iron]);
+    return merge(p);
+  });
+}
+
+/** What hangs on the street side of a terraced house: awning, fire stairs, air conditioners, pipes and an upright neon sign. */
+function dressFront(g: THREE.Group, b: BuildingRect, kind: FacadeKind, podiumH: number, topY: number) {
+  const across = b.front === 0 || b.front === 1;
+  const wide = (across ? b.halfW : b.halfH) * 2;
+  const out = across ? b.halfH : b.halfW;
+  const front = new THREE.Group();
+  front.rotation.y = [Math.PI, 0, -Math.PI / 2, Math.PI / 2][b.front!];
+  const rnd = mulberry32(Math.floor(b.x * 31 + b.y * 17));
+  const F = FACADE_TILE_H / 4;
+  const floors = Math.max(1, Math.floor((topY - podiumH - 3) / F));
+  const signSide = rnd() < 0.5 ? 1 : -1;
+  if (kind === 'brick' && rnd() < 0.75) {
+    const stairs = new THREE.Mesh(fireEscape(Math.min(6, floors)), vcMat(0.7, 0.2, 'balc'));
+    stairs.position.set(-signSide * Math.max(0, wide / 2 - 9.5) * 0.8, podiumH, out);
+    front.add(stairs);
+  }
+  const bits: Part[] = [];
+  const pipe = signSide * (wide / 2 - 1.2);
+  bits.push([cyl(0.38, 0.38, topY - 1, 6, pipe, 0.5, out + 0.5), 0x3a3f42]);
+  for (let k = 0; k < floors; k++) {
+    if (rnd() > (kind === 'apartment' ? 0.55 : 0.28)) continue;
+    const x = (rnd() - 0.5) * (wide - 9);
+    const y = podiumH + k * F + 1.2;
+    bits.push([bx(3.3, 2.3, 1.7, x, y, out + 1), 0x9b9a90], [bx(2, 1.7, 0.1, x - 0.3, y + 0.3, out + 1.88), 0x2b2d2e], [bx(0.16, k * F + 4, 0.16, x + 1.9, podiumH, out + 0.2), 0x1c1d1f]);
+  }
+  front.add(new THREE.Mesh(merge(bits), vcMat(0.7, 0.2, 'balc')));
+  if (b.hasAwning) {
+    // The shops of one street share the colour of their awnings
+    const street = cellHash(Math.floor(b.x / BLOCK_SIZE), Math.floor(b.y / BLOCK_SIZE), 1291);
+    const aw = awningMesh(wide * 0.86, rnd() < 2 && street < 0.5 ? '#6e2024' : '#28452f');
+    aw.position.z = out + 0.7;
+    const arms: Part[] = [[bx(wide * 0.86, 0.35, 0.35, 0, 14, out + 10.05), 0x3a3d42]];
+    for (const s of [-1, 1]) arms.push([bx(0.35, 0.35, 9.4, s * wide * 0.42, 14, out + 5.4), 0x3a3d42]);
+    front.add(aw, new THREE.Mesh(merge(arms), vcMat(0.5, 0.6, 'awning')));
+  }
+  if (b.hasNeonSign) {
+    // Upright, square to the street: a driver reads it from far down the road
+    const L = Math.min(34, Math.max(20, topY - podiumH - 8));
+    const D = L / 4;
+    const pick = Math.floor(rnd() * SIGN_COUNT);
+    const y = podiumH + 3 + L / 2;
+    const x = signSide * (wide / 2 - 4);
+    const z = out + 1.6 + D / 2;
+    for (const s of [-1, 1]) {
+      const face = signMesh(pick, L, D);
+      face.rotation.set(0, (s * Math.PI) / 2, Math.PI / 2, 'YXZ');
+      face.position.set(x + s * 0.62, y, z);
+      front.add(face);
+    }
+    front.add(
+      new THREE.Mesh(
+        merge([
+          [bx(1.1, L + 1, D + 1, x, y - L / 2 - 0.5, z), 0x101215],
+          [bx(0.4, 0.4, 2.4, x, y + L * 0.3, out + 1), 0x2a2c30],
+          [bx(0.4, 0.4, 2.4, x, y - L * 0.3, out + 1), 0x2a2c30],
+        ]),
+        vcMat(0.6, 0.4, 'frame')
+      )
+    );
+  }
+  g.add(front);
 }
 
 function buildBarn(g: THREE.Group, w: number, h: number, d: number) {
@@ -915,36 +1148,19 @@ export function buildTreeMesh(x: number, y: number, kind: 'oak' | 'pine', scale 
 // Street lamps & traffic lights
 // ─────────────────────────────────────────────────────────────────────────────
 function lampGeo() {
-  return cachedGeo(`lamp_${isPixel()}`, () => {
-    const curve = new THREE.QuadraticBezierCurve3(new THREE.Vector3(0, 26, 0), new THREE.Vector3(0, 31, 0), new THREE.Vector3(8, 31, 0));
-    const arm = new THREE.TubeGeometry(curve, isPixel() ? 4 : 10, 0.45, isPixel() ? 4 : 8, false);
-    const head = new THREE.BoxGeometry(5.2, 1.2, 2.6).translate(8.6, 30.6, 0);
-    return merge([
-      [cyl(1.6, 2.0, 2.2, 10), 0x22252a],
-      [cyl(0.6, 0.85, 26, 10, 0, 2), 0x2c3036],
-      [arm, 0x2c3036],
-      [head, 0x1d2025],
-    ]);
-  });
+  return cachedGeo('lamp', () => merge(lampPole().map((g, i): Part => [g, i > 2 ? 0x24272c : 0x33383e])));
+}
+const lampMetal = () => vcMat(0.45, 0.6, 'lamp');
+
+/** All standing lamps of the city. */
+export function buildStreetLamps(): StreetLamps {
+  return new StreetLamps(lampGeo(), lampMetal(), nightGlow(0xffffff, 0.2, 1.15, 'lampbulb'));
 }
 
-export function buildStreetLampMesh(x: number, y: number, rot: number, groundY = 0): THREE.Group {
+/** One lamp torn off its footing: dark, and free to tumble. */
+export function buildFallenLamp(x: number, y: number, rot: number, groundY = 0): THREE.Group {
   const g = new THREE.Group();
-  const pole = new THREE.Mesh(lampGeo(), vcMat(0.45, 0.6, 'lamp'));
-  pole.castShadow = false;
-  g.add(pole);
-  const bulb = new THREE.Mesh(cachedGeo('lamp_bulb', () => new THREE.BoxGeometry(4.2, 0.4, 1.9).translate(8.6, 29.9, 0)), nightGlow(0xffb86c, 0.7, 4.4, 'lampbulb'));
-  g.add(bulb);
-  const poolMat = additive(getLightPoolTexture(), 0xffad60, 0.42, 'lamppool');
-  if (!(poolMat as unknown as { _reg?: boolean })._reg) {
-    registerNightReactive(poolMat, 'opacity', 0.05, 0.48);
-    (poolMat as unknown as { _reg?: boolean })._reg = true;
-  }
-  const pool = new THREE.Mesh(UNIT_PLANE(), poolMat);
-  pool.scale.set(40, 1, 40);
-  pool.position.set(8.6, 0.14, 0);
-  pool.renderOrder = 3;
-  g.add(pool);
+  g.add(new THREE.Mesh(lampGeo(), lampMetal()));
   g.position.set(x, groundY, y);
   g.rotation.y = rot;
   return g;
@@ -1055,14 +1271,17 @@ function propGeo(kind: SmashPropKind, accent: number): THREE.BufferGeometry {
         break;
       }
       case 'planter': {
-        p.push([bx(11, 3.4, 5.4), 0x8f969d]);
-        p.push([bx(10.4, 0.5, 4.8, 0, 3.4, 0), 0x3b2a1e]);
-        for (let i = 0; i < 5; i++) {
-          const bush = new THREE.IcosahedronGeometry(2.2, isPixel() ? 0 : 1);
-          bush.translate(-4 + i * 2, 5.2 + (i % 2) * 0.5, 0);
-          p.push([bush, i % 2 ? 0x2f7a32 : 0x3a8c3c]);
+        // A concrete tub nobody waters: dry grass, a few stalks still green, and what people threw into it
+        const dice = mulberry32(77);
+        p.push([bx(11, 0.5, 5.4), 0x33342f], [bx(11.4, 3.2, 5.8, 0, 0.5, 0), 0x6f6e68], [bx(11.9, 0.6, 6.3, 0, 3.3, 0), 0x7c7a73], [bx(10.4, 0.2, 4.8, 0, 3.8, 0), 0x1d1712]);
+        for (let i = 0; i < 64; i++) {
+          const h = 1.8 + dice() * 3.4;
+          const blade = new THREE.CylinderGeometry(0, 0.16 + dice() * 0.12, h, 3, 1, true).translate(0, h / 2, 0);
+          blade.rotateZ((dice() - 0.5) * 1.5).rotateX((dice() - 0.5) * 1.1);
+          blade.translate((dice() - 0.5) * 9.4, 3.8, (dice() - 0.5) * 3.8);
+          p.push([blade, [0x4d4a26, 0x5f5530, 0x2f3b1f, 0x3d4524, 0x6b5b36][i % 5]]);
         }
-        for (let i = 0; i < 6; i++) p.push([bx(0.9, 0.9, 0.9, -4 + i * 1.6, 7.0, (i % 2) - 0.5), i % 3 ? 0xf43f5e : 0xfacc15]);
+        p.push([cyl(0.42, 0.42, 1.5, 7, 3.6, 3.9, 1.9), 0x7a1a18], [bx(1.5, 0.9, 1.1, -3.9, 3.9, 1.8), 0x8d8876]);
         break;
       }
       case 'dumpster': {
@@ -1181,85 +1400,6 @@ export function buildSmashPropMesh(kind: SmashPropKind, x: number, y: number, ro
 // ─────────────────────────────────────────────────────────────────────────────
 // Ramps, hydrants, barrels, pumps, pickups
 // ─────────────────────────────────────────────────────────────────────────────
-let rampTex: THREE.Texture | null = null;
-let rampTexStyle = '';
-function getRampMat(): THREE.MeshStandardMaterial {
-  if (!rampTex || rampTexStyle !== texStyle()) {
-    rampTexStyle = texStyle();
-    const c = document.createElement('canvas');
-    const s = isPixel() ? 64 : 256;
-    c.width = c.height = s;
-    const ctx = c.getContext('2d')!;
-    ctx.fillStyle = '#b58410';
-    ctx.fillRect(0, 0, s, s);
-    ctx.fillStyle = '#141518';
-    const k = s / 64;
-    for (let i = -64; i < 128; i += 16) {
-      ctx.beginPath();
-      ctx.moveTo(i * k, 0);
-      ctx.lineTo((i + 8) * k, 0);
-      ctx.lineTo((i - 20) * k, s);
-      ctx.lineTo((i - 28) * k, s);
-      ctx.closePath();
-      ctx.fill();
-    }
-    const t = new THREE.CanvasTexture(c);
-    t.colorSpace = THREE.SRGBColorSpace;
-    t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.repeat.set(2, 2);
-    if (isPixel()) t.magFilter = THREE.NearestFilter;
-    rampTex = t;
-  }
-  return std(0xffffff, 0.55, 0.3, { map: rampTex }, `ramp_${texStyle()}`);
-}
-
-export function buildRampMesh(x: number, y: number, angle: number): THREE.Group {
-  const g = new THREE.Group();
-  // 4-SIDED SYMMETRIC PYRAMID-TABLETOP LAUNCH RAMP: driveable smoothly up & off from ALL 4 sides (+X, -X, +Z, -Z)!
-  const deck = new THREE.Mesh(
-    cachedGeo('ramp_foursided_deck', () => {
-      const topR = RAMP_CREST * Math.SQRT2;
-      const botR = RAMP_HL * Math.SQRT2;
-      const pyr = new THREE.CylinderGeometry(topR, botR, RAMP_H, 4, 1);
-      pyr.rotateY(Math.PI / 4);
-      pyr.translate(0, RAMP_H / 2, 0);
-      return pyr;
-    }),
-    getRampMat()
-  );
-  const skirt = new THREE.Mesh(
-    cachedGeo('ramp_foursided_skirt', () =>
-      merge([
-        // Foundation base below ground so ramp sits flush on rolling hills
-        [bx(RAMP_HL * 2, 8, RAMP_HW * 2, 0, -8, 0), 0x262a31],
-        // 4 outer edge bumper strips
-        [bx(RAMP_HL * 2 + 0.6, 0.9, 1.4, 0, 0, RAMP_HW), 0x1a1e24],
-        [bx(RAMP_HL * 2 + 0.6, 0.9, 1.4, 0, 0, -RAMP_HW), 0x1a1e24],
-        [bx(1.4, 0.9, RAMP_HW * 2 + 0.6, RAMP_HL, 0, 0), 0x1a1e24],
-        [bx(1.4, 0.9, RAMP_HW * 2 + 0.6, -RAMP_HL, 0, 0), 0x1a1e24],
-      ])
-    ),
-    vcMat(0.45, 0.65, 'rampframe')
-  );
-  // Glowing crimson horror launch crest pad on the 4-way peak
-  const crestGlow = new THREE.Mesh(
-    cachedGeo('ramp_4way_crest', () => bx(RAMP_CREST * 2 - 0.6, 0.4, RAMP_CREST * 2 - 0.6, 0, RAMP_H - 0.05, 0)),
-    nightGlow(0xdc2626, 1.2, 3.4, 'rampcrest')
-  );
-  g.add(deck, skirt, crestGlow);
-  setShadows(g, true, true);
-  g.position.set(x, getTerrainHeight(x, y), y);
-  // Align ramp yaw & terrain slope pitch/roll smoothly
-  const { dhdx, dhdy } = getTerrainSlope(x, y);
-  const slopeAlong = dhdx * Math.cos(angle) + dhdy * Math.sin(angle);
-  const slopeAcross = -dhdx * Math.sin(angle) + dhdy * Math.cos(angle);
-  g.rotation.order = 'YXZ';
-  g.rotation.y = -angle;
-  g.rotation.z = Math.atan(slopeAlong);
-  g.rotation.x = Math.atan(slopeAcross);
-  return g;
-}
-
 export function buildHydrantMesh(x: number, y: number, groundY = 0): THREE.Group {
   const g = new THREE.Group();
   const m = new THREE.Mesh(
@@ -1331,59 +1471,6 @@ export function buildBarrelMesh(x: number, y: number, isGasPump = false, groundY
   return g;
 }
 
-export function buildMedkitMesh(x: number, y: number): THREE.Group {
-  const g = new THREE.Group();
-  const inner = new THREE.Group();
-  // White first-aid case with a green band, and a big floating cross that reads from far away
-  const box = new THREE.Mesh(
-    cachedGeo('medkit', () => merge([[bx(9.5, 6.2, 7, 0, 3.2, 0), 0xf1f3ee], [bx(9.8, 1.5, 7.3, 0, 3.1, 0), 0x12a150], [bx(3.6, 1, 1, 0, 6.9, 0), 0x23302a]])),
-    vcMat(0.45, 0.05, 'medkit')
-  );
-  const cross = new THREE.Mesh(
-    cachedGeo('medcross', () => mergeGeometries([new THREE.BoxGeometry(9, 3, 2.4).translate(0, 15, 0), new THREE.BoxGeometry(3, 9, 2.4).translate(0, 15, 0)])!),
-    glow(0x22ff7a, 2.2, 'medcross')
-  );
-  inner.add(box, cross);
-  // Crisp glowing emerald ground repair pad ring + soft green road glow (no solid spike!)
-  const padRing = new THREE.Mesh(
-    cachedGeo('med_ring', () => new THREE.RingGeometry(10.5, 14.0, 24).rotateX(-Math.PI / 2)),
-    glow(0x22c55e, 2.4, 'medring')
-  );
-  padRing.position.y = 0.52;
-  const halo = new THREE.Mesh(UNIT_PLANE(), additive(getLightPoolTexture(), 0x22e06a, 0.9, 'medhalo'));
-  halo.scale.set(38, 1, 38);
-  halo.position.y = 0.42;
-  halo.renderOrder = 3;
-  g.add(inner, padRing, halo);
-  inner.name = 'spin';
-  g.position.set(x, 0, y);
-  return g;
-}
-
-export function buildCoinMesh(x: number, y: number): THREE.Mesh {
-  const mesh = new THREE.Mesh(
-    cachedGeo('coin', () => {
-      // A struck coin: raised rim, sunken field and a skull standing proud on both sides
-      const rim = [[0, -0.34], [3.05, -0.34], [3.2, -0.62], [3.85, -0.62], [4.05, -0.42], [4.05, 0.42], [3.85, 0.62], [3.2, 0.62], [3.05, 0.34], [0, 0.34]];
-      const disc = new THREE.LatheGeometry(rim.map(([r, h]) => new THREE.Vector2(r, h)), 30).toNonIndexed();
-      disc.computeVertexNormals();
-      disc.rotateX(Math.PI / 2);
-      const skull = new THREE.Shape();
-      skull.moveTo(-0.95, -1.9).lineTo(0.95, -1.9).lineTo(1.0, -0.95).bezierCurveTo(2.5, -0.5, 2.3, 2.1, 0, 2.1).bezierCurveTo(-2.3, 2.1, -2.5, -0.5, -1.0, -0.95);
-      skull.closePath();
-      for (const sx of [-1, 1]) skull.holes.push(new THREE.Path().absellipse(sx * 0.82, 0.35, 0.5, 0.56, 0, Math.PI * 2, true));
-      skull.holes.push(new THREE.Path().moveTo(0, -0.25).lineTo(-0.28, -0.8).lineTo(0.28, -0.8));
-      const relief = new THREE.ExtrudeGeometry(skull, { depth: 1.1, bevelEnabled: false, curveSegments: 8 }).translate(0, 0, -0.55);
-      relief.clearGroups();
-      return mergeGeometries([disc, relief], false)!;
-    }),
-    std(0xffb52e, 0.28, 0.9, { emissive: 0x6b3a00, emissiveIntensity: 0.45, envMapIntensity: 1.6 }, 'coin')
-  );
-  mesh.position.set(x, 7.5, y);
-  mesh.castShadow = true;
-  return mesh;
-}
-
 export function buildFountainMesh(x: number, y: number, groundY = 0): THREE.Group {
   const g = new THREE.Group();
   // Real PBR weathered concrete fountain (never flat untextured white stone!)
@@ -1412,67 +1499,6 @@ export function buildFountainMesh(x: number, y: number, groundY = 0): THREE.Grou
 // ─────────────────────────────────────────────────────────────────────────────
 // Crazy-Taxi checkpoint gate: twin pylons, holographic ring, sky beam
 // ─────────────────────────────────────────────────────────────────────────────
-export interface CheckpointRig {
-  group: THREE.Group;
-  ring: THREE.Mesh;
-  arrow: THREE.Mesh;
-  beam: THREE.Mesh;
-}
-
-export function buildCheckpointGate(): CheckpointRig {
-  const g = new THREE.Group();
-  const cyan = glow(0x22d3ee, 3.2, 'cpcyan');
-  const pylonGeo = merge([
-    [bx(5, 2, 5, 0, 0, 0), 0x16181c],
-    [bx(3.4, 48, 3.4, 0, 2, 0), 0x22262c],
-  ]);
-  for (const z of [-36, 36]) {
-    const p = new THREE.Mesh(pylonGeo, vcMat(0.4, 0.7, 'pylon'));
-    p.position.z = z;
-    p.castShadow = true;
-    g.add(p);
-    const strip = new THREE.Mesh(bx(0.6, 44, 3.6, 1.9, 4, 0), cyan);
-    strip.position.z = z;
-    g.add(strip);
-  }
-  const top = new THREE.Mesh(bx(4, 4, 76, 0, 48, 0), cyan);
-  g.add(top);
-  const ring = new THREE.Mesh(
-    new THREE.TorusGeometry(26, 1.1, 8, 64),
-    new THREE.MeshBasicMaterial({ color: new THREE.Color(0x67e8f9).multiplyScalar(2.2), transparent: true, opacity: 0.85 })
-  );
-  ring.rotation.y = Math.PI / 2;
-  ring.position.y = 26;
-  g.add(ring);
-  const floor = new THREE.Mesh(UNIT_PLANE(), additive(getLightPoolTexture(), 0x22d3ee, 0.8, 'cpfloor'));
-  floor.scale.set(110, 1, 110);
-  floor.position.y = 0.5;
-  floor.renderOrder = 3;
-  g.add(floor);
-  const beam = new THREE.Mesh(
-    new THREE.CylinderGeometry(10, 22, 520, 24, 1, true),
-    new THREE.MeshBasicMaterial({ map: getBeamTexture(), color: 0x22d3ee, transparent: true, opacity: 0.3, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true })
-  );
-  (beam.material as THREE.MeshBasicMaterial).map!.wrapT = THREE.ClampToEdgeWrapping;
-  beam.rotation.x = Math.PI; // bright at the ground, fading up
-  beam.position.y = 260;
-  beam.renderOrder = 15;
-  g.add(beam);
-  const arrowShape = new THREE.Shape();
-  arrowShape.moveTo(0, -8);
-  arrowShape.lineTo(8, 2);
-  arrowShape.lineTo(3, 2);
-  arrowShape.lineTo(3, 9);
-  arrowShape.lineTo(-3, 9);
-  arrowShape.lineTo(-3, 2);
-  arrowShape.lineTo(-8, 2);
-  arrowShape.closePath();
-  const arrow = new THREE.Mesh(new THREE.ExtrudeGeometry(arrowShape, { depth: 2, bevelEnabled: false }).translate(0, 0, -1), glow(0xfacc15, 3, 'cparrow'));
-  arrow.position.y = 72;
-  g.add(arrow);
-  return { group: g, ring, arrow, beam };
-}
-
 export function buildSkyBirds(): THREE.Group | null {
   return null;
 }

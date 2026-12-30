@@ -2,7 +2,7 @@
 // The sky picture knows nothing about the street, so the shader follows each mirrored ray to the rows of houses along the
 // road and paints a simple city there. It costs a few sums per pixel and slides over the bonnet without a jump.
 import * as THREE from 'three';
-import { BLOCK_SIZE, HALF_ROAD } from './worldGen';
+import { BLOCK_SIZE, HALF_ROAD, LAMP_ARM, LAMP_HEIGHT, LAMP_IN } from './worldGen';
 
 const shared = { uCityNight: { value: 1 }, uCityOn: { value: 1 }, uCityAir: { value: new THREE.Color(0x223044) }, uCityWet: { value: 0 } };
 
@@ -15,7 +15,8 @@ export function setCityMirror(on: boolean, night: number, air: THREE.Color, wet:
 
 const BLOCK = BLOCK_SIZE.toFixed(1);
 const WALL = (HALF_ROAD + 30).toFixed(1);
-const LAMP = (HALF_ROAD - 3).toFixed(1);
+const LAMP = (LAMP_IN - LAMP_ARM * Math.SQRT1_2).toFixed(1);
+const CURB = `${(LAMP_IN - LAMP_ARM).toFixed(1)}, ${(BLOCK_SIZE / 2).toFixed(1)}`;
 
 const CITY = /* glsl */ `
   uniform float uCityNight;
@@ -61,10 +62,12 @@ const CITY = /* glsl */ `
     col = mix(col, lit * mix(0.5, 2.4, uCityNight), shop * 0.85);
     float air = 1.0 - exp(-t * 0.0016);
     col = mix(col, uCityAir, air);
-    // Street lamps on their arms over the corners
-    float tl = (30.0 - up) / q.y;
+    // Street lamps on their arms over the corners and halfway along the block
+    float tl = (${LAMP_HEIGHT.toFixed(1)} - up) / q.y;
     vec2 lp = p.xz + q.xz * tl;
-    lp = abs(lp - floor(lp / ${BLOCK} + 0.5) * ${BLOCK}) - ${LAMP};
+    lp = abs(lp - floor(lp / ${BLOCK} + 0.5) * ${BLOCK});
+    lp = lp.x < lp.y ? lp : lp.yx;
+    lp = lp.y > 185.0 ? lp - vec2(${CURB}) : lp - ${LAMP};
     float size = 5.0 + tl * (0.02 + blur * 0.6);
     float lamp = tl > 0.0 && tl < 700.0 ? exp(-dot(lp, lp) / (size * size)) * 25.0 / (size * size) : 0.0;
     float far = 1.0 - smoothstep(380.0, 860.0, t);

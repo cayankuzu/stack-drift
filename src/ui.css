@@ -337,3 +337,20 @@ kbd { display: inline-block; min-width: 24px; padding: 3px 7px; margin-right: 4p
 @media (prefers-reduced-motion: reduce) {
   .stage, .stage-face, .driver-face, .frenzy-veil, .bust, .clock, .hp-bar i, .stars .on { animation: none !important; transition: none !important; }
 }
+
+/* ── when something breaks ── */
+.trouble { position: fixed; inset: 0; z-index: 200; display: grid; place-content: center; justify-items: start; gap: 14px; padding: 6vh max(24px, 12vw); background: radial-gradient(ellipse at 30% 40%, #2a0a0e, #0a0405 70%); color: var(--bone); }
+.trouble h1 { font: 400 clamp(28px, 6vh, 54px)/1.05 var(--display); }
+.trouble p { max-width: 560px; color: var(--dim); font-size: 16px; line-height: 1.5; }
+.trouble div { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
+
+/* ── cut between garage and street ── */
+.cut { position: fixed; inset: 0; z-index: 80; pointer-events: none; }
+.cut i, .cut b { position: absolute; inset: 0; animation: cut 0.62s cubic-bezier(0.65, 0, 0.25, 1) both; }
+.cut b { background: #0a0405; }
+.cut i { background: var(--blood); animation-delay: 0.05s; }
+@keyframes cut {
+  0%, 16% { clip-path: polygon(-26% 0, 126% 0, 126% 100%, 0 100%); }
+  100% { clip-path: polygon(100% 0, 126% 0, 126% 100%, 126% 100%); }
+}
+@media (prefers-reduced-motion: reduce) { .cut { display: none; } }

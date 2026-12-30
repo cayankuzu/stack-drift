@@ -220,7 +220,8 @@ export function Hud(p: HudProps) {
       </header>
 
       <Radar hud={hud} />
-      {!p.isCockpit && <Speedometer hud={hud} />}
+      {/* The instruments in the car do this job; a phone screen is too small to read them */}
+      {(!p.isCockpit || p.showTouch || !hud.realInterior) && <Speedometer hud={hud} />}
       {hpPct < 30 && <div className="damage-vignette" />}
       {hud.frenzy > 0 && <div className="frenzy-veil" />}
       {hud.driftPts > 0 && (

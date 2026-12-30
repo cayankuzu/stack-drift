@@ -203,7 +203,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   shadows: true,
   hdrReflections: true,
   bloom: false,
-  atmosphere: 'sunset',
+  atmosphere: 'neon',
   violence: GORE_LEVELS[0],
   muted: false,
   volume: 0.85,

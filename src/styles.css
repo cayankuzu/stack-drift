@@ -58,170 +58,28 @@ body,
 }
 
 /* ── 1ST-PERSON INSIDE-CAR COCKPIT OVERLAY ── */
-.cockpit-overlay {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 15;
-  overflow: hidden;
-}
 
-.cockpit-cabin-frame {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-}
 
-.cockpit-roof-bar {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  display: flex;
-  justify-content: center;
-}
 
-.cockpit-mirror {
-  margin-top: 22px;
-  width: 124px;
-  height: 28px;
-  background: #0b101b;
-  border: 3px solid #334155;
-  border-radius: 6px;
-  padding: 3px;
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.55);
-}
 
-.cockpit-mirror-glass {
-  width: 100%;
-  height: 100%;
-  background: linear-gradient(180deg, #3b1d5a 0%, #9d3a68 55%, #1e293b 100%);
-  opacity: 0.85;
-}
 
-.cockpit-cracks,
-.cockpit-splatter {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-}
 
-.cockpit-dash-v4 {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: clamp(104px, 18vh, 148px);
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  gap: clamp(16px, 5vw, 56px);
-  padding-top: 12px;
-  padding-right: clamp(0px, 12vw, 150px);
-}
 
-.cockpit-driver-zone {
-  position: relative;
-  display: flex;
-  align-items: center;
-}
 
-.cockpit-wheel-wrap {
-  position: relative;
-  width: clamp(134px, 24vh, 182px);
-  height: clamp(134px, 24vh, 182px);
-  margin-top: -72px;
-}
 
-.cockpit-wheel-svg {
-  width: 100%;
-  height: 100%;
-  transition: transform 0.05s linear;
-  filter: drop-shadow(0 6px 0 rgba(0, 0, 0, 0.5));
-}
 
-.cockpit-cluster {
-  background: #020617;
-  border: 3px solid #334155;
-  border-radius: 10px;
-  padding: 7px 14px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  min-width: 132px;
-}
 
-.cluster-rpm {
-  display: flex;
-  gap: 4px;
-}
 
-.rpm-led {
-  width: 10px;
-  height: 6px;
-  background: #1e293b;
-}
 
-.rpm-led.is-on {
-  background: #22c55e;
-}
 
-.rpm-led.is-on.is-red {
-  background: #ef4444;
-}
 
-.cluster-speed {
-  display: flex;
-  align-items: baseline;
-  gap: 5px;
-  font-family: 'JetBrains Mono', monospace;
-}
 
-.cluster-speed strong {
-  font-size: 26px;
-  font-weight: 800;
-  color: #38bdf8;
-  line-height: 1;
-}
 
-.cluster-speed span {
-  font-size: 10px;
-  color: #94a3b8;
-  font-weight: 700;
-}
 
-.cluster-status-row {
-  display: flex;
-  gap: 6px;
-}
 
-.cluster-lamp {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 9.5px;
-  font-weight: 800;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: #1e293b;
-  color: #475569;
-}
 
-.cluster-lamp.is-danger {
-  background: #dc2626;
-  color: #ffffff;
-}
 
-.cluster-lamp.is-ready {
-  background: #0284c7;
-  color: #e0f2fe;
-}
 
-.cluster-lamp.is-nitro {
-  background: #facc15;
-  color: #18181b;
-}
 
 /* ── ERGONOMIC MOBILE / TABLET / DESKTOP CONTROL DOCK ── */
 .touch-dock {
@@ -786,20 +644,6 @@ body,
 }
 
 /* Real modelled interior: only the digital cluster, cracks & splatter */
-.cockpit-overlay.is-real-interior .cockpit-dash-v4 {
-  justify-content: center;
-  background: none;
-  border: none;
-  box-shadow: none;
-  height: auto;
-  bottom: calc(var(--btn-bottom, 22px) + 96px);
-}
-.cockpit-overlay.is-real-interior .cockpit-cluster {
-  background: rgba(5, 8, 14, 0.66);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
-  border-radius: 14px;
-}
 
 /* ── v6: ergonomic auto-gas & real pedals (gas / brake / handbrake / nitro) ── */
 .action-cluster.is-autogas {
@@ -950,9 +794,6 @@ button {
     font-size: 10.5px;
     padding: 0 5px;
   }
-  .cockpit-overlay.is-real-interior .cockpit-dash-v4 {
-    bottom: calc(var(--btn-bottom, 22px) + env(safe-area-inset-bottom, 0px) + 148px);
-  }
 }
 
 /* Portrait phones (<= 520px: iPhone 14/15/Pro Max, Pixel, Galaxy S) */
@@ -1015,23 +856,6 @@ button {
   }
 
   /* Cockpit overlay */
-  .cockpit-dash-v4 {
-    gap: 10px;
-    height: 92px;
-    padding-right: 0;
-  }
-  .cockpit-wheel-wrap {
-    width: 104px;
-    height: 104px;
-    margin-top: -42px;
-  }
-  .cockpit-cluster {
-    transform: scale(0.84);
-    transform-origin: bottom center;
-  }
-  .cockpit-overlay.is-real-interior .cockpit-dash-v4 {
-    bottom: calc(var(--btn-bottom, 22px) + env(safe-area-inset-bottom, 0px) + 144px);
-  }
 }
 
 /* Small phones (<= 385px: 360×640, 375×667 iPhone SE) */
@@ -1134,18 +958,6 @@ button {
   .action-cluster.is-pedals .pedal-brake,
   .action-cluster.is-pedals .gas-pad {
     height: min(17dvh, calc(64px * var(--btn-scale, 1)));
-  }
-  .cockpit-cluster {
-    transform: scale(0.75);
-    transform-origin: bottom center;
-  }
-  .cockpit-wheel-wrap {
-    width: 96px;
-    height: 96px;
-    margin-top: -36px;
-  }
-  .cockpit-overlay.is-real-interior .cockpit-dash-v4 {
-    bottom: calc(min(var(--btn-bottom, 22px), 14px) + env(safe-area-inset-bottom, 0px) + 10px);
   }
 }
 
@@ -1536,4 +1348,26 @@ a {
   .action-cluster.is-pedals .gas-pad {
     height: min(26dvh, calc(62px * var(--btn-scale, 1)));
   }
+}
+
+/* Thumb on the steering strip: a knob that goes with it */
+.steer-cluster { position: relative; }
+.cluster-knob {
+  position: absolute;
+  top: 50%;
+  left: calc(50% + var(--thumb, 0) * 38%);
+  width: 46px;
+  height: 46px;
+  margin: -23px 0 0 -23px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 35%, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0.08) 70%);
+  border: 1.5px solid rgba(255, 255, 255, 0.5);
+  opacity: 0;
+  transform: scale(0.8);
+  transition: opacity 0.12s, transform 0.12s;
+  pointer-events: none;
+}
+.steer-cluster.is-held .cluster-knob {
+  opacity: 1;
+  transform: none;
 }

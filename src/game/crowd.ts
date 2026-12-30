@@ -4,7 +4,7 @@
 // blood soak level, so hundreds of properly animated people cost only a handful of draw calls.
 import * as THREE from 'three';
 import { QuatHumanKey, realisticAssets } from './realisticAssets';
-import { createCrowdMaterial, CrowdClip, SEVER_BIT, SkinnedArchetype } from './skinnedCrowd';
+import { createCrowdMaterial, CrowdClip, CrowdClipName, NO_PHONE, SEVER_BIT, SkinnedArchetype } from './skinnedCrowd';
 
 export interface CrowdMemberView {
   archetypeIdx: number;
@@ -18,6 +18,10 @@ export interface CrowdMemberView {
   idle: boolean;
   fleeing: boolean;
   animPhase: number;
+  /** What the body does instead of plain standing, walking or running. */
+  pose?: CrowdClipName;
+  /** Seconds since a pose that runs only once began. */
+  poseT?: number;
   dead?: 'flying' | 'corpse' | 'shredded' | 'vanish';
   rotX: number;
   rotZ: number;
@@ -69,7 +73,7 @@ export class InstancedCrowd {
   public initFromAssets() {
     if (this.pools.length > 0) return;
     for (const def of realisticAssets.getSkinnedCrowd()) {
-      const mesh = new THREE.InstancedMesh(def.geometry, createCrowdMaterial(def.animTex), MAX_PER_ARCHETYPE);
+      const mesh = new THREE.InstancedMesh(def.geometry, createCrowdMaterial(def.animTex, def.unit), MAX_PER_ARCHETYPE);
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       const crowdAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_PER_ARCHETYPE * 3), 3);
       crowdAttr.setUsage(THREE.DynamicDrawUsage);
@@ -107,7 +111,9 @@ export class InstancedCrowd {
     let frame: number;
     let lift = 0;
     if (h.alive) {
-      if (h.fleeing) frame = frameOf(clips.panic, h.animPhase / TAU);
+      if (h.pose === 'dive') frame = clips.dive.start + Math.min(clips.dive.count - 1, Math.floor(((h.poseT ?? 0) / 0.6) * clips.dive.count));
+      else if (h.pose) frame = frameOf(clips[h.pose], h.animPhase / TAU);
+      else if (h.fleeing) frame = frameOf(clips.panic, h.animPhase / TAU);
       else if (h.idle) frame = frameOf(clips.idle, h.animPhase / TAU);
       else frame = frameOf(clips.walk, h.animPhase / TAU);
     } else if (h.dead === 'corpse') {
@@ -128,7 +134,7 @@ export class InstancedCrowd {
     p.mesh.setMatrixAt(idx, _rootMat);
     p.mesh.setColorAt(idx, h.tint);
 
-    let sever = 0;
+    let sever = h.alive && (h.pose === 'film' || h.pose === 'phone') ? 0 : NO_PHONE;
     if (h.severed) for (const s of h.severed) sever |= SEVER_BIT[s] ?? 0;
     const blood = h.blood ?? (h.alive ? 0 : h.dead === 'corpse' ? 0.62 : 0.45);
     const a = p.crowdAttr.array as Float32Array;

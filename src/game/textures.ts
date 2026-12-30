@@ -72,15 +72,18 @@ export interface BakedFacade {
   emissiveMap: THREE.Texture;
 }
 export const FACADE_KINDS: readonly FacadeKind[] = ['glass', 'office', 'brick', 'apartment', 'neon', 'warehouse', 'storefront'];
+/** Ready-made fronts per kind; there are twice as many shops, they stand at eye level. */
 export const FACADE_VARIANTS = 3;
+export const SHOP_VARIANTS = 6;
+const variantsOf = (kind: FacadeKind) => (kind === 'storefront' ? SHOP_VARIANTS : FACADE_VARIANTS);
 const baked = new Map<string, BakedFacade>();
-export const bakedFacade = (kind: FacadeKind, variant: number) => baked.get(`${kind}_${variant % FACADE_VARIANTS}`) ?? null;
+export const bakedFacade = (kind: FacadeKind, variant: number) => baked.get(`${kind}_${variant % variantsOf(kind)}`) ?? null;
 
 export async function loadBakedFacades(dir: string, fine: boolean, load: (url: string, srgb: boolean) => Promise<THREE.Texture | null>) {
   const base = fine ? dir : `${dir}s/`;
   await Promise.all(
     FACADE_KINDS.flatMap((kind) =>
-      Array.from({ length: FACADE_VARIANTS }, async (_, v) => {
+      Array.from({ length: variantsOf(kind) }, async (_, v) => {
         const id = `${kind}_${v}`;
         const [map, normalMap, ormMap, emissiveMap] = await Promise.all([
           load(`${base}${id}_col.webp`, true),
@@ -432,6 +435,63 @@ export const SIGN_WORDS = ['OTEL', 'KEBAP 24', 'BAR', 'KASAP', 'MORG', 'PİZZA',
 export const SIGN_COLORS = ['#dc2626', '#b91c1c', '#d97706', '#e11d48', '#0891b2', '#9333ea', '#ea580c'];
 const signCache = new Map<string, THREE.Texture>();
 
+/** Thirty-two neon signs on one picture, four to a row: bent glass tubes on a dark, dirty board. */
+export const SIGN_COUNT = 32;
+let signAtlas: THREE.Texture | null = null;
+export function getSignAtlas(): THREE.Texture {
+  if (signAtlas) return signAtlas;
+  const W = 512;
+  const H = 128;
+  const [cv, c] = canvas(W * 4, (H * SIGN_COUNT) / 4);
+  const rnd = mulberry32(2024);
+  const words = [...SIGN_WORDS, 'BİLARDO', 'DÖVME', 'REHİN', 'TEKEL'];
+  for (let i = 0; i < SIGN_COUNT; i++) {
+    const x = (i % 4) * W;
+    const y = Math.floor(i / 4) * H;
+    const col = SIGN_COLORS[(i * 3 + Math.floor(i / 4)) % SIGN_COLORS.length];
+    const word = words[(i * 5) % words.length];
+    const tubes = i % 3 !== 0;
+    c.save();
+    c.beginPath();
+    c.rect(x, y, W, H);
+    c.clip();
+    c.fillStyle = tubes ? '#09090d' : shade(col, -0.45);
+    c.fillRect(x, y, W, H);
+    c.font = `${i % 2 ? '900' : '700'} ${i % 2 ? 84 : 92}px ${i % 2 ? 'Impact, "Arial Black"' : '"Plus Jakarta Sans", Arial'}, sans-serif`;
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.lineJoin = 'round';
+    const mx = x + W / 2;
+    const my = y + H / 2 + 5;
+    if (tubes) {
+      c.shadowColor = col;
+      c.shadowBlur = 26;
+      c.strokeStyle = col;
+      c.lineWidth = 9;
+      c.strokeRect(x + 12, y + 12, W - 24, H - 24);
+      c.strokeText(word, mx, my, W * 0.8);
+      c.shadowBlur = 0;
+      c.strokeStyle = shade(col, 0.72);
+      c.lineWidth = 3;
+      c.strokeRect(x + 12, y + 12, W - 24, H - 24);
+      c.strokeText(word, mx, my, W * 0.8);
+      c.fillStyle = '#09090d';
+      c.fillText(word, mx, my, W * 0.8);
+    } else {
+      c.fillStyle = '#e8dfca';
+      c.fillText(word, mx, my, W * 0.84);
+    }
+    for (let k = 0; k < 16; k++) {
+      c.fillStyle = `rgba(10,8,6,${0.1 + rnd() * 0.3})`;
+      c.fillRect(x + rnd() * W, y + rnd() * H * 0.6, 2 + rnd() * 9, 20 + rnd() * H);
+    }
+    c.restore();
+  }
+  signAtlas = toTexture(cv, 'realistic', true, false);
+  return signAtlas;
+}
+
+
 export function getSignTexture(word: string, color: string, style: TexStyle): THREE.Texture {
   const key = `${style}_${word}_${color}`;
   const cached = signCache.get(key);
@@ -521,7 +581,7 @@ export function getRoadMarkingTexture(style: TexStyle): THREE.Texture {
   };
 
   // Double-yellow centre line (each cell paints its half at the cell edge)
-  paint('#f2c230');
+  paint('#c9982a', 0.86);
   const yw = Math.max(1, u(1.5));
   const yo = u(1.2);
   ctx.fillRect(road, yo, S - road * 2, yw); // top edge
@@ -530,7 +590,7 @@ export function getRoadMarkingTexture(style: TexStyle): THREE.Texture {
   ctx.fillRect(S - yo - yw, road, yw, S - road * 2); // right edge
 
   // White lane dashes (3 wide lanes per direction across HALF_ROAD = 100)
-  paint('#eef1f4');
+  paint('#c9cbc8', 0.86);
   const dash = u(18);
   const gap = u(16);
   const lw = Math.max(1, u(1.2));
@@ -563,7 +623,7 @@ export function getRoadMarkingTexture(style: TexStyle): THREE.Texture {
       else ctx.fillRect(across, at, stripeW, zebraLen);
     }
   };
-  paint('#f4f6f8', 0.9);
+  paint('#cfd0cc', 0.86);
   drawZebra(true, road + u(3), false);
   drawZebra(true, S - road - u(3) - zebraLen, false);
   drawZebra(true, road + u(3), true);
@@ -606,6 +666,27 @@ export function getRoadMarkingTexture(style: TexStyle): THREE.Texture {
     }
   }
   ctx.globalAlpha = 1;
+
+  // Years of tyres have eaten into the paint: chipped spots, and worn thin where the wheels cross it
+  if (!pixel) {
+    ctx.globalCompositeOperation = 'destination-out';
+    for (let i = 0; i < 26000; i++) {
+      ctx.fillStyle = `rgba(0,0,0,${0.25 + rnd() * 0.6})`;
+      const r = 1 + rnd() * rnd() * 5;
+      ctx.fillRect(rnd() * S, rnd() * S, r, 1 + rnd() * 3);
+    }
+    for (let i = 0; i < 420; i++) {
+      const r = u(2 + rnd() * 9);
+      const x = rnd() * S;
+      const y = rnd() * S;
+      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+      g.addColorStop(0, `rgba(0,0,0,${0.35 + rnd() * 0.45})`);
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+    ctx.globalCompositeOperation = 'source-over';
+  }
 
   // Manhole covers
   if (!pixel) {
@@ -710,18 +791,38 @@ export function getSoftParticleTexture(): THREE.Texture {
 /** Puffy smoke sprite with noisy edges. */
 export function getSmokeTexture(): THREE.Texture {
   return cachedSprite('smoke', () => {
-    const [c, ctx] = canvas(128, 128);
+    // Billows, not a cotton ball: layered noise bent by itself, light on top and darker below
+    const N = 192;
+    const [c, ctx] = canvas(N, N);
     const rnd = mulberry32(9);
-    for (let i = 0; i < 26; i++) {
-      const x = 64 + (rnd() - 0.5) * 50;
-      const y = 64 + (rnd() - 0.5) * 50;
-      const rr = 18 + rnd() * 26;
-      const g = ctx.createRadialGradient(x, y, 0, x, y, rr);
-      g.addColorStop(0, 'rgba(255,255,255,0.22)');
-      g.addColorStop(1, 'rgba(255,255,255,0)');
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, 128, 128);
+    const grid = Array.from({ length: 33 * 33 }, () => rnd());
+    const noise = (x: number, y: number) => {
+      const xi = Math.floor(x);
+      const yi = Math.floor(y);
+      const fx = x - xi;
+      const fy = y - yi;
+      const sx = fx * fx * (3 - 2 * fx);
+      const sy = fy * fy * (3 - 2 * fy);
+      const at = (i: number, j: number) => grid[(((j % 33) + 33) % 33) * 33 + (((i % 33) + 33) % 33)];
+      return (at(xi, yi) * (1 - sx) + at(xi + 1, yi) * sx) * (1 - sy) + (at(xi, yi + 1) * (1 - sx) + at(xi + 1, yi + 1) * sx) * sy;
+    };
+    const fbm = (x: number, y: number) => noise(x, y) * 0.5 + noise(x * 2.1 + 7, y * 2.1) * 0.27 + noise(x * 4.3, y * 4.3 + 3) * 0.15 + noise(x * 8.7 + 1, y * 8.7) * 0.08;
+    const img = ctx.createImageData(N, N);
+    for (let y = 0; y < N; y++) {
+      for (let x = 0; x < N; x++) {
+        const u = (x / N - 0.5) * 2;
+        const v = (y / N - 0.5) * 2;
+        const bend = fbm(u * 1.6 + 5, v * 1.6 + 9) - 0.5;
+        const puff = fbm(u * 2.4 + bend * 2.2 + 3, v * 2.4 + bend * 2.2);
+        const edge = 1 - Math.hypot(u, v) * (0.92 + bend * 0.7);
+        const a = Math.max(0, Math.min(1, edge * 1.9)) * Math.max(0, Math.min(1, puff * 2.1 - 0.42));
+        const light = 0.8 + 0.2 * Math.max(-1, Math.min(1, (fbm(u * 2.4 + bend * 2.2 + 3, v * 2.4 + bend * 2.2 + 0.22) - puff) * 6 - v * 0.35));
+        const o = (y * N + x) * 4;
+        img.data[o] = img.data[o + 1] = img.data[o + 2] = 255 * light;
+        img.data[o + 3] = 255 * a * a * (3 - 2 * a);
+      }
     }
+    ctx.putImageData(img, 0, 0);
     return c;
   });
 }
@@ -884,5 +985,5 @@ export function getBeamTexture(): THREE.Texture {
 export type SkyKind = 'night' | 'rain' | 'fog' | 'sunset';
 
 /** Horizon haze per sky; the scene fog uses the same colour so distant blocks melt into the sky. */
-export const SKY_HAZE: Record<SkyKind, string> = { sunset: '#8d463c', night: '#2a2147', rain: '#374453', fog: '#808684' };
+export const SKY_HAZE: Record<SkyKind, string> = { sunset: '#8d463c', night: '#201e27', rain: '#374453', fog: '#808684' };
 

@@ -309,13 +309,16 @@ export interface CarRig {
   bodyBaseY?: number;
   cabinGroup: THREE.Group;
   wheels: WheelRig[];
-  steeringWheel?: THREE.Object3D;
   brakeMat?: THREE.MeshBasicMaterial;
   hideInCockpit: THREE.Object3D[];
   showInCockpit: THREE.Object3D[];
-  /** True when the model has a real modelled interior  — the cockpit overlay then hides its fake frame. */
+  /** True once the modelled interior (cabin.ts) sits in this car. */
   realInterior: boolean;
+  /** Draws only what the driver sees of the bodywork, or all of it. */
+  fromInside?: (inside: boolean) => void;
   eye: THREE.Vector3;
+  /** Lower edge of the windscreen, left to right, in the space of the body. */
+  glass?: THREE.Vector3[];
   lookHeight: number;
   length: number;
   width: number;

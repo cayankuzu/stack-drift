@@ -6,6 +6,7 @@ import { GLTF, GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { clone as cloneSkinned, retargetClip } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { setCabin } from './cabin';
 import { CITY_CARS, setCityCar } from './cityCars';
 import { setCityTrees } from './cityTrees';
 import { bakeSkinnedArchetype, SkinnedArchetype } from './skinnedCrowd';
@@ -362,7 +363,7 @@ class RealisticAssetManager {
       const propKeys = Object.keys(PROP_FILES) as PropModel[];
       const propPromise = Promise.all(propKeys.map((k) => loadGlb(`${ASSET}models/props/${PROP_FILES[k]}.glb`)));
       const humanPromise = Promise.all(QUAT_HUMAN_KEYS.map((k) => loadGlb(`${ASSET}models/humans/${k}.glb`)));
-      const cityCarPromise = Promise.all(CITY_CARS.map((k) => loadGlb(`${ASSET}models/city/${k}.glb`).then(setCityCar)));
+      const cityCarPromise = Promise.all([loadGlb(`${ASSET}models/cabin.glb`).then(setCabin), ...CITY_CARS.map((k) => loadGlb(`${ASSET}models/city/${k}.glb`).then(setCityCar))]);
 
       const treePromise = Promise.all([loadGlb(`${ASSET}models/trees.glb`), loadTex(`${ASSET}models/trees.webp`, true)]).then(([g, t]) => setCityTrees(g, t));
       const facadePromise = loadBakedFacades(`${ASSET}facades/`, fineFacades, loadTex);
@@ -503,13 +504,51 @@ class RealisticAssetManager {
               nt.name = t.name.replace(/^\.bones\[(.+)\]\.quaternion$/, '$1.quaternion');
               return nt;
             });
-          if (tracks.length > 0) out.push(new THREE.AnimationClip(clip.name, rc.duration, tracks));
+          if (tracks.length > 0) out.push(new THREE.AnimationClip(clip.name, rc.duration, model.startsWith('woman_') ? this.walkLikeMan(model, clip.name, tracks) : tracks));
         } catch {
           // keep going with remaining clips
         }
       }
     }
     this.retargeted.set(model, out);
+    return out;
+  }
+
+  /**
+   * The women's thighs hang on the root bone beside the hips, and are rolled a quarter turn, so the recorded steps bend their legs
+   * the wrong way. The men's legs are right: every leg bone turns away from its rest pose exactly as his does.
+   */
+  private walkLikeMan(model: HumanModel, name: string, tracks: THREE.KeyframeTrack[]): THREE.KeyframeTrack[] {
+    const his = this.humanGltf('man_casual')?.scene;
+    const her = this.humanGltf(model)?.scene;
+    const clip = this.clipsFor('man_casual').find((c) => c.name === name);
+    if (!his || !her || !clip) return tracks;
+    const rest = (root: THREE.Object3D, bone: string) => root.getObjectByName(bone)?.quaternion ?? new THREE.Quaternion();
+    const out = tracks.filter((t) => !/^(UpperLeg|LowerLeg|Foot)[LR]\./.test(t.name));
+    const hips = rest(his, 'Hips');
+    for (const side of ['L', 'R']) {
+      const bones = [`UpperLeg${side}`, `LowerLeg${side}`, `Foot${side}`];
+      const steps = bones.map((b) => clip.tracks.find((t) => t.name === `${b}.quaternion`));
+      const times = steps[0]?.times;
+      if (!times) return tracks;
+      const values = bones.map(() => new Float32Array(times.length * 4));
+      for (let f = 0; f < times.length; f++) {
+        const hisNow = hips.clone();
+        const hisRest = hips.clone();
+        const herNow = new THREE.Quaternion();
+        const herRest = new THREE.Quaternion();
+        bones.forEach((b, k) => {
+          const t = steps[k];
+          hisNow.multiply(t && t.values.length > f * 4 + 3 ? new THREE.Quaternion().fromArray(t.values, f * 4) : rest(his, b));
+          hisRest.multiply(rest(his, b));
+          herRest.multiply(rest(her, b));
+          const next = hisNow.clone().multiply(hisRest.clone().invert()).multiply(herRest);
+          herNow.clone().invert().multiply(next).toArray(values[k], f * 4);
+          herNow.copy(next);
+        });
+      }
+      bones.forEach((b, k) => out.push(new THREE.QuaternionKeyframeTrack(`${b}.quaternion`, Array.from(times), Array.from(values[k]))));
+    }
     return out;
   }
 

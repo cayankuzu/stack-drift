@@ -38,7 +38,7 @@ describe('settings & roster: Realistic PBR presets, volume, 12+ cars, 6 horror d
     expect(s.sfxVolume).toBe(0.75);
     expect(s.screamVolume).toBe(0.35);
     expect(s.touchControls).toBe('off');
-    expect(DEFAULT_SETTINGS.atmosphere).toBe('sunset');
+    expect(DEFAULT_SETTINGS.atmosphere).toBe('neon');
   });
 
   it('raises sidewalks by KERB_H above continuous rolling terrain and keeps roads flush with terrain', () => {

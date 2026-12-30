@@ -27,7 +27,7 @@ describe('worldGen: endless rolling hills, 6 districts, 100% destructible buildi
     expect(a.livingSpawns.every((lv) => lv.kind === 'human')).toBe(true);
     expect(a.livingSpawns.filter((lv) => lv.idle).length).toBeGreaterThanOrEqual(45);
     expect(a.medkits.length).toBeGreaterThanOrEqual(2);
-    expect(a.lamps.length).toBe(4);
+    expect(a.lamps.length).toBe(8);
     expect(a.trafficLights.length).toBe(2);
   });
 

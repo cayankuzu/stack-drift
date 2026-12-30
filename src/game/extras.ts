@@ -38,33 +38,8 @@ function labelMat(kind: PowerKind): THREE.SpriteMaterial {
   return m;
 }
 
-let crateGeo: THREE.BufferGeometry | null = null;
-let beamGeo: THREE.BufferGeometry | null = null;
-const crateMats = new Map<PowerKind, [THREE.Material, THREE.Material]>();
-
-export function buildPowerCrate(kind: PowerKind): THREE.Group {
-  crateGeo ??= new THREE.OctahedronGeometry(6.4, 0);
-  beamGeo ??= new THREE.CylinderGeometry(3.2, 6.5, 120, 12, 1, true).translate(0, 60, 0);
-  let mats = crateMats.get(kind);
-  if (!mats) {
-    const color = powerColor(kind);
-    mats = [
-      new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.9, roughness: 0.15, metalness: 0.4, flatShading: true }),
-      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true }),
-    ];
-    crateMats.set(kind, mats);
-  }
-  const g = new THREE.Group();
-  const gem = new THREE.Mesh(crateGeo, mats[0]);
-  gem.position.y = 11;
-  gem.name = 'gem';
-  const beam = new THREE.Mesh(beamGeo, mats[1]);
-  const label = new THREE.Sprite(labelMat(kind));
-  label.scale.set(26, 9.75, 1);
-  label.position.y = 27;
-  g.add(gem, beam, label);
-  return g;
-}
+/** The name of the pick-up, floating above it. */
+export const powerLabel = (kind: PowerKind) => new THREE.Sprite(labelMat(kind));
 
 export interface HeliRig {
   root: THREE.Group;
@@ -122,8 +97,45 @@ export function buildHelicopter(): HeliRig {
   const strobe = new THREE.MeshBasicMaterial({ color: 0xff2030, toneMapped: false });
   add(new THREE.SphereGeometry(0.9, 8, 6), strobe, -2, -6.6, 0);
   // Unit cone pointing down -Y from the lamp; the engine stretches it to the ground
-  const beamMat = new THREE.MeshBasicMaterial({ color: 0xbfd8ff, transparent: true, opacity: 0.085, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, fog: false });
-  const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 1, 1, 24, 1, true).translate(0, -0.5, 0), beamMat);
+  // Lit haze: gone at the rim of the cone, at the far end and right before the eye, so no edge of the shape can be seen
+  const beamMat = new THREE.ShaderMaterial({
+    vertexShader: /* glsl */ `
+      varying float vGlow;
+      varying float vUp;
+      varying vec3 vN;
+      varying vec3 vV;
+      void main() {
+        vec4 v = modelViewMatrix * vec4(position, 1.0);
+        vN = normalMatrix * normal;
+        vV = v.xyz;
+        vUp = uv.y;
+        vGlow = smoothstep(14.0, 120.0, -v.z);
+        gl_Position = projectionMatrix * v;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      varying float vGlow;
+      varying float vUp;
+      varying vec3 vN;
+      varying vec3 vV;
+      void main() {
+        float edge = abs(dot(normalize(vN), normalize(vV)));
+        gl_FragColor = vec4(vec3(0.52, 0.69, 1.0) * (edge * edge * (0.02 + 0.13 * vUp) * vGlow), 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    forceSinglePass: true,
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneFactor,
+    blendSrcAlpha: THREE.ZeroFactor,
+    blendDstAlpha: THREE.OneFactor,
+  });
+  const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 1, 1, 32, 1, true).translate(0, -0.5, 0), beamMat);
   beam.frustumCulled = false;
   const c = document.createElement('canvas');
   c.width = c.height = 128;

@@ -185,5 +185,7 @@ export function disposeUncached(obj: THREE.Object3D) {
     if (m.geometry && !shared.has(m.geometry) && !(m as unknown as THREE.SkinnedMesh).isSkinnedMesh && !(m as unknown as THREE.InstancedMesh).isInstancedMesh) {
       m.geometry.dispose();
     }
+    // The sheet is shared by the whole city, the list of places is not
+    if (o.userData.cloth && (o as THREE.InstancedMesh).isInstancedMesh) (o as THREE.InstancedMesh).dispose();
   });
 }

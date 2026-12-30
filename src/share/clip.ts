@@ -1,6 +1,6 @@
 import { liveFace } from '../components/DriverFace';
 import { num, T } from '../i18n';
-import { shareInApp } from '../platform';
+import { IS_APP, shareInApp } from '../platform';
 
 export interface Clip {
   blob: Blob;
@@ -17,7 +17,7 @@ const W = 432;
 const H = 768;
 const GAME_H = 456;
 const SEGMENT_MS = 12000;
-export const GAME_LINK = 'cayankuzu.github.io/stack-drift';
+export const GAME_LINK = IS_APP ? 'memode.itch.io/stack-drift' : 'cayankuzu.github.io/stack-drift';
 
 const MIMES = ['video/mp4;codecs=avc1.42E01F,mp4a.40.2', 'video/mp4;codecs=avc1.42E01F,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
 export function clipMime(): string | null {

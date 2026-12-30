@@ -6,6 +6,21 @@
 export const UNITS_PER_M = 5.9;
 const G = 9.81;
 
+/** The nature of a car, on top of its weight and power. 1 = the sports car everything is measured against. */
+export interface CarFeel {
+  /** How soon it answers the wheel. A lorry lags, a race car is there before you are. */
+  answer: number;
+  /** How wide it opens in a slide. */
+  slide: number;
+  /** How much the tail comes round when you brake into a corner. 0..1 */
+  tuck: number;
+  /** How far the body leans, dives and squats. */
+  lean: number;
+  /** Stiffness of the springs (Hz): soft boats wallow, race cars twitch. */
+  spring: number;
+}
+export const PLAIN: CarFeel = { answer: 1, slide: 1, tuck: 0.5, lean: 1, spring: 2 };
+
 export interface CarPhysicsSpec {
   massKg: number;
   /** Distance CG → front axle (m). */
@@ -31,6 +46,7 @@ export interface CarPhysicsSpec {
   drive: 'rwd' | 'awd';
   /** Rear grip multiplier while the handbrake is pulled. */
   handbrakeGrip: number;
+  feel?: CarFeel;
 }
 
 export interface CarState {
@@ -189,7 +205,10 @@ function subStep(
   const a = spec.cgToFront;
   const b = spec.cgToRear;
   const L = a + b;
-  const inertia = m * a * b;
+  const feel = spec.feel ?? PLAIN;
+  // Helpers push with the strength made for a sports car; a sluggish car has more to turn around, so it answers later and swings longer
+  const help = m * a * b;
+  const inertia = help * Math.max(0.75, 2.1 - 1.1 * feel.answer);
   const c = Math.cos(s.angle);
   const sn = Math.sin(s.angle);
 
@@ -227,7 +246,7 @@ function subStep(
   const lock = d > 0.1 ? lockBase + (spec.steerLock - lockBase) * d * (input.steer * beta < 0 ? 1 : 0.3) : counterSteer ? Math.min(spec.steerLock, lockBase + Math.abs(rearSlipEst)) : lockBase;
   const autoCounter = -beta * d * (0.6 + 0.35 * assist);
   const target = Math.max(-spec.steerLock, Math.min(spec.steerLock, input.steer * lock + autoCounter));
-  const rate = 6.5; // rad/s at the road wheels
+  const rate = 6.5 * Math.min(1.3, 0.35 + 0.65 * feel.answer); // rad/s at the road wheels
   const ds = target - s.steer;
   s.steer += Math.sign(ds) * Math.min(Math.abs(ds), rate * dt);
 
@@ -301,7 +320,9 @@ function subStep(
   fxR += driveF * rearShare;
   fxF += driveF * (1 - rearShare);
 
-  let rearGrip = mu * REAR_GRIP_BIAS * fzR;
+  // Braking into a corner takes weight off the rear: the nose tucks in and the tail helps to turn
+  const tuck = speed > 9 && fwdGear ? feel.tuck * brake * Math.min(1, Math.abs(input.steer) * 1.4) * (1 - d) : 0;
+  let rearGrip = mu * (REAR_GRIP_BIAS - 0.07 * tuck) * fzR;
   rearGrip *= 1 - (1 - spec.handbrakeGrip) * hb;
   const frontCap = mu * fzF;
 
@@ -328,7 +349,9 @@ function subStep(
   if (brakeForce > 0 && vfSign !== 0) {
     braking = true;
     fxF -= vfSign * Math.min(brakeForce * 0.64, frontCap * 0.98);
-    fxR -= vfSign * Math.min(brakeForce * 0.36, rearGrip * 0.98);
+    // Tyres that are busy turning get less brake at the back, as in any modern car: braking in a bend must not spin it
+    const corner = tcOn ? Math.max(latUse, Math.min(0.92, Math.abs(input.steer) * Math.min(1, speed / 12))) : 0;
+    fxR -= vfSign * Math.min(brakeForce * 0.36, rearGrip * 0.98 * Math.sqrt(1 - corner * corner));
   }
   // Handbrake drags the rear wheels (sliding tyres) — scrubs a little speed in a drift
   if (hb > 0.05 && vfSign !== 0) {
@@ -376,11 +399,11 @@ function subStep(
     // Yaw stability: pull the yaw rate toward what the steering asks for and the tyres
     // can deliver. Always on (the car never slides out by itself); fades out while
     // the handbrake is held so Space drifts are free.
-    const k = (3 + 3 * assist) * (1 - Math.max(hb, d));
-    torque -= (s.yawRate - desiredYaw) * inertia * k;
+    const k = (3 + 3 * assist) * (1 - Math.max(hb, d)) * (1 + 1.4 * brake);
+    torque -= (s.yawRate - desiredYaw * (1 + 0.22 * tuck)) * help * k;
     if (hb > 0.3 && Math.abs(input.steer) > 0.1 && vf > 5 && Math.abs(beta) < 0.3) {
       // Handbrake + steering: the locked rear swings the tail out (weight shifts onto the nose)
-      torque += input.steer * inertia * 0.9 * hb;
+      torque += input.steer * help * 0.9 * hb;
     }
     if (d > 0.05 && vf > 3) {
       // Holding the slide: throttle pushes the angle out (spinning rears), steering into the
@@ -388,9 +411,9 @@ function subStep(
       // throttle/steering finesse a driver feels through the seat; less of it in Simulation.
       const sgn = Math.abs(beta) > 0.03 ? Math.sign(beta) : Math.sign(input.steer) || 1;
       const into = input.steer * sgn;
-      const wantAbs = Math.max(0.06, Math.min(0.72, 0.18 + 0.3 * input.throttle + 0.2 * into));
+      const wantAbs = Math.max(0.06, Math.min(0.78, (0.18 + 0.3 * input.throttle + 0.2 * into) * feel.slide));
       const ea = 0.45 + 0.55 * assist;
-      torque += ((sgn * wantAbs - beta) * 7 - betaRate * 3.5) * inertia * ea * d;
+      torque += ((sgn * wantAbs - beta) * 7 - betaRate * 3.5) * help * ea * d;
     }
     // Anti-spin: past ~50° of body slip the car is pulled back (a drift, not a pirouette)
     const over = Math.abs(beta) - (0.82 + 0.12 * (1 - assist));
