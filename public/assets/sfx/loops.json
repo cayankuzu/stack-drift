@@ -1,0 +1,68 @@
+{
+ "voices": {
+  "sport": [
+   {
+    "file": "eng_sport_1.mp3",
+    "len": 2.394422,
+    "rpm": 1010
+   },
+   {
+    "file": "eng_sport_2.mp3",
+    "len": 1.334853,
+    "rpm": 2430
+   },
+   {
+    "file": "eng_sport_3.mp3",
+    "len": 0.738662,
+    "rpm": 4061
+   },
+   {
+    "file": "eng_sport_4.mp3",
+    "len": 0.743401,
+    "rpm": 5488
+   },
+   {
+    "file": "eng_sport_5.mp3",
+    "len": 0.748073,
+    "rpm": 6737
+   }
+  ],
+  "v8": [
+   {
+    "file": "eng_v8_1.mp3",
+    "len": 1.481474,
+    "rpm": 840
+   },
+   {
+    "file": "eng_v8_2.mp3",
+    "len": 0.697823,
+    "rpm": 1204
+   }
+  ],
+  "truck": [
+   {
+    "file": "eng_truck_1.mp3",
+    "len": 1.490476,
+    "rpm": 990
+   },
+   {
+    "file": "eng_truck_2.mp3",
+    "len": 1.608367,
+    "rpm": 2010
+   },
+   {
+    "file": "eng_truck_3.mp3",
+    "len": 1.106281,
+    "rpm": 2940
+   }
+  ]
+ },
+ "skid": {
+  "file": "skid.mp3",
+  "len": 2.078617
+ },
+ "siren": {
+  "file": "siren.mp3",
+  "len": 4.793401
+ }
+}

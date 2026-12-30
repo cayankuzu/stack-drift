@@ -1,5 +1,5 @@
 """Develops the CC0 skies (tools/fetch_skies.py) into the game's panoramas: python -I tools/develop_skies.py <raw dir> public/assets/sky
-The game keeps the colours it always had (blood-red evening, violet night, storm, fog); the clouds, stars and the sun's glow
+The game keeps the colours it always had (blood-red evening, storm, fog; the night is low cloud over a dirty city's glow); the clouds and the sun's glow
 are photographed. The sun is turned to where the game's light comes from and the horizon ends in the fog colour (SKY_HAZE)."""
 import cv2, numpy as np, sys, pathlib, math
 raw, out = map(pathlib.Path, sys.argv[1:3]); out.mkdir(parents=True, exist_ok=True)
@@ -8,7 +8,7 @@ W, H = 4096, 2048; K = np.array([.2126, .7152, .0722], np.float32)
 # file, sun (x, z) in the game, cloud contrast, own colour kept, palette from the zenith (0) to the horizon (0.5)
 SKY = {
     'sunset': ('belfast_sunset_puresky', (-.72, .56), 1.25, .55, [(0, '#1c1434'), (.2, '#43204a'), (.33, '#8a3245'), (.42, '#c9553a'), (.47, '#c8623f'), (.492, '#8d463c')]),
-    'night': ('qwantani_night_puresky', (.45, -.38), 1.0, .25, [(0, '#0a0d26'), (.24, '#151742'), (.38, '#2f2260'), (.455, '#4d2c6c'), (.492, '#2a2147')]),
+    'night': ('kloofendal_overcast_puresky', (.45, -.38), 2.0, .12, [(0, '#05070c'), (.22, '#0a0d15'), (.36, '#151722'), (.44, '#2b232b'), (.472, '#3b2a2c'), (.492, '#201e27')]),
     'rain': ('kloofendal_overcast_puresky', (.3, .42), 1.7, .3, [(0, '#18212d'), (.3, '#2a3745'), (.44, '#465669'), (.492, '#374453')]),
     'fog': ('overcast_soil_puresky', (.2, .3), 1.15, .3, [(0, '#4e575b'), (.3, '#6c7577'), (.44, '#8a908d'), (.492, '#808684')]),
 }
@@ -21,8 +21,6 @@ for k, (f, sun, con, own, pal) in SKY.items():
     a = np.roll(a, int(u * W) - col, 1); L = a @ K; base = np.median(cv2.resize(L, (1024, 256), interpolation=cv2.INTER_AREA), 1)
     base = np.convolve(np.pad(base, 16, 'edge'), np.ones(33) / 33, 'valid').astype(np.float32); base = np.interp((np.arange(H // 2) + .5) / 4, np.arange(256) + .5, base).astype(np.float32)[:, None]
     D = np.clip(L / base, .05, 9) ** con                                                    # clouds and glow against their own height
-    if k == 'night':                                                                                               # a low city glow, and the stars on their own
-        wide = cv2.resize(cv2.GaussianBlur(cv2.resize(L, (512, 128), interpolation=cv2.INTER_AREA), (0, 0), 5), (W, H // 2), interpolation=cv2.INTER_CUBIC); D = np.clip(wide / base, .6, 2.1) ** .55 * np.clip((L / cv2.GaussianBlur(L, (0, 0), 5)) ** 2.6, .8, 60)
     v = (np.arange(H // 2, dtype=np.float32) + .5) / H; P = np.stack([np.interp(v, [p[0] for p in pal], [hexlin(p[1])[c] for p in pal]) for c in range(3)], -1).astype(np.float32)[:, None]
     chroma = np.clip(a / np.maximum(L, 1e-5)[..., None], .3, 2.2) ** own; c = P * D[..., None] * chroma
     c = c / (1 + np.maximum(c - .55, 0))                                                                           # shoulder: only what is brighter than the old sky

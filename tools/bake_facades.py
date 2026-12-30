@@ -1,6 +1,6 @@
 """Blender: models each facade tile for real (openings, frames, rooms with lamps and curtains, shops, air conditioners) and
 renders it straight on into the game's texture sets: colour, normal, ao/roughness/metal and night light.
-blender -b --factory-startup -P tools/bake_facades.py -- <polyhaven tex dir> <signs.png> <out dir> [names...]
+blender -b --factory-startup -P tools/bake_facades.py -- <polyhaven tex dir> <signs.png> <out dir> [names...]   (tools/make_signs.py paints signs.png and tags.png)
 One tile is 4 bays x 4 floors = 64 x 72 game units (5.9 units = 1 m); every tile repeats seamlessly."""
 import bpy, sys, os, random, math
 A = sys.argv[sys.argv.index('--') + 1:]
@@ -191,31 +191,112 @@ def warehouse(M, R):
         for k in range(28): x = (k + .5) * TW / 28; M.box(x, z + .3, x + .03, z + .33, .05, .062, 'Metal')
 
 
-def shops(M, R, sign0):
+PACK = [(.42, .36, .26), (.16, .07, .04), (.06, .13, .07), (.34, .05, .04), (.05, .08, .2), (.42, .29, .07), (.24, .24, .25), (.5, .48, .44), (.1, .2, .22), (.3, .14, .08)]
+GLASSW = [(.03, .1, .04), (.16, .06, .015), (.3, .2, .08), (.2, .24, .24), (.05, .03, .02)]
+BREAD = [(.5, .27, .09), (.42, .2, .06), (.6, .38, .16)]
+SHOPS = ['tekel', 'meat', 'pool', 'pawn', 'kebab', 'wash', 'slots', 'bar', 'ink', 'tools', 'barber', 'tea', 'market', 'hotel', 'pawn', 'bread']    # rows of signs.png
+PALE = {3, 5, 10}                                                         # light boards would burn white at night
+
+
+def goods(M, R, a, b, z, B, h, w, pal):
+    """A shelf as in a real shop: every product stands there several times over, and some of it is sold out."""
+    x = a
+    while x < b - w[0]:
+        if R.random() < .12: x += R.uniform(.08, .35); continue
+        c = R.choice(pal); k = R.uniform(.6, 1.15); ww = R.uniform(*w); hh = R.uniform(*h)
+        for _ in range(R.randint(3, 9)):
+            if x + ww > b: break
+            M.box(x, z, x + ww, z + hh * R.uniform(.97, 1), B + .06, B + .3, 'Room', tuple(v * k for v in c)); x += ww + .012
+
+
+def man(M, R, x, z, d, sit=False):
+    c = R.choice([(.03, .03, .035), (.06, .04, .03), (.03, .04, .07), (.08, .02, .02)]); h = .62 if sit else 1.42
+    M.box(x - .21, z + (.45 if sit else 0), x + .21, z + (.45 if sit else 0) + h, d - .12, d + .1, 'Room', c); M.disc(x, z + (.45 if sit else 0) + h + .13, .115, d - .1, d + .08, 'Dark', 14)
+
+
+def table(M, x, z, d): M.box(x - .35, z + .7, x + .35, z + .74, d - .3, d + .3, 'Room', (.2, .1, .05)); M.box(x - .03, z, x + .03, z + .7, d - .03, d + .03, 'Dark')
+
+
+def inside(M, R, kind, a, b, top, g0, g1):
+    f = .05; B = -3.6; mid = (a + b) / 2; W = b - a
+    wall, floor, c, k = {'tekel': ((.5, .5, .48), (.2, .18, .16), (.85, .95, 1), .8), 'market': ((.6, .6, .56), (.3, .29, .27), (.9, .97, 1), .85), 'tools': ((.36, .34, .3), (.14, .12, .1), (1, .8, .55), .5),
+        'meat': ((.68, .7, .7), (.3, .3, .3), (1, .72, .68), .85), 'pool': ((.1, .16, .12), (.08, .05, .04), (.75, 1, .7), .4), 'pawn': ((.3, .24, .17), (.12, .08, .05), (1, .8, .5), .6),
+        'kebab': ((.62, .6, .54), (.26, .2, .16), (1, .86, .62), .85), 'wash': ((.52, .6, .62), (.28, .3, .3), (.8, 1, .96), .8), 'slots': ((.09, .05, .13), (.05, .03, .06), (.7, .25, 1), .3),
+        'bar': ((.2, .06, .05), (.06, .03, .02), (1, .2, .14), .5), 'ink': ((.13, .13, .14), (.08, .08, .08), (1, .95, .9), .6), 'barber': ((.58, .56, .5), (.2, .2, .2), (1, .94, .84), .8),
+        'tea': ((.42, .3, .2), (.2, .12, .07), (1, .74, .45), .7), 'hotel': ((.36, .2, .14), (.2, .06, .05), (1, .7, .4), .6), 'bread': ((.6, .46, .3), (.25, .18, .12), (1, .76, .46), .85)}[kind]
+    shell(M, a, f, b, top + .3, B, -.34, wall, floor)
+    for q in range(3): panel(M, a + W * (q + .5) / 3, top + .27, B + 1, .42, tuple(v * k * R.uniform(.75, 1.05) for v in c))
+    if kind in ('tekel', 'market', 'tools', 'bread'):
+        pal = {'tekel': GLASSW, 'market': PACK, 'tools': PACK[4:] + [(.3, .3, .3)] * 3, 'bread': BREAD}[kind]
+        for q in range(5):
+            z = .5 + q * .42; M.box(a + .15, z, b - .15, z + .025, B, B + .38, 'Room', (.25, .23, .2)); goods(M, R, a + .2, b - .2, z + .025, B, (.2, .3) if kind == 'tekel' else (.12, .32), (.06, .08) if kind == 'tekel' else (.08, .2), pal)
+        M.box(a + .5, f, a + W * .5, 1.0, -2.0, -1.5, 'Room', (.3, .2, .12)); man(M, R, a + W * .3, f, -2.2)
+        for q in range(3): goods(M, R, g0 + .1, g1 - .1, .43 + .0, -1.0, (.14, .34), (.1, .22), pal) if q == 0 and kind != 'tools' else None
+    elif kind == 'meat':
+        M.box(a + .2, 2.15, b - .2, 2.18, B + .5, B + .53, 'Metal')
+        for q in range(8):
+            x = a + .5 + q * (W - 1) / 7 + R.uniform(-.1, .1); h = R.uniform(.7, 1.1); r = R.uniform(.12, .2)
+            for t in range(6): w = r * (.45 + math.sin((t + .6) / 6 * 3.0) * .75); M.box(x - w, 2.1 - h * (t + 1) / 6, x + w, 2.1 - h * t / 6, B + .4, B + .4 + w * 1.4, 'Room', (.42 if t % 3 else .55, .06 if t % 3 else .3, .05 if t % 3 else .24))
+        M.box(a + .3, f, b - .3, .85, -1.9, -1.2, 'Room', (.6, .6, .6)); goods(M, R, a + .35, b - .35, .85, -1.75, (.05, .12), (.18, .34), [(.4, .05, .04), (.5, .16, .12), (.3, .03, .03)]); man(M, R, mid + .7, f, -2.3)
+    elif kind == 'pool':
+        for x in (a + W * .3, a + W * .72): M.box(x - .85, .62, x + .85, .82, -2.4, -1.3, 'Room', (.04, .3, .12)); M.box(x - .75, f, x + .75, .62, -2.2, -1.5, 'Dark'); M.box(x - .4, 1.75, x + .4, 1.85, -1.95, -1.7, 'Lamp', (.09, .085, .06))
+        for x in (.18, .52, .9): man(M, R, a + W * x, f, -2.7)
+    elif kind == 'pawn':
+        for q in range(4): z = .5 + q * .5; M.box(a + .2, z, b - .2, z + .02, B, B + .4, 'Room', (.2, .12, .07)); goods(M, R, a + .3, b - .3, z + .02, B, (.06, .38), (.06, .3), [(.5, .36, .08), (.3, .3, .32), (.12, .07, .04), (.4, .28, .06)])
+        goods(M, R, g0 + .1, g1 - .1, .43, -.95, (.05, .3), (.06, .16), [(.55, .4, .1), (.35, .35, .38), (.1, .06, .1)])
+        for q in range(int((g1 - g0) / .16)): M.box(g0 + q * .16, .42, g0 + q * .16 + .022, top, -.42, -.4, 'Metal')
+    elif kind == 'kebab':
+        for q in range(4): x = a + .35 + q * (W - .7) / 4; M.box(x, 1.75, x + (W - .7) / 4 - .06, 2.3, B, B + .06, 'Neon', R.choice([(.3, .2, .07), (.32, .08, .04), (.3, .26, .16)]))
+        M.box(a + .3, f, b - .3, 1.05, -2.7, -2.1, 'Room', (.5, .5, .5)); man(M, R, mid - .9, f, -2.95)
+        for t in range(6): w = .1 + .03 * t; M.box(mid + .7 - w, 1.1 + t * .13, mid + .7 + w, 1.1 + (t + 1) * .13, -2.6, -2.4, 'Room', (.33, .13, .04))
+        for x in (.2, .55): table(M, a + W * x, f, -1.2); man(M, R, a + W * x + .5, f, -1.2, True)
+    elif kind == 'wash':
+        for row in (0, 1):
+            for q in range(int((W - .3) / .72)):
+                x = a + .2 + q * .72; z = f + row * .92; M.box(x, z, x + .66, z + .88, B, B + .7, 'Room', (.62, .64, .64)); M.disc(x + .33, z + .4, .24, B + .7, B + .74, 'Metal'); M.disc(x + .33, z + .4, .18, B + .74, B + .76, 'Dark')
+                M.box(x + .05, z + .74, x + .6, z + .84, B + .7, B + .71, 'Room', (.1, .25, .4))
+        M.box(mid - 1.2, f + .4, mid + 1.2, f + .46, -1.9, -1.5, 'Room', (.5, .25, .06)); man(M, R, mid + .4, f, -1.75, True)
+    elif kind == 'slots':
+        for q in range(int((W - .4) / .74)):
+            x = a + .25 + q * .74; col = R.choice([(.9, .1, .5), (.1, .7, .95), (.95, .6, .08), (.3, .9, .3), (.6, .15, .95)]); M.box(x, f, x + .6, 1.8, B + .1, B + .8, 'Dark')
+            M.box(x + .07, 1.0, x + .53, 1.42, B + .8, B + .82, 'Neon', tuple(v * R.uniform(.35, .6) for v in col)); M.box(x + .07, 1.52, x + .53, 1.74, B + .8, B + .82, 'Neon', tuple(v * .55 for v in R.choice([(1, .2, .1), (1, .75, .15), col])))
+            if R.random() < .5: man(M, R, x + .3, f, B + 1.35, True)
+    elif kind == 'bar':
+        for q in range(4): z = 1.05 + q * .36; M.box(a + .3, z, b - .3, z + .02, B, B + .3, 'Room', (.3, .1, .06)); goods(M, R, a + .35, b - .35, z + .02, B, (.2, .29), (.055, .075), GLASSW + [(.4, .06, .03)])
+        M.box(a + .3, 2.42, b - .3, 2.46, B + .32, B + .36, 'Neon', (1, .12, .3)); M.box(a + .3, f, b - .3, 1.05, -2.5, -2.0, 'Room', (.14, .05, .03)); man(M, R, mid + .2, f, -2.8)
+        for x in (.2, .42, .8): man(M, R, a + W * x, f + .3, -1.65, True)
+    elif kind == 'ink':
+        for q in range(16): x = a + .3 + (q % 8) * (W - .6) / 8; z = 1.1 + (q // 8) * .62; M.box(x, z, x + .42, z + .52, B, B + .03, 'Room', R.choice([(.6, .58, .52), (.5, .08, .06), (.45, .45, .45), (.08, .08, .09)]))
+        M.box(mid - .7, f + .4, mid + .7, f + .55, -2.2, -1.6, 'Room', (.2, .02, .02)); man(M, R, mid + .9, f, -1.9, True)
+    elif kind == 'barber':
+        for q in range(3): x = a + W * (q + .5) / 3; M.box(x - .5, 1.0, x + .5, 2.0, B, B + .04, 'Neon', (.16, .17, .17)); M.box(x - .32, f + .4, x + .32, 1.25, -2.4, -1.9, 'Room', (.3, .04, .03)); M.box(x - .03, f, x + .03, f + .4, -2.2, -2.1, 'Metal')
+        man(M, R, a + W * .25, f, -1.8); man(M, R, a + W / 6, f + .1, -2.3, True)
+    elif kind == 'hotel':
+        for q in range(24): M.box(mid - 1.1 + (q % 8) * .28, 1.25 + (q // 8) * .3, mid - .9 + (q % 8) * .28, 1.48 + (q // 8) * .3, B, B + .1, 'Room', (.1, .05, .03) if R.random() < .6 else (.5, .36, .1))
+        M.box(mid - 1.5, f, mid + 1.5, 1.1, -2.6, -2.1, 'Room', (.2, .08, .04)); man(M, R, mid - .2, f, -2.8); M.box(mid + 1.0, 1.1, mid + 1.3, 1.42, -2.4, -2.2, 'Lamp', (.09, .055, .025))
+    else:
+        for x in (.18, .5, .82): table(M, a + W * x, f, -1.5 - R.random()); man(M, R, a + W * x + .45, f, -1.7, True); man(M, R, a + W * x - .45, f, -1.7, True)
+
+
+def shops(M, R, pair):
     w = TW / 2; H = SH; top = H - 1.08
-    for k in range(2):
-        a, b = k * w, (k + 1) * w; x0, x1 = a + .3, b - .3; s = (sign0 + k * 5) % 16; closed = R.random() < .2
+    for k, s in enumerate(pair):
+        closed = s < 0; s = abs(s); a, b = k * w, (k + 1) * w; x0, x1 = a + .3, b - .3
         M.hole(a, 0, b, H, x0, 0, x1, top, .34, 'Wall', 'Trim')
         if closed:
             for q in range(int(top / .09) + 1): M.box(x0, q * .09, x1, min(q * .09 + .075, top), -.3, -.27, 'Shutter')
-            M.rect(x0, 0, x1, top, -.3, 'Dark'); M.box(x0, 0, x1, .1, -.3, -.24, 'Metal')
+            M.rect(x0, 0, x1, top, -.3, 'Dark'); M.box(x0, 0, x1, .1, -.3, -.24, 'Metal'); t = R.randrange(6) / 6
+            M.rect(x0 + .1, .15, x1 - .1, .15 + (x1 - x0 - .2) / 2, -.262, 'Tag', [(0, 1 - t - 1 / 6), (1, 1 - t - 1 / 6), (1, 1 - t), (0, 1 - t)])
         else:
-            dw = 1.05; left = R.random() < .5; d0 = x0 if left else x1 - dw; g0, g1 = (x0 + dw, x1) if left else (x0, x1 - dw); B = -3.6; c = R.choice(WARM[1:] + COOL)
-            M.box(g0, 0, g1, .42, -.34, -.18, 'ShopBase'); shell(M, a, .02, b, top + .3, B, -.34, R.choice(WALLS), (.32, .29, .26))
-            for q in range(3): panel(M, a + w * (q + .5) / 3, top + .27, B + 1, .45, tuple(v * .75 for v in c))
-            for q in range(4):                                            # shelves full of goods on the back wall
-                z = .45 + q * .48; M.box(a + .2, z, b - .2, z + .03, B, B + .4, 'Room', (.3, .2, .12)); x = a + .25
-                while x < b - .45:
-                    ww = R.uniform(.09, .24)
-                    if R.random() < .88: M.box(x, z + .03, x + ww, z + .03 + R.uniform(.14, .36), B + .05, B + .33, 'Room', (R.uniform(.05, .8), R.uniform(.05, .7), R.uniform(.05, .6)))
-                    x += ww + .025
-            for q in range(R.randint(2, 5)):                              # and a few things in the window
-                x = R.uniform(g0 + .1, g1 - .5); M.box(x, .42, x + R.uniform(.2, .5), .42 + R.uniform(.25, .95), -.95, -.6, 'Room', (R.uniform(.05, .7), R.uniform(.05, .6), R.uniform(.05, .5)))
+            dw = 1.05; left = R.random() < .5; d0 = x0 if left else x1 - dw; g0, g1 = (x0 + dw, x1) if left else (x0, x1 - dw)
+            M.box(g0, 0, g1, .42, -.34, -.18, 'ShopBase'); inside(M, R, SHOPS[s], a, b, top, g0, g1)
             M.rect(g0, .42, g1, top, -.3, 'Glass'); frame(M, g0, .42, g1, top, -.295, .06, 'Frame', max(1, int((g1 - g0) / 1.8)), .82)
             M.rect(d0, .02, d0 + dw, top, -.3, 'Glass'); frame(M, d0, .02, d0 + dw, top, -.295, .09, 'Frame', 0, .8)
             hx = d0 + (dw - .16 if left else .12); M.box(hx, .9, hx + .04, 1.35, -.24, -.18, 'Metal')
+            for _ in range(R.randint(2, 5)):                              # notes and old posters on the glass
+                x = R.uniform(g0 + .1, g1 - .5); z = R.uniform(.55, 1.5); h = R.choice((.22, .3, .42)); M.rect(x, z, x + h * .71, z + h, -.285, 'Cloth', None, R.choice([(.6, .58, .5), (.5, .12, .08), (.65, .5, .12), (.2, .28, .34)]))
         mid = (a + b) / 2; sw = w - .5; M.box(mid - sw / 2, top + .12, mid + sw / 2, top + .92, 0, .18, 'Dark'); v = 1 - (s + 1) / 16; m = .002
-        M.rect(mid - sw / 2 + .04, top + .15, mid + sw / 2 - .04, top + .89, .185, 'SignOff' if closed else 'Sign', [(0, v + m), (1, v + m), (1, v + 1 / 16 - m), (0, v + 1 / 16 - m)])
+        M.rect(mid - sw / 2 + .04, top + .15, mid + sw / 2 - .04, top + .89, .185, 'SignOff' if closed else 'SignPale' if s in PALE else 'Sign', [(0, v + m), (1, v + m), (1, v + 1 / 16 - m), (0, v + 1 / 16 - m)])
         M.box(b - .11, 0, min(b + .11, TW), H, 0, .1, 'Trim')
     M.box(0, 0, .11, H, 0, .1, 'Trim'); M.box(0, H - .07, TW, H, 0, .16, 'Trim')
 
@@ -275,6 +356,9 @@ def material(name, spec, W, H):
         base = mix(base, mix(base, rgb((.45, .42, .4)), 1.0, 'MULTIPLY'), calc('MULTIPLY', ramp(noise(1.6, 1.6, 7, 11.0), .35, .75), k * .7))
     if spec.get('sign'):
         n = new('ShaderNodeTexImage'); n.image = load(SIGNS_PNG, False); link(uv.outputs[0], n.inputs[0]); base = n.outputs[0]
+    if spec.get('tag'):
+        n = new('ShaderNodeTexImage'); n.image = load(os.path.join(os.path.dirname(SIGNS_PNG), 'tags.png'), False); link(uv.outputs[0], n.inputs[0]); pe = new('ShaderNodeEmission'); link(n.outputs[0], pe.inputs[0])
+        paint = new('ShaderNodeMixShader'); link(calc('MULTIPLY', n.outputs[1], .85), paint.inputs[0]); link(new('ShaderNodeBsdfTransparent').outputs[0], paint.inputs[1]); link(pe.outputs[0], paint.inputs[2])
     sx = new('ShaderNodeSeparateXYZ'); link(nrm, sx.inputs[0]); cb = new('ShaderNodeCombineXYZ')
     for i, (ax, k) in enumerate(((0, .5), (2, .5), (1, -.5))): link(calc('MULTIPLY_ADD', sx.outputs[ax], k, .5), cb.inputs[i])
     ao = new('ShaderNodeAmbientOcclusion'); ao.samples = 4; ao.inputs['Distance'].default_value = .8
@@ -286,6 +370,10 @@ def material(name, spec, W, H):
 
     def use(p):
         for l in list(out.inputs[0].links): L.remove(l)
+        if spec.get('tag'):
+            if p == 'col': link(paint.outputs[0], out.inputs[0])
+            else: link(tr.outputs[0], out.inputs[0])
+            return
         if p == 'light': link((tr if spec.get('glass') else glow if spec.get('e') else dif).outputs[0], out.inputs[0]); return
         if p == 'col' and spec.get('glass'): link(see.outputs[0], out.inputs[0]); return
         em.inputs[1].default_value = spec.get('day', 1.0) if p == 'col' else 1.0
@@ -299,7 +387,7 @@ COMMON = {
     'Glass': dict(c=(.045, .06, .075), r=.07, glass=1), 'Frame': dict(c=(.55, .53, .49), r=.45, dirt=.5), 'Metal': dict(c=(.12, .12, .125), r=.45, m=.6),
     'Rust': dict(c=(.24, .12, .07), r=.8), 'Plastic': dict(c=(.5, .48, .43), r=.55, dirt=.8), 'Dark': dict(c=(.025, .025, .028), r=.6),
     'Trim': dict(tex=('concrete_layers_02', 3.0), tint=(1.25, 1.18, 1.05), dirt=.5), 'Shutter': dict(c=(.34, .35, .36), r=.5, m=.5, dirt=.6),
-    'ShopBase': dict(c=(.1, .1, .11), r=.4), 'Sign': dict(sign=1, e=1.15, r=.4), 'SignOff': dict(sign=1, r=.5),
+    'ShopBase': dict(c=(.1, .1, .11), r=.4), 'Sign': dict(sign=1, e=1.15, r=.4), 'SignPale': dict(sign=1, e=.42, r=.4), 'SignOff': dict(sign=1, r=.5), 'Tag': dict(tag=1),
     'Shut': dict(c=(.12, .22, .17), r=.6, dirt=.4), 'Spandrel': dict(c=(.05, .06, .07), r=.25, m=.3)}
 
 
@@ -357,6 +445,7 @@ for i, n in enumerate(([(1, .05, .5), (.05, .6, 1)], [(.05, .75, 1), (.6, .1, 1)
     bake(f'neon_{i}', lambda M: curtain(M, random.Random(41 + i), n), {'Glass': pane((.03, .025, .05)), 'Frame': dict(c=(.04, .035, .055), r=.4, m=.6), 'Spandrel': dict(c=(.03, .025, .045), r=.3, m=.3)})
 for i, (t, d) in enumerate((((.62, .72, .8), .8), ((.95, .72, .52), 1.0), ((.5, .62, .5), .9))):
     bake(f'warehouse_{i}', lambda M: warehouse(M, random.Random(51 + i)), {'Wall': dict(tex=('metal_plate', 2.7), tint=t, sat=.5, val=1.1, bump=.5, dirt=d, dirtc=(.32, .13, .05))})
-for i, (a, tx) in enumerate(((0, 'concrete_layers_02'), (3, 'grey_plaster'), (7, 'red_brick_03'))):
+# two shops per tile, minus = shutter down
+for i, (a, tx) in enumerate((((12, 7), 'concrete_layers_02'), ((1, -11), 'grey_plaster'), ((4, 5), 'red_brick_03'), ((6, 3), 'grey_plaster'), ((-9, 0), 'concrete_layers_02'), ((10, 13), 'red_brick_03'))):
     bake(f'storefront_{i}', lambda M: shops(M, random.Random(61 + i * 7), a), {'Wall': dict(tex=(tx, 1.6 if 'brick' in tx else 3.0), dirt=.7), 'Frame': dict(c=(.07, .07, .075), r=.4, m=.5)}, True)
 print('TAMAM')

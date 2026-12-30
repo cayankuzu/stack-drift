@@ -1,7 +1,7 @@
 """Downloads the four CC0 skies (Poly Haven) and develops them into the game's panoramas.
 python -I tools/fetch_skies.py <raw dir> <out dir>   (the raw 4k .hdr files stay outside the game)"""
 import json, sys, pathlib, urllib.request, hashlib, concurrent.futures as cf
-SKY = {'sunset': 'belfast_sunset_puresky', 'night': 'qwantani_night_puresky', 'rain': 'kloofendal_overcast_puresky', 'fog': 'overcast_soil_puresky'}
+SKY = {'sunset': 'belfast_sunset_puresky', 'night': 'kloofendal_overcast_puresky', 'rain': 'kloofendal_overcast_puresky', 'fog': 'overcast_soil_puresky'}
 UA = {'User-Agent': 'asset-fetcher'}
 def get(u): return urllib.request.urlopen(urllib.request.Request(u, headers=UA), timeout=90).read()
 def one(k, n, raw):

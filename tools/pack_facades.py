@@ -8,8 +8,6 @@ os.makedirs(out, exist_ok=True); total = 0
 for f in sorted(glob.glob(os.path.join(src, '*_light.png'))):
     n = os.path.basename(f)[:-10]
     im = {p: Image.open(os.path.join(src, f'{n}_{p}.png')).convert('RGB') for p in ('col', 'nrm', 'orm', 'light')}
-    if n == 'storefront_0':                                           # the cream sign would burn white at night
-        w, h = im['light'].size; box = (w // 2, 0, w, round(h * .255)); im['light'].paste(im['light'].crop(box).point(lambda v: int(v * .36)), box[:2])
     ao = np.asarray(im['orm'], np.float32)[..., :1] / 255
     col = np.asarray(im['col'], np.float32) * (0.55 + 0.45 * ao); im['col'] = Image.fromarray(np.clip(col, 0, 255).astype(np.uint8))
     for px, d in ((1024, ''), (512, 's/')):

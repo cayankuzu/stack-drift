@@ -71,5 +71,20 @@
   "splat_11.mp3",
   "splat_12.mp3",
   "splat_13.mp3"
+ ],
+ "crash": [
+  "crash_01.mp3",
+  "crash_02.mp3",
+  "crash_03.mp3",
+  "crash_04.mp3"
+ ],
+ "bang": [
+  "bang_01.mp3",
+  "bang_02.mp3"
+ ],
+ "glass": [
+  "glass_01.mp3",
+  "glass_02.mp3",
+  "glass_03.mp3"
  ]
 }

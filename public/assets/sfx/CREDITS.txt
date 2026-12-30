@@ -28,11 +28,23 @@ gore_*, splat_*
     published by qubodup (opengameart.org) — CC0
   - "Squish sounds effects" by ezduzziteh (opengameart.org/content/squish-sounds-effects) — CC0
 
+eng_*, skid, siren, crash_*, bang_*, glass_* (all CC0, from freesound.org; cut and looped with tools/make_sounds.py)
+  - Engine, sports cars: Mercedes-Benz 190E-16V recordings by Chippy569 (sounds 162499, 162515, 162519)
+  - Engine, V8: "Open header V8 cars idling and revving" (432508) and "Big Block V8 Rev 2" (127981)
+  - Engine, trucks: "Ford Ranger (2000) RPM variations outside 4 mics" (779214)
+  - Tyres: "Nissan Maxima burnout" by audible-edge (71740)
+  - Siren: "MISC_Police_Siren_Wailer_Static_001" (159753)
+  - Crashes: "Car Crash (with Glass)" (592388), "Collision" by qubodup (332058), "Metal Hit 2" (321482), "Car Crash" by squareal (237375),
+    "Car_Door_Hit" (340539), "Impact on metal" (726486)
+  - Glass: "BROKEN CAR WINDOW" (587928), "Glass Break" (221528), "Hard Glass Break 2" (861043)
+
 Licences: CC0 https://creativecommons.org/publicdomain/zero/1.0/
           CC-BY 3.0 https://creativecommons.org/licenses/by/3.0/
 
 Models and textures were compressed, recoloured and simplified for the game.
-  - City cars, trees and building facades: modelled in Blender for this game
+  - City cars, their interior, trees and building facades: modelled in Blender for this game
+  - Hands on the steering wheel: "Generic Hand" from WebXR Input Profiles assets, (c) 2019 Amazon — MIT licence, full text below
+    Changes: posed around the wheel, simplified, gloves and blood painted
   - Sports car: "Car Concept" by Eric Chadwick, Darmstadt Graphics Group GmbH, for the Khronos Group
     (github.com/KhronosGroup/glTF-Sample-Assets) — CC-BY 4.0 https://creativecommons.org/licenses/by/4.0/
     Changes: simplified, recoloured, new tail, lamps, plate, diffuser and exhausts, wings and push bar added
@@ -42,3 +54,26 @@ Models and textures were compressed, recoloured and simplified for the game.
   - Skies, regraded: Belfast Sunset, Qwantani Night, Kloofendal Overcast and Overcast Soil from Poly Haven — CC0
 
 Fonts: Anton, Plus Jakarta Sans and JetBrains Mono — SIL Open Font License 1.1 (openfontlicense.org)
+
+--- Generic Hand (WebXR Input Profiles) ---
+MIT License
+
+Copyright (c) 2019 Amazon
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is furnished
+to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice (including the next
+paragraph) shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS
+OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF
+OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
